@@ -24,7 +24,7 @@ vi.mock("../api/queries", () => ({
   },
 }));
 vi.mock("../coinjoin/queries", () => ({
-  useCoinJoinStatus: () => ({ data: { state: wallet.idle ? "idle" : "mixing", balances: { mixedBalance: COIN, mixingBalance: 0, coinjoinAccount: 0, heldFromMixing: 0 } } }),
+  useCoinJoinStatus: () => ({ data: { state: wallet.idle ? "idle" : "mixing", balances: { mixedBalance: COIN, mixingBalance: 0, coinjoinAccount: 0, coinjoinMovable: 0, heldFromMixing: 0, heldReturnable: 0 } } }),
 }));
 vi.mock("../app/ui", () => ({ useUi: () => false, ui: { get: () => ({ prefs: { language: "en" } }) } }));
 vi.mock("../format/display", () => ({ useDisplay: () => ({ phone: wallet.phone, name: "DASH", brief: (d: number) => (d / COIN).toFixed(2) }) }));

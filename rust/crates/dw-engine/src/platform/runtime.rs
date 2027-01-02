@@ -309,9 +309,6 @@ pub(crate) struct PlatformRuntime {
     pub(crate) app_sign: super::app_sign::PendingSignBroadcasts,
     /// Addresses an own profile published that were judged not the wallet's.
     pub(crate) not_own: super::tips::NotOwn,
-    /// The background checks of restored transfers, and what their proved
-    /// reads showed in this session (`unfinished_auto`).
-    pub(crate) auto_checks: super::unfinished_auto::AutoChecks,
     /// The checks of this install's open shields.
     pub(super) own_shield_checks: super::shield_used::OwnChecks,
     /// The same for the identity locks a restore found (`restored_locks`).
@@ -527,6 +524,8 @@ pub(crate) struct PlatformRuntime {
     pub(crate) registrations: Arc<super::registration_flow::Flows>,
     /// The quoted Platform sends not yet sent (`platform_moves::SendOps`).
     pub(crate) send_ops: super::platform_moves::SendOps,
+    /// What the grants issued for a payment pay.
+    pub(crate) grant_terms: super::grant_terms::GrantTerms,
     /// When each move to Shielded was first read done (`incoming.rs`).
     pub(crate) incoming: super::incoming::Handovers,
     /// A test's network for the invitation checks (DP5-02).
@@ -865,7 +864,6 @@ impl PlatformRuntime {
             app_connect: Default::default(),
             app_sign: Default::default(),
             not_own: Default::default(),
-            auto_checks: Default::default(),
             own_shield_checks: Default::default(),
             identity_checks: Default::default(),
             token_adds: Default::default(),
@@ -952,6 +950,7 @@ impl PlatformRuntime {
             avatars: Default::default(),
             registrations: Default::default(),
             send_ops: Default::default(),
+            grant_terms: Default::default(),
             incoming: Default::default(),
             #[cfg(test)]
             invitation_net: Mutex::new(None),

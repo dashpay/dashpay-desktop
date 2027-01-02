@@ -1361,6 +1361,16 @@ impl World {
         (self.f.engine).block_on(dp.on_wallet(move |s, _, w| body(net, s, w, id)))
     }
 
+    /// A grant of `credits` issued for a payment to a contact.
+    fn payout_grant(&self, credits: u64) -> String {
+        use crate::platform::{PaymentSource, PlatformPayment};
+        let grant = self.f.grant(credits);
+        let pair = (Identifier::from([1; 32]), Identifier::from([2; 32]));
+        let payment = PlatformPayment::to_contact(pair, credits, PaymentSource::Platform);
+        (self.f.s).bind_platform_grant(self.f.wallet, &grant, payment);
+        grant
+    }
+
     pub(crate) fn address(&self, n: usize) -> PlatformAddress {
         self.pool[n]
     }
@@ -4596,6 +4606,15 @@ fn a_named_retry_of_a_send_that_landed_pays_nothing() {
     assert_eq!(w.net.credits(them), DASH, "paid once");
     assert_eq!(w.net.sent.lock().unwrap().len(), 1, "nothing signed");
     assert!(w.f.unused(&grant), "nothing redeemed");
+    let (s, grants) = (Arc::clone(&w.f.s), vec![grant.clone()]);
+    let other = s.begin_flow(w.f.wallet, FlowKind::Withdraw, grants, None);
+    let other = w.f.engine.block_on(other).unwrap_err();
+    assert_eq!(
+        other.code(),
+        "platform.grant_invalid",
+        "it pays nothing else"
+    );
+    assert!(w.f.unused(&grant));
     assert_eq!(
         (out.id.as_str(), out.state, out.may_land),
         (first.id.as_str(), PlatformActivityState::Done, false)
@@ -5399,18 +5418,24 @@ fn another_wallet_cannot_use_an_operation() {
 
 /// The session keeps the newest quotes only: the one past them evicts the
 /// oldest, which then names nothing (`invalid_argument`, nothing issued or
-/// paid) and no newer quote, while the next oldest still pays.
+/// paid) and no newer quote, while the next oldest still pays. An approval of the
+/// evicted one pays nothing else. Mutant: forget it with its quote.
 #[test]
 fn a_quote_past_the_kept_ones_evicts_the_oldest() {
     let w = World::new();
     w.net.fund(w.address(0), 5 * DASH);
     let (them, to) = w.theirs(9);
     let one = WithdrawAmount::Credits { credits: DASH };
-    let quotes: Vec<_> = (0..=super::OPS_KEPT)
-        .map(|_| w.send_quote(one, &to).unwrap().operation)
-        .collect();
     let ops = &w.f.s.platform.send_ops;
+    let quote = || w.send_quote(one, &to).unwrap().operation;
+    let approved = w.f.grant(20 * DASH);
+    let first = quote();
+    ops.bind(&first, w.f.wallet, &approved).unwrap();
+    let quotes: Vec<_> = (std::iter::once(first))
+        .chain((0..super::OPS_KEPT).map(|_| quote()))
+        .collect();
     let (oldest, kept) = (&quotes[0], &quotes[1..]);
+    assert!(!ops.admit(FlowKind::PlatformAddressMove, &[approved]));
     assert!(kept.iter().all(|q| q != oldest));
     let e = ops.cap(oldest, w.f.wallet).unwrap_err();
     assert_eq!(e.code(), "invalid_argument", "{e}");
@@ -5462,7 +5487,7 @@ fn a_contact_payment_lease_neither_moves_nor_sends() {
     let (_, to) = w.theirs(9);
     let one = WithdrawAmount::Credits { credits: DASH };
     let lease = || {
-        let grants = vec![w.f.grant(20 * DASH)];
+        let grants = vec![w.payout_grant(20 * DASH)];
         let flow = FlowKind::ContactPayFromBalance;
         let source = Some(crate::platform::PaymentSource::Platform);
         (w.f.engine)

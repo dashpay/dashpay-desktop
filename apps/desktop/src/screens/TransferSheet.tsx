@@ -143,10 +143,10 @@ export function useTransferPools(walletId: string, network: NetworkInfo, hold: R
     corePending: pendingCoreDuffs(balance),
     mixCore: rescanHold ? 0 : mixCore(balance, coinjoin, confirmedSpendable),
     mixed: typeof split?.mixed === "number" ? {
-      // Home's Mixed figure; the move takes the whole CoinJoin account (`movable`), said beside it.
+      // Home's Mixed figure; the move takes the CoinJoin account's coins worth one (`movable`), said beside it.
       duffs: split.mixed,
-      movable: coinjoin?.balances.coinjoinAccount ?? 0,
-      held: coinjoin?.balances.heldFromMixing ?? 0,
+      movable: coinjoin?.balances.coinjoinMovable ?? 0,
+      held: coinjoin?.balances.heldReturnable ?? 0,
       mixing: !!coinjoin && coinjoin.state !== "idle",
     } : undefined,
     mixing: { duffs: typeof split?.mixing === "number" ? split.mixing : 0 },
@@ -818,6 +818,7 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
   // Max from the Dash wallet is the engine's Core Max while the field holds what it filled.
   const coreMax = isCoreRoute(route) && t.isMax(route);
   const mixedInMax = isCoreRoute(route) ? t.mixedInMax(route) : 0;
+  const mixedStays = isCoreRoute(route) && t.includeMixed && t.isMax(route) && mixedInMax === 0;
   // Mixed coins included: `pools` here already counts the whole movable CoinJoin account in the Dash
   // wallet's figure. A typed amount above what the Dash wallet alone holds can only move as a Max:
   // the mixed leg takes the whole account, in its own step first.
@@ -978,6 +979,7 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
             {tr("transfer.includeMixedNote")}
             {/* A mixed Max's Continue moves only the mixed coins: said here, before the move takes over the sheet. */}
             {mixedInMax > 0 && <> {tr("transfer.maxMixed", { amount: briefly(mixedInMax) })}</>}
+            {mixedStays && <> {tr("transfer.mixedStay")}</>}
           </p>
         </>
       )}

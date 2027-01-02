@@ -1206,8 +1206,9 @@ async function phoneCheckout(page: Page, kind: CheckoutKind, unit: Unit) {
     await page.getByTestId("explore-filter-apply").tap();
     await openGiftOnPhone(page, "amazon de");
     await page.getByTestId("gift-amount-2500").tap();
-    await page.getByTestId("bitrefill-guest-email-input").fill("guest@example.invalid");
     await page.getByTestId("gift-quote-submit").tap();
+    await page.getByTestId("bitrefill-guest-email-input").fill("guest@example.invalid");
+    await page.getByTestId("bitrefill-guest-buy").tap();
     return page.locator(".gift-checkout .gift-quote > .amount");
   }
   if (kind === "ctx-request") await page.evaluate(() => void (window.__dwFixture!.world.ctxPaymentRequest = "acknowledged"));

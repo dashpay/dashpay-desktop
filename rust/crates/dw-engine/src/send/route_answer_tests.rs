@@ -6,7 +6,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dashcore::Network;
 use dashcore::network::address::Address as NetAddress;
@@ -21,6 +21,8 @@ use tokio_util::codec::Framed;
 
 use super::*;
 use crate::kill9;
+use crate::platform::abandoned_payment::{answered_key, step_key};
+use crate::send::route::ROUTE_PREFIX;
 use crate::send::route_more::{Answer, By};
 
 const PASS: &[u8] = b"pass phrase";
@@ -321,16 +323,37 @@ impl Fixture {
     /// Step 2 of a new route ends with `answer`, asked for by the approval
     /// of its Start; its coin came in a block.
     fn answered(&self, answer: Told) -> (RouteRecord, Txid) {
+        self.answered_from(EXPECTED, answer)
+    }
+
+    /// [`Self::answered`] from a coin of `value`: what it holds past the payment and its
+    /// fee comes back as change.
+    fn answered_from(&self, value: u64, answer: Told) -> (RouteRecord, Txid) {
         let record = authorized_route(self, false);
         let net = Arc::new(Net::default());
         let (tell, told) = tokio::sync::oneshot::channel();
         net.answers.lock().unwrap().push_back(told);
         *self.session.route_auto.broadcaster.lock().unwrap() = Some(net);
-        tip_at(self, 5, vec![funding(&record.own_address, 77, EXPECTED)]);
+        tip_at(self, 5, vec![funding(&record.own_address, 77, value)]);
         tell.send(answer).unwrap();
         self.auto();
         let txid = self.bound(&record.id).map(|t| t.parse().unwrap());
         (record, txid.unwrap_or_else(Txid::all_zeros))
+    }
+
+    /// Whether the next payment to [`FOREIGN`] asks about `txid`.
+    fn is_asked_about(&self, txid: Txid) -> bool {
+        let to = crate::send::l1_address(FOREIGN, dashcore::Network::Regtest).unwrap();
+        let to = crate::platform::abandoned_payment::To {
+            addresses: vec![to],
+            ..Default::default()
+        };
+        let (session, wallet) = (Arc::clone(&self.session), self.wallet);
+        let asked = (self.engine).block_on(async move {
+            let none = Default::default();
+            crate::platform::abandoned_payment::standing(&session, wallet, &to, &none).await
+        });
+        asked.unwrap().iter().any(|a| a.txid == txid.to_string())
     }
 
     fn state_of(&self, id: &str) -> RouteState {
@@ -532,11 +555,13 @@ fn a_payment_the_network_refused_is_not_sent_and_waits_for_finish() {
 }
 
 #[test]
-fn a_payment_without_an_answer_stays_in_sight_and_stops_no_other() {
+fn a_payment_without_an_answer_stays_in_sight_and_the_next_one_asks() {
     let (heard, f, record, done, another) = from_the_hand_off_to(unanswered());
     assert!(heard.reads_again());
-    assert_eq!((done.as_str(), another.as_str()), ("ok", "ok"));
+    assert_eq!(done, "ok");
     let txid: Txid = f.bound(&record.id).unwrap().parse().unwrap();
+    assert!(another.contains(&format!("EarlierOpen {{ txid: \"{txid}\" }}")));
+    f.begin_past(&f.own_address(), &[txid]);
     assert_eq!(f.state_of(&record.id), unknown(txid));
     assert_eq!(refusal(f.finish(&record.id)), "unsure");
 }
@@ -632,7 +657,7 @@ fn cancel_abandons_a_payment_without_an_answer_and_its_block_brings_it_back() {
 #[test]
 fn the_next_payment_leaves_the_coins_of_one_without_an_answer() {
     let f = fixture(true);
-    let (record, _) = f.answered(unanswered());
+    let (record, first) = f.answered(unanswered());
     let coins: Vec<OutPoint> = (f.sent_tx(&record.id).input.iter())
         .map(|input| input.previous_output)
         .collect();
@@ -670,7 +695,7 @@ fn the_next_payment_leaves_the_coins_of_one_without_an_answer() {
         // Another two-step payment: from what its own first step brings, and,
         // where that falls short, from any of the wallet's coins with it.
         for (seed, brings) in [(80, EXPECTED), (81, EXPECTED * 19 / 20)] {
-            let (another, running) = f.begin(&f.own_address()).unwrap();
+            let (another, running) = f.begin_past(&f.own_address(), &[first]);
             f.note(&another.id, RouteStep1::Sent { reference: None });
             drop(running);
             let seed = seed + if when == "after a restart" { 2 } else { 0 };
@@ -1051,7 +1076,7 @@ fn cancel_leaves_a_payment_that_waits_for_its_answer_that() {
     let (f, first, unanswered) = unanswered_by(&[&one, &two], &heard);
     f.relock_and_unlock();
     *f.session.route_auto.answers.lock().unwrap() = Some(Duration::from_secs(600));
-    let second = route_with_approval(&f, Credential::Passphrase(PASS));
+    let second = route_past(&f, Credential::Passphrase(PASS), &[unanswered]);
     tip_at(&f, 6, vec![funding(&second.own_address, 78, EXPECTED)]);
     until("the second is handed over", || {
         f.auto();
@@ -1111,7 +1136,8 @@ fn a_cancel_that_gives_up_leaves_another_waiting() {
     assert!(!view.cancel_waits && !waits());
 }
 
-/// A new payment to the same recipient goes out meanwhile.
+/// A new payment to the same recipient goes out meanwhile, once the user was warned
+/// of this one.
 #[test]
 fn another_payment_goes_out_while_one_waits_for_its_answer() {
     let (one, two) = (Peer::new(), Peer::new());
@@ -1122,6 +1148,11 @@ fn another_payment_goes_out_while_one_waits_for_its_answer() {
     let draft = f.draft(vec![pay(FOREIGN, AMOUNT)]);
     draft.set_payee(None, Vec::new()).unwrap();
     let grant = f.spend_grant(AMOUNT + FEE_ROOM);
+    match f.engine.block_on(draft.prepare(grant.clone())) {
+        Err(EngineError::Contact(e)) => assert_eq!(e.code(), "shielded.earlier_open"),
+        other => panic!("not asked: {other:?}"),
+    }
+    draft.set_payee(None, vec![txid.to_string()]).unwrap();
     let prepared = f.engine.block_on(draft.prepare(grant)).unwrap();
     let another: Txid = prepared.summary().txid.parse().unwrap();
     let begun = Instant::now();
@@ -1578,7 +1609,7 @@ fn two_resumes_share_one_restart_and_keep_their_answers() {
     let peer = Peer::new();
     let (f, first, one) = unanswered_by(&[&peer], &Arc::default());
     f.relock_and_unlock();
-    let second = route_with_approval(&f, Credential::Passphrase(PASS));
+    let second = route_past(&f, Credential::Passphrase(PASS), &[one]);
     tip_at(&f, 6, vec![funding(&second.own_address, 78, EXPECTED)]);
     until("the second is handed over", || {
         f.auto();
@@ -2221,6 +2252,405 @@ fn a_payment_whose_block_is_replaced_does_not_stay_sent() {
     }
 }
 
+/// How a payment stood when the user put it away.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PutAway {
+    InABlock,
+    /// Its block came later, and a read forgot it then.
+    BeforeItsBlock,
+    /// Another one with its coin is in a block.
+    Beaten,
+    /// Neither its copy nor its coins read.
+    Unread,
+}
+
+impl Fixture {
+    fn replaced_and_followed(&self, txid: Txid) {
+        self.replaces_the_block();
+        until("the wallet follows, and asks about it", || {
+            self.entry_of(txid) == Some((None, false)) && self.is_asked_about(txid)
+        });
+    }
+
+    /// Nothing of the two-step payments shows, nor is any kept.
+    fn shows_none(&self) -> bool {
+        let none = HashMap::new();
+        let views = self.session.route_views(self.wallet, &none);
+        self.engine.block_on(views).unwrap().is_empty() && self.route_records().is_empty()
+    }
+}
+
+/// A payment that was put away is forgotten, and the next one to its recipient still
+/// asks about it while it may go through: in no block, and without an answer since.
+#[test]
+fn a_payment_put_away_is_still_asked_about() {
+    use crate::tx_actions::{SENT_IN_PREFIX, SENT_PREFIX, SENT_TX_PREFIX};
+    for how in [
+        PutAway::InABlock,
+        PutAway::BeforeItsBlock,
+        PutAway::Beaten,
+        PutAway::Unread,
+    ] {
+        let taken = matches!(how, PutAway::InABlock | PutAway::BeforeItsBlock);
+        let f = fixture(true);
+        let (record, txid) = f.answered(if taken { Ok(()) } else { unanswered() });
+        let f = f.reopen();
+        let id = &record.id;
+        let (paid, mark) = (f.sent_tx(id), step_key(txid));
+        let never = RouteState::Unknown {
+            txid: txid.to_string(),
+            held: false,
+        };
+        assert_eq!(f.is_asked_about(txid), !taken, "{how:?}");
+        match how {
+            PutAway::InABlock => {
+                f.mined_in_chain(6, paid);
+                f.noted_in_a_block(id, txid);
+                f.dismiss(id).unwrap();
+            }
+            PutAway::BeforeItsBlock => {
+                f.dismiss(id).unwrap();
+                assert_eq!(f.route_records().len(), 1);
+                assert_eq!(f.setting(&mark), None, "it has its record");
+                f.mined_in_chain(6, paid);
+                until("a read forgets it", || f.shows_none());
+            }
+            PutAway::Beaten => {
+                let mut other = funding(FOREIGN, 78, EXPECTED - 1_000);
+                other.input[0].previous_output = paid.input[0].previous_output;
+                f.mined_in_chain(6, other);
+                f.eventually("it can't be sent any more", id, &never);
+                f.dismiss(id).unwrap();
+            }
+            PutAway::Unread => {
+                f.set(&format!("{SENT_PREFIX}{txid}"), Some("zz"));
+                f.set(&format!("{SENT_IN_PREFIX}{txid}"), None);
+                f.set(&format!("{SENT_TX_PREFIX}{txid}"), None);
+                (f.session.hub.history).with_wallet(f.wallet, |h| h.txs.remove(&txid));
+                f.eventually("it is lost", id, &never);
+                f.dismiss(id).unwrap();
+            }
+        }
+        assert!(f.shows_none(), "{how:?}");
+        assert!(f.setting(&mark).is_some(), "{how:?}");
+        if taken {
+            assert!(!f.is_asked_about(txid), "{how:?}: in a block");
+        }
+        if how != PutAway::Unread {
+            f.replaced_and_followed(txid);
+        }
+        assert!(f.is_asked_about(txid), "{how:?}");
+        let f = f.reopen();
+        assert!(f.is_asked_about(txid), "{how:?}: after a start");
+        assert!(f.shows_none(), "{how:?}: after a start");
+        f.took(txid);
+        until("it has an answer", || !f.is_asked_about(txid));
+        let f = f.reopen();
+        assert!(!f.is_asked_about(txid), "{how:?}: answered");
+        assert!(f.shows_none(), "{how:?}: answered");
+    }
+}
+
+/// An order's payment has no such mark, and asks for itself. A mark that doesn't read
+/// counts all the same.
+#[test]
+fn only_a_payment_marked_as_a_second_step_is_one() {
+    let f = fixture(true);
+    let (record, txid) = f.answered(unanswered());
+    let f = f.reopen();
+    let order = crate::tx_actions::invoice_tx_key(&txid.to_string());
+    assert!(f.is_asked_about(txid));
+    f.set(&order, Some(&"07".repeat(32)));
+    assert!(!f.is_asked_about(txid), "an order's");
+    f.set(&step_key(txid), Some(""));
+    assert!(f.is_asked_about(txid), "marked");
+    f.stores(&step_key(txid), "CAST(X'FF' AS TEXT)");
+    assert!(f.is_asked_about(txid), "marked, and it does not read");
+    f.set(&step_key(txid), None);
+    assert!(!f.is_asked_about(txid), "an order's again");
+    assert_eq!(f.route_records()[0].id, record.id);
+}
+
+/// The mark is in the very write that forgets the payment: without it, that stays.
+#[test]
+fn a_payment_is_not_forgotten_without_its_mark() {
+    let f = fixture(true);
+    let (record, txid) = f.answered(Ok(()));
+    let f = f.reopen();
+    f.mined_in_chain(6, f.sent_tx(&record.id));
+    f.noted_in_a_block(&record.id, txid);
+    let run = |sql: &str| {
+        let path = f.session.data_dir().join(dw_appdb::APP_DB_FILE);
+        let db = rusqlite::Connection::open(path).unwrap();
+        db.execute_batch(sql).unwrap();
+    };
+    run("CREATE TRIGGER refused BEFORE INSERT ON settings_kv
+         WHEN substr(NEW.key, 1, 12) = 'second-step:'
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;");
+    assert!(f.dismiss(&record.id).is_err());
+    assert_eq!(f.route_records().len(), 1);
+    assert!(f.kept(&record.id).contains("\"mined\""));
+    run("DROP TRIGGER refused;");
+    f.dismiss(&record.id).unwrap();
+    assert!(f.shows_none() && f.setting(&step_key(txid)).is_some());
+}
+
+/// A payment in a block, which the user puts away as the app is killed.
+#[test]
+#[ignore = "a child process of the test below"]
+fn putting_away_child() {
+    let Some(child) = kill9::child("putting-away") else {
+        return;
+    };
+    let peers = vec!["127.0.0.1:1".into()];
+    let (engine, session) = open_at(&child.root, peers, Arc::default());
+    let wallet = new_wallet(&engine, &session);
+    let f = Fixture {
+        _dir: kill9::scratch(&child),
+        engine,
+        session,
+        wallet,
+    };
+    let (record, txid) = f.answered(Ok(()));
+    f.mined_in_chain(6, f.sent_tx(&record.id));
+    f.noted_in_a_block(&record.id, txid);
+    let (session, id) = (Arc::clone(&f.session), record.id.clone());
+    (f.session.rt).spawn(async move {
+        let evidence = Step1Evidence::Unknown;
+        session.route_dismiss(wallet, &id, evidence).await.unwrap();
+    });
+    kill9::reached(&child, &format!("{txid} {}", record.id));
+}
+
+/// Whenever that is: it is there as before, or it is gone and has its mark.
+#[test]
+fn a_kill_leaves_a_payment_or_its_mark() {
+    for _ in 0..4 {
+        let test = "send::flow_tests::route_tests::answer::putting_away_child";
+        let (dir, report) = kill9::killed_at(test, "putting-away", "marked");
+        let (txid, id) = report.split_once(' ').unwrap();
+        let peers = vec!["127.0.0.1:1".into()];
+        let (engine, session) = open_at(dir.path(), peers, Arc::default());
+        let wallet = session.wallet_infos().unwrap()[0].wallet_id;
+        let f = Fixture {
+            _dir: dir,
+            engine,
+            session,
+            wallet,
+        };
+        let there = f.route_records().iter().any(|r| r.id == id);
+        let marked = f.setting(&step_key(txid.parse().unwrap())).is_some();
+        assert_ne!(there, marked);
+        assert_eq!(f.setting(&format!("{KEPT}{id}")).is_some(), there);
+    }
+}
+
+/// An older version forgets a payment without the mark, and lets the mark stand when its
+/// sent mark goes. Neither has a newer one ask about it, nor show it.
+#[test]
+fn what_an_older_version_leaves_asks_nothing() {
+    use crate::tx_actions::{SENT_IN_PREFIX, SENT_PREFIX, SENT_TX_PREFIX};
+    for marked in [false, true] {
+        let f = fixture(true);
+        let (record, txid) = f.answered(unanswered());
+        let f = f.reopen();
+        assert!(f.is_asked_about(txid));
+        f.set(&format!("{ROUTE_PREFIX}{}", record.id), None);
+        f.set(&format!("{KEPT}{}", record.id), None);
+        if marked {
+            f.set(&step_key(txid), Some("1"));
+            assert!(f.is_asked_about(txid));
+            for prefix in [SENT_PREFIX, SENT_IN_PREFIX, SENT_TX_PREFIX] {
+                f.set(&format!("{prefix}{txid}"), None);
+            }
+        }
+        assert!(!f.is_asked_about(txid), "marked {marked}");
+        let f = f.reopen();
+        assert!(!f.is_asked_about(txid), "marked {marked}: after a start");
+        assert!(f.shows_none(), "marked {marked}");
+    }
+}
+
+/// What the mark of a second step says ends with its sent mark, once its block is final.
+#[test]
+fn the_mark_of_a_second_step_goes_with_its_sent_mark() {
+    let f = fixture(true);
+    let (record, txid) = f.answered(Ok(()));
+    let paid = f.sent_tx(&record.id);
+    f.mined_in_chain(6, paid.clone());
+    f.noted_in_a_block(&record.id, txid);
+    f.dismiss(&record.id).unwrap();
+    assert!(f.setting(&step_key(txid)).is_some());
+    let block = crate::mempool_sync_tests::block_with(vec![paid]).block_hash();
+    crate::mempool_sync_tests::deliver(&f.engine, &f.session, f.wallet, move |wm| {
+        Box::pin(async move {
+            wm.apply_chain_lock(dashcore::ChainLock {
+                block_height: 6,
+                block_hash: block,
+                signature: dashcore::bls_sig_utils::BLSSignature::from([0; 96]),
+            });
+        })
+    });
+    let sent = format!("{}{txid}", crate::tx_actions::SENT_PREFIX);
+    until("its marks go", || f.setting(&sent).is_none());
+    assert_eq!(f.setting(&step_key(txid)), None);
+}
+
+/// How the network's answer and a replaced block follow each other.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Read {
+    /// Nobody looked at the payment while it was in its block.
+    Never,
+    WhileMined,
+    /// The block is replaced while the app is closed.
+    Closed,
+}
+
+/// A replaced block takes the answer of a second step from before it, whoever looked at
+/// it meanwhile. One that comes after it counts.
+#[test]
+fn an_answer_counts_only_since_the_last_replaced_block() {
+    for read in [Read::Never, Read::WhileMined, Read::Closed] {
+        let f = fixture(true);
+        let (record, txid) = f.answered(Ok(()));
+        let mut f = f.reopen();
+        assert!(!f.is_asked_about(txid), "{read:?}: answered");
+        f.mined_in_chain(6, f.sent_tx(&record.id));
+        until("its block is there", || {
+            f.entry_of(txid) == Some((Some(6), false))
+        });
+        if read == Read::WhileMined {
+            f.noted_in_a_block(&record.id, txid);
+        }
+        assert!(!f.is_asked_about(txid), "{read:?}: in a block");
+        if read == Read::Closed {
+            f.active_header(6, dashcore::BlockHash::from_byte_array([0xff; 32]));
+            f.engine.block_on(f.session.note_replaced_blocks());
+            crate::chain_gaps::tests::write_headers(f.session.data_dir(), 0, |_| true);
+            f = f.reopen();
+        } else {
+            f.replaced_and_followed(txid);
+        }
+        let says = ["\"taken\"", "\"mined\""][usize::from(read == Read::WhileMined)];
+        assert!(f.kept(&record.id).contains(says), "{read:?}");
+        assert!(f.is_asked_about(txid), "{read:?}: replaced");
+        let f = f.reopen();
+        assert!(f.is_asked_about(txid), "{read:?}: after a start");
+        f.took(txid);
+        until("it is answered again", || !f.is_asked_about(txid));
+        let f = f.reopen();
+        assert!(!f.is_asked_about(txid), "{read:?}: answered, after a start");
+    }
+}
+
+/// The same with a second step that has change, in the run that sent it and after a start:
+/// the store has its record in the block.
+#[test]
+fn a_second_step_with_change_is_asked_about_out_of_its_block() {
+    for started in [false, true] {
+        let f = fixture(true);
+        let (record, txid) = f.answered_from(EXPECTED + AMOUNT, Ok(()));
+        let paid = f.sent_tx(&record.id);
+        assert_eq!(paid.output.len(), 2, "it has change");
+        let f = if started { f.reopen() } else { f };
+        assert!(!f.is_asked_about(txid), "started {started}: answered");
+        f.mined_in_chain(6, paid);
+        until("its block is there", || {
+            f.entry_of(txid) == Some((Some(6), false))
+        });
+        assert!(!f.is_asked_about(txid), "started {started}: in a block");
+        f.replaced_and_followed(txid);
+        let mark = format!("{}{txid}", crate::fork_marks::FORK_MARK_PREFIX);
+        until("it had a record there", || f.setting(&mark).is_some());
+        assert!(f.is_asked_about(txid), "started {started}: replaced");
+        let f = f.reopen();
+        assert!(f.is_asked_about(txid), "started {started}: after a start");
+        f.took(txid);
+        until("it is answered again", || !f.is_asked_about(txid));
+        let f = f.reopen();
+        assert!(!f.is_asked_about(txid), "started {started}: answered since");
+    }
+}
+
+/// Where a second step has a note, that alone decides: one in no known form is no answer,
+/// whatever its route keeps.
+#[test]
+fn the_note_of_a_second_step_alone_decides() {
+    let f = fixture(true);
+    let (record, txid) = f.answered(Ok(()));
+    let f = f.reopen();
+    assert!(f.kept(&record.id).contains("\"taken\""));
+    let note = crate::platform::abandoned_payment::answered_key(txid);
+    assert_eq!(f.setting(&note).as_deref(), Some("1"));
+    for (value, asked) in [
+        (Some("1"), false),
+        (Some("x"), true),
+        (Some(""), true),
+        (Some("1:0a"), true),
+        (None, false),
+    ] {
+        f.set(&note, value);
+        assert_eq!(f.is_asked_about(txid), asked, "{value:?}");
+    }
+    f.set(&note, Some("x"));
+    f.took(txid);
+    until("it is answered", || !f.is_asked_about(txid));
+    assert_eq!(f.setting(&note).as_deref(), Some("1"));
+}
+
+/// Where the answer of a second step is in its route's entry alone, as an older version has
+/// it, one from a backup is asked about again, and the route shows as it did.
+#[test]
+fn an_answer_in_the_routes_entry_alone_is_asked_about() {
+    let f = fixture(true);
+    let (record, txid) = f.answered(Ok(()));
+    f.set(&answered_key(txid), None);
+    assert!(!f.is_asked_about(txid), "its route has the answer");
+    let (entry, state) = (f.kept(&record.id), f.state_of(&record.id));
+    let file = f._dir.path().join("w.dwbackup");
+    let saved = f.session.backup_wallet(f.wallet, file.clone(), None);
+    f.engine.block_on(saved).unwrap();
+    let wipe = (f.session.vault()).authorize(
+        GrantPurpose::Wipe,
+        Some(&f.wallet.0),
+        Credential::Passphrase(b"pass phrase"),
+    );
+    let removed = f.session.remove_wallet(f.wallet, wipe.unwrap().id);
+    f.engine.block_on(removed).unwrap();
+    let phrase = Zeroizing::new(b"pass phrase".to_vec());
+    f.engine
+        .block_on(f.session.restore_backup(file, Some(phrase)))
+        .unwrap();
+    assert!(f.is_asked_about(txid), "restored");
+    assert_eq!(f.kept(&record.id), entry);
+    assert_eq!(f.state_of(&record.id), state);
+    let f = f.reopen();
+    assert!(f.is_asked_about(txid), "after a start");
+    assert_eq!(f.state_of(&record.id), state, "after a start");
+    f.took(txid);
+    until("it is answered again", || !f.is_asked_about(txid));
+}
+
+/// So does the answer that Resume brings.
+#[test]
+fn resume_after_a_replaced_block_ends_the_question() {
+    let f = fixture(true);
+    let (record, txid) = f.answered(Ok(()));
+    let f = f.reopen();
+    f.mined_in_chain(6, f.sent_tx(&record.id));
+    f.noted_in_a_block(&record.id, txid);
+    f.replaced_and_followed(txid);
+    f.eventually("nobody can tell", &record.id, &unknown(txid));
+    assert!(f.is_asked_about(txid));
+    let wire = f.connected();
+    f.resume(&record.id).unwrap();
+    f.eventually("the network took it", &record.id, &sent_as(txid));
+    assert_eq!(*wire.lock().unwrap(), [txid]);
+    until("it is asked about no more", || !f.is_asked_about(txid));
+    let f = f.reopen();
+    assert!(!f.is_asked_about(txid), "after a start");
+}
+
 /// An InstantSend lock outlives the block: what replaces it has the payment
 /// again.
 #[test]
@@ -2305,6 +2735,7 @@ fn an_acceptance_from_before_a_replaced_block_is_no_answer_to_resume() {
     f.resume(&record.id).unwrap();
     f.took(txid);
     f.eventually("the network took it", &record.id, &sent_as(txid));
+    assert!(!f.is_asked_about(txid));
     f.mined_in_chain(6, f.sent_tx(&record.id));
     f.noted_in_a_block(&record.id, txid);
     crate::mempool_sync_tests::deliver(&f.engine, &f.session, f.wallet, |wm| {
@@ -2314,9 +2745,178 @@ fn an_acceptance_from_before_a_replaced_block_is_no_answer_to_resume() {
     });
     f.mined_in_chain(6, funding(FOREIGN, 90, 1_000));
     f.eventually("nobody can tell again", &record.id, &unknown(txid));
+    assert!(f.is_asked_about(txid), "nobody can tell");
     *f.session.hub.resend_wire.lock().unwrap() = None;
     f.resume(&record.id).unwrap();
     f.eventually("no answer came", &record.id, &unknown(txid));
+    assert!(f.is_asked_about(txid), "no answer came");
+}
+
+impl Fixture {
+    /// Runs `answers`, and waits until the app is through with the network's answer.
+    fn through_with(&self, answers: impl FnOnce()) {
+        let through = || (self.session.route_auto.through).load(Ordering::SeqCst);
+        let before = through();
+        answers();
+        until("the app is through with it", || through() > before);
+    }
+
+    /// The network takes `txid`, and `meanwhile` runs before the app gets to that.
+    fn took_while<T>(&self, txid: Txid, meanwhile: impl FnOnce() -> T) -> T {
+        let held = Arc::new(crate::coins::TestPause::default());
+        *self.session.hub.pause_answer.lock().unwrap() = Some(Arc::clone(&held));
+        let mut ran = None;
+        self.through_with(|| {
+            self.took(txid);
+            assert!(held.wait_reached(Duration::from_secs(20)));
+            ran = Some(meanwhile());
+            held.release.notify_one();
+        });
+        ran.unwrap()
+    }
+
+    /// Resume is pressed, and its hand-over has begun and waits.
+    fn resume_begins(&self, id: &str) -> Resuming {
+        let waits = Arc::new(crate::coins::TestPause::default());
+        *self.session.hub.pause_resend.lock().unwrap() = Some(Arc::clone(&waits));
+        let (session, wallet, id) = (Arc::clone(&self.session), self.wallet, id.to_owned());
+        let resumed = async move { session.route_resume(wallet, &id).await };
+        let resumed = self.session.rt.spawn(resumed);
+        assert!(waits.wait_reached(Duration::from_secs(60)));
+        Resuming { waits, resumed }
+    }
+
+    fn goes_on(&self, resuming: Resuming) {
+        resuming.waits.release.notify_one();
+        self.engine.block_on(resuming.resumed).unwrap().unwrap();
+    }
+
+    fn in_a_block_that_is_replaced(&self, id: &str, txid: Txid) {
+        self.mined_in_chain(6, self.sent_tx(id));
+        until("its block is there", || {
+            self.entry_of(txid) == Some((Some(6), false))
+        });
+        self.replaced_and_followed(txid);
+        // The store follows the history.
+        let answers = &self.session.hub.answers;
+        until("answers from before are over", || {
+            answers.unless_ended(txid, 0, || ()).is_none()
+        });
+    }
+
+    /// The network takes `txid` for good: nothing asks about it, also after a start.
+    fn gets_its_answer(self, txid: Txid) {
+        self.took(txid);
+        until("it is answered", || !self.is_asked_about(txid));
+        let f = self.reopen();
+        assert!(!f.is_asked_about(txid), "after a start");
+    }
+}
+
+struct Resuming {
+    waits: Arc<crate::coins::TestPause>,
+    resumed: tokio::task::JoinHandle<Result<RouteView, EngineError>>,
+}
+
+/// An answer from before the payment's block was replaced is none to a Resume since, however
+/// late the app gets to it, also where the wallet was closed meanwhile. It asks, in this run
+/// and the next, until the network answers again.
+#[test]
+fn an_answer_that_is_over_is_none_to_a_later_resume() {
+    for closed in [false, true] {
+        for starts in [false, true] {
+            let when = format!("closed {closed}, starts {starts}");
+            let peer = Peer::new();
+            let (f, record, txid) = unanswered_by(&[&peer], &Arc::default());
+            let resuming = f.took_while(txid, || {
+                f.in_a_block_that_is_replaced(&record.id, txid);
+                if closed {
+                    (f.engine)
+                        .block_on(f.session.unload_wallet(f.wallet))
+                        .unwrap();
+                    (f.engine)
+                        .block_on(f.session.load_wallet(f.wallet))
+                        .unwrap();
+                }
+                f.eventually("nobody can tell", &record.id, &unknown(txid));
+                f.resume_begins(&record.id)
+            });
+            assert!(!f.session.route_auto.is_accepted(&txid), "{when}");
+            f.goes_on(resuming);
+            let still = RouteState::Sending {
+                txid: txid.to_string(),
+            };
+            assert_eq!(f.state_of(&record.id), still, "{when}: it waits");
+            assert!(f.is_asked_about(txid), "{when}: no answer came");
+            if starts {
+                let f = f.reopen();
+                assert_eq!(f.state_of(&record.id), unknown(txid), "{when}");
+                assert!(f.is_asked_about(txid), "{when}: after a start");
+                f.gets_its_answer(txid);
+            } else {
+                f.through_with(|| f.took(txid));
+                f.eventually("the network took it", &record.id, &sent_as(txid));
+                f.gets_its_answer(txid);
+            }
+        }
+    }
+}
+
+/// What ends the answer to another payment leaves this one's: it counts for a Resume that
+/// began since it came.
+#[test]
+fn an_answer_to_a_later_resume_counts_beside_another_that_is_over() {
+    let peer = Peer::new();
+    let (f, record, txid) = unanswered_by(&[&peer], &Arc::default());
+    let resuming = f.took_while(txid, || {
+        let another = Txid::from_byte_array([8; 32]);
+        f.session.hub.answers.end(std::iter::once(another));
+        f.resume_begins(&record.id)
+    });
+    assert!(f.session.route_auto.is_accepted(&txid));
+    f.goes_on(resuming);
+    f.eventually("the network took it", &record.id, &sent_as(txid));
+    assert!(!f.is_asked_about(txid));
+    let f = f.reopen();
+    assert_eq!(f.state_of(&record.id), sent_as(txid));
+    assert!(!f.is_asked_about(txid), "after a start");
+}
+
+/// An answer that the app has, and that is over before the Resume it came to ends, is none.
+#[test]
+fn an_answer_that_ends_before_resume_does_is_none() {
+    let peer = Peer::new();
+    let (f, record, txid) = unanswered_by(&[&peer], &Arc::default());
+    let resuming = f.resume_begins(&record.id);
+    f.through_with(|| f.took(txid));
+    assert!(f.session.route_auto.is_accepted(&txid));
+    f.in_a_block_that_is_replaced(&record.id, txid);
+    f.goes_on(resuming);
+    f.eventually("nobody can tell", &record.id, &unknown(txid));
+    assert!(f.is_asked_about(txid));
+    let f = f.reopen();
+    assert_eq!(f.state_of(&record.id), unknown(txid));
+    assert!(f.is_asked_about(txid), "after a start");
+    f.gets_its_answer(txid);
+}
+
+/// So is the answer that Resume's own hand-over gets, where it was over by then.
+#[test]
+fn an_answer_of_resumes_own_that_is_over_is_none() {
+    let peer = Peer::new();
+    let (f, record, txid) = unanswered_by(&[&peer], &Arc::default());
+    let wire = Arc::new(Mutex::new(Vec::new()));
+    *f.session.hub.resend_wire.lock().unwrap() = Some(Arc::clone(&wire));
+    let resuming = f.resume_begins(&record.id);
+    f.session.hub.answers.end(std::iter::once(txid));
+    f.goes_on(resuming);
+    f.eventually("nobody can tell", &record.id, &unknown(txid));
+    assert_eq!(*wire.lock().unwrap(), [txid], "it was taken");
+    assert!(f.is_asked_about(txid));
+    let f = f.reopen();
+    assert_eq!(f.state_of(&record.id), unknown(txid));
+    assert!(f.is_asked_about(txid), "after a start");
+    f.gets_its_answer(txid);
 }
 
 /// A block had the payment. The next start can't tell whether that block is in

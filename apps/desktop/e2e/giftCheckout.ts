@@ -19,6 +19,13 @@ async function openGift(page: Page, key: string) {
   await expect(pane).toBeVisible();
 }
 
+/** Chooses `provider` in the card's "Choose a provider" list. */
+export async function chooseSeller(page: Page, provider: string) {
+  await page.getByTestId("gift-provider-picker").click();
+  await page.getByTestId(`gift-offer-${provider}`).click();
+  await expect(page.getByTestId("gift-provider-picker")).toHaveAttribute("data-provider", provider);
+}
+
 async function ctxSignIn(page: Page) {
   await page.getByTestId("ctx-account-panel").getByLabel("Email", { exact: true }).fill("ctx@example.invalid");
   await page.getByRole("button", { name: "Send login code" }).click();
@@ -58,8 +65,9 @@ export async function windowCheckout(page: Page, kind: CheckoutKind, unit: Unit)
     await page.getByTestId("explore-filter-apply").click();
     await openGift(page, "amazon de");
     await page.getByTestId("gift-amount-2500").click();
-    await page.getByTestId("bitrefill-guest-email-input").fill("guest@example.invalid");
     await page.getByTestId("gift-quote-submit").click();
+    await page.getByTestId("bitrefill-guest-email-input").fill("guest@example.invalid");
+    await page.getByTestId("bitrefill-guest-buy").click();
     return page.locator(".gift-checkout .gift-quote > .amount");
   }
   if (kind === "ctx-request") await page.evaluate(() => void (window.__dwFixture!.world.ctxPaymentRequest = "acknowledged"));

@@ -735,16 +735,30 @@ used: boolean,
  */
 mixableUnfinished: number,
 /**
- * Every free coin of the CoinJoin account, mixed or not: the move card
- * shows while it is above zero.
+ * Every free coin of the CoinJoin account, mixed or not.
  */
 coinjoinAccount: number,
 /**
+ * Of `coinjoin_account`, what "Move mixed coins" can take: a coin that
+ * costs as much to spend as it is worth stays. The move card shows while
+ * it is above zero.
+ */
+coinjoinMovable: number,
+/**
  * Confirmed, unlocked CoinJoin-account coins held by a coordinator
- * hand-off (`Legacy`, `FinalInputs`, `Collateral`): what "Return to Core"
- * can recover.
+ * hand-off (`Legacy`, `FinalInputs`, `Collateral`).
  */
 heldFromMixing: number,
+/**
+ * Of `held_from_mixing`, what "Return to Core" can recover.
+ */
+heldReturnable: number,
+/**
+ * What a payment from the Dash wallet gains once all Dash in the CoinJoin
+ * account is back there, after the fees: a locked, held or unconfirmed coin
+ * counts as if it were free.
+ */
+coinjoinArrives: number,
 /**
  * What mixing could still use of the confirmed, unlocked plain coins:
  * the most a target raise can take from the Dash wallet. Dust,
@@ -766,7 +780,7 @@ export type CoinJoinLimits = {
  */
 denominations: Array<number>,
 /**
- * 0.00140001 DASH: smallest denomination plus the largest collateral.
+ * 0.00162601 DASH: smallest denomination, largest collateral and their fee.
  */
 minMixingBalance: number, collateralAmount: number, maxCollateralAmount: number, minRounds: number, maxRounds: number, minSessions: number, maxSessions: number, minAmountDash: number, maxAmountDash: number, minDenoms: number, maxDenoms: number,
 /**
@@ -2373,7 +2387,7 @@ export type GrantAction = { "kind": "sendRequest" } | { "kind": "acceptRequest" 
 /**
  * What a grant authorizes (E0-04 design §3.1).
  */
-export type GrantPurposeSpec = { "kind": "shieldPayment", maxDuffs: number, plan: string, } | { "kind": "spend", maxDuffs: number, } | { "kind": "payment", maxDuffs: number, to: PaymentTarget, } | { "kind": "revealSecret" } | { "kind": "signMessage" } | { "kind": "changeCredential" } | { "kind": "wipe" } | { "kind": "platformOp", maxDuffs: number, maxCredits: string, } | { "kind": "identityScan" } | { "kind": "governance" } | { "kind": "masternodeOp", maxDuffs: number, } | { "kind": "masternodeWithdraw", proTxHash: string, maxCredits: string, destinationHash: string | null, } | { "kind": "appConnect", maxCredits: string, request: string, plan: string, } | { "kind": "appDisconnect", maxCredits: string, identity: string, request: string, revision: string, confirmedLegacyKeys: boolean, priorConflict: string | null, } | { "kind": "appSign", identity: string, transitionHash: string, keyId: number, };
+export type GrantPurposeSpec = { "kind": "shieldPayment", maxDuffs: number, plan: string, } | { "kind": "spend", maxDuffs: number, } | { "kind": "payment", maxDuffs: number, to: PaymentTarget, } | { "kind": "revealSecret" } | { "kind": "signMessage" } | { "kind": "changeCredential" } | { "kind": "wipe" } | { "kind": "platformOp", maxDuffs: number, maxCredits: string, to?: PlatformPaymentTarget, } | { "kind": "identityScan" } | { "kind": "governance" } | { "kind": "masternodeOp", maxDuffs: number, } | { "kind": "masternodeWithdraw", proTxHash: string, maxCredits: string, destinationHash: string | null, } | { "kind": "appConnect", maxCredits: string, request: string, plan: string, } | { "kind": "appDisconnect", maxCredits: string, identity: string, request: string, revision: string, confirmedLegacyKeys: boolean, priorConflict: string | null, } | { "kind": "appSign", identity: string, transitionHash: string, keyId: number, };
 
 /**
  * The caps of the `PlatformOp` grant an action needs: what to ask the
@@ -4131,6 +4145,11 @@ windowVisible: boolean,
 contestEndingSoon: boolean, };
 
 /**
+ * The payment a `platformOp` grant is issued for.
+ */
+export type PlatformPaymentTarget = { "kind": "contact", identity: string, contact: string, credits: string, source: PaymentSourceName, } | { "kind": "shielded", to: string, credits: string, } | { "kind": "core", to: string, credits: string, } | { "kind": "withdrawal", identity: string, to: string, amount: WithdrawAmount, };
+
+/**
  * What a proof-verified fetch of the DPNS system contract showed.
  */
 export type PlatformReachability = {
@@ -5632,7 +5651,7 @@ export type ShieldRepairBlocked = { reason: ShieldRepairBlockedReason,
  */
 retryLater: boolean, };
 
-export type ShieldRepairBlockedReason = "notReady" | "spendUnsettled" | "ownLockUnfinalized" | "ownLockUnconfirmed" | "coinsChecked" | "lockInputsSpent" | "coinsUncounted" | "unattributedLock" | "noKnownLock" | "coinsHeld" | "mixing" | "noCoins" | "other";
+export type ShieldRepairBlockedReason = "notReady" | "spendUnsettled" | "spendAbandonable" | "ownLockUnfinalized" | "ownLockUnconfirmed" | "coinsChecked" | "lockInputsSpent" | "coinsUncounted" | "unattributedLock" | "noKnownLock" | "coinsHeld" | "mixing" | "noCoins" | "other";
 
 /**
  * Repair's payment of a stuck move's coins back to the wallet.
@@ -6223,7 +6242,7 @@ hint: StoreHint | null, };
  * Why Repair refused a stuck funding step (E0-04 §6.5; the engine's
  * `StuckFundingRefusal`). Txids are display hex.
  */
-export type StuckFundingRefusalName = { "kind": "rowsUnknown" } | { "kind": "notStuck", status: DispatchStateName | null, } | { "kind": "noMarker" } | { "kind": "callRunning" } | { "kind": "journalUnavailable" } | { "kind": "spendUnsettled", txid: string, } | { "kind": "lockInputsSpent", txid: string, } | { "kind": "lockCoinsUncounted", txid: string, } | { "kind": "lockAbandoned", txid: string, } | { "kind": "missesSignedLock", txid: string, } | { "kind": "unattributedLock", txid: string, } | { "kind": "noKnownLock" };
+export type StuckFundingRefusalName = { "kind": "rowsUnknown" } | { "kind": "notStuck", status: DispatchStateName | null, } | { "kind": "noMarker" } | { "kind": "callRunning" } | { "kind": "journalUnavailable" } | { "kind": "spendUnsettled", txid: string, } | { "kind": "spendAbandonable", txid: string, } | { "kind": "lockInputsSpent", txid: string, } | { "kind": "lockCoinsUncounted", txid: string, } | { "kind": "lockAbandoned", txid: string, } | { "kind": "missesSignedLock", txid: string, } | { "kind": "unattributedLock", txid: string, } | { "kind": "noKnownLock" };
 
 /**
  * A move into Shielded (a shield or a move of mixed coins) or an "Add

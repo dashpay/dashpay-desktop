@@ -340,6 +340,8 @@ export const tools = {
     shieldBlockedReason: {
       notReady: "The wallet is still reading this move's records.",
       spendUnsettled: "An earlier payment from this wallet is not confirmed yet.",
+      /** Only where Activity offers its Abandon: the verb is that button's (`activity.detail.abandon`). */
+      spendAbandonable: "An earlier payment from this wallet isn't confirmed yet. If it never confirms, abandon it in Activity.",
       ownLockUnfinalized: "A payment this move depends on isn't final on the network yet.",
       ownLockUnconfirmed: "Its own payment isn't confirmed yet.",
       coinsChecked: "Its payment was stopped, and DashPay Desktop is checking whether its coins can be used again.",
@@ -372,6 +374,8 @@ export const tools = {
       journalUnavailable: "The payment record cannot be read right now.",
       /** Says when to try again itself, so `retryLater` adds nothing to it. */
       spendUnsettled: "Transaction {txid}, which this transfer depends on, isn't final on the network yet. Try again once it is.",
+      /** `spendUnsettled` only where Activity offers the transaction's Abandon: the verb is that button's (`activity.detail.abandon`). */
+      spendAbandonable: "Transaction {txid}, which this transfer depends on, isn't confirmed yet. Try again once it is. If it never confirms, abandon it in Activity.",
       lockInputsSpent: "These coins were already spent. If the payment ({txid}) went through, use Finish transfers.",
       /** Says what to do itself, so `retryLater` adds nothing to it. */
       lockCoinsUncounted: "The wallet doesn't count one or more of these coins yet. Restart DashPay Desktop, then try again.",

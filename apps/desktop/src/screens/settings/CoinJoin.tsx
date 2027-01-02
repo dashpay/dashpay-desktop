@@ -84,7 +84,7 @@ function HeldCoinsWalletCard({ walletId, network }: { walletId: string; network:
   const plain = useCoinJoinAmount(network);
   const masked = useMaskedAmount(network);
   const shownAmount = (duffs: number) => masked ?? plain(duffs);
-  const held = status?.balances.heldFromMixing ?? 0;
+  const held = status?.balances.heldReturnable ?? 0;
   if (status?.unavailable?.kind === "watchOnly") return null;
   if (!(held > 0 || flow.open || flow.running || flow.step === "done")) return null;
   return (
