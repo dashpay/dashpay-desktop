@@ -2625,7 +2625,7 @@ mod tests {
         longer.push(0);
         let mut changed = written.clone();
         changed[19_000] ^= 1;
-        for wrong in [&written[..19_999], &longer, &changed, b""] {
+        for wrong in [&written[..19_999], &longer[..], &changed[..], &[][..]] {
             write_new_private_io(&staging, &written).unwrap();
             staged_holds(&staging, &written).unwrap();
             assert!(staged_holds(&staging, wrong).is_err());
