@@ -74,7 +74,7 @@ impl Wallet {
     }
 
     /// The contact's lock on disk.
-    fn lock_row(&self) -> dw_appdb::DpPaymentLockRow {
+    pub(super) fn lock_row(&self) -> dw_appdb::DpPaymentLockRow {
         let scope = self.id.to_string();
         let session = self.session();
         let rows = session.appdb_op(move |db| db.dp_payment_locks(&scope));
@@ -94,7 +94,7 @@ impl Wallet {
 
     /// Whether the contact still waits, once the user checked again: then it
     /// does in memory and on disk, else in neither.
-    fn waits(&self) -> bool {
+    pub(super) fn waits(&self) -> bool {
         let session = self.session();
         let held = || self.holds();
         if held() {

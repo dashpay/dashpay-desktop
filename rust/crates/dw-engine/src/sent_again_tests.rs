@@ -7,6 +7,8 @@ mod unanswered_payment_tests;
 mod abandoned_payment_tests;
 #[path = "contact_lock_tests.rs"]
 mod contact_lock_tests;
+#[path = "unconfirmed_payment_tests.rs"]
+mod unconfirmed_payment_tests;
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
