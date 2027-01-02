@@ -542,7 +542,18 @@ fn nothing_stays_held_once_a_payment_out_of_its_block_has_ended() {
             });
         };
         same(&session, "in the session");
-        same(&reopen(&engine, session), "a restart");
+        let (height, txs) = chain.last().unwrap();
+        let block = super::block_with(txs.clone()).block_hash();
+        let marks = crate::fork_marks::load(&session.live().unwrap().appdb, id).unwrap();
+        let waits = marks.values().any(|m| m.block == Some(block));
+        let session = reopen(&engine, session);
+        // What waits for the header of its block is right once the headers are there,
+        // anything else at once.
+        if waits {
+            super::own_spend_disk_tests::header_chain(&session, &[(*height, block)]);
+            engine.block_on(session.reread_balances(id));
+        }
+        same(&session, "a restart");
     }
 }
 
@@ -1103,6 +1114,24 @@ impl Fx {
         .unwrap();
     }
 
+    /// Whether the next payment to its recipient asks about it.
+    fn is_asked_about(&self) -> bool {
+        let own = own_scripts(&self.engine, &self.session, self.id);
+        let theirs = (self.p.output.iter()).find(|o| !own.contains(&o.script_pubkey));
+        let regtest = dashcore::Network::Regtest;
+        let to = dashcore::Address::from_script(&theirs.unwrap().script_pubkey, regtest).unwrap();
+        let to = crate::platform::abandoned_payment::To {
+            addresses: vec![to],
+            ..Default::default()
+        };
+        let (session, wallet) = (Arc::clone(&self.session), self.id);
+        let asked = self.engine.block_on(async move {
+            let none = Default::default();
+            crate::platform::abandoned_payment::standing(&session, wallet, &to, &none).await
+        });
+        (asked.unwrap().iter()).any(|a| a.txid == self.p.txid().to_string())
+    }
+
     /// Whether Activity lists the payment InstantSend-locked.
     fn listed_locked(&self) -> bool {
         let txid = self.p.txid().to_string();
@@ -1162,6 +1191,23 @@ fn a_payment_a_fork_took_out_with_only_an_unverified_lock_can_be_abandoned() {
     assert_eq!(fx.total(), COIN, "a restart: only the coin counts");
     assert!(!fx.offered(), "a restart: the change is offered");
     assert!(!fx.listed_locked(), "a restart: listed InstantSend-locked");
+}
+
+/// The next payment to the same address asks about one that only such a lock holds,
+/// and not about one that a verified lock does.
+#[test]
+fn a_payment_with_only_an_unverified_lock_is_asked_about() {
+    for verified in [false, true] {
+        let fx = forked_out();
+        fx.truncate(TIP);
+        eventually("the payment is marked", || fx.marked());
+        fx.store_lock_row(verified);
+        let key = crate::platform::abandoned_payment::answered_key(fx.p.txid());
+        let forgets = fx.session.write_settings(fx.id, vec![(key, None)]);
+        fx.engine.block_on(forgets).unwrap();
+        let fx = fx.reopen();
+        assert_eq!(fx.is_asked_about(), !verified, "verified {verified}");
+    }
 }
 
 /// A verified lock row still keeps the payment locked: Abandon is refused
@@ -1267,6 +1313,32 @@ fn mined_again_in_the_forks_batch() -> (Fx, dashcore::BlockHash) {
     eventually("the mark names the new block", || named() == Some(new));
     fx.assert_change_counted("in the session of the fork");
     (fx.reopen(), new)
+}
+
+/// Started offline, the wallet holds such a payment's change and says so, until the headers
+/// are synced. Then the amount is right, without a restart and after one.
+#[test]
+fn a_held_amount_is_right_once_the_headers_are_synced_after_an_offline_start() {
+    let (fx, block) = mined_again_in_the_forks_batch();
+    let header = (TIP + 1, block, 1_793_598_712);
+    crate::chain_gaps::tests::write_headers_of(fx.session.data_dir(), &[header]);
+    super::own_spend_disk_tests::start_offline_spv(&fx.engine, &fx.session);
+    eventually("the saved header reads", || {
+        let hub = &fx.session.hub;
+        fx.engine.block_on(hub.header_hash(TIP + 1)) == Some(block)
+    });
+    fx.session.hub.settle_rereads();
+    fx.assert_change_withheld("offline");
+    assert_eq!(balances(&fx.session, fx.id).withheld, fx.change_value());
+    assert!(!fx.session.sync_snapshot().unwrap().caught_up);
+
+    let synced = dash_spv::SyncState::Synced;
+    super::scanned_block_tests::headers_up_to(&fx.session, synced, TIP + 1);
+    eventually("the amount counts", || fx.total() == fx.change_value());
+    assert_eq!(balances(&fx.session, fx.id).withheld, 0);
+    eventually("nothing waits", || !fx.marked());
+    fx.engine.block_on(fx.session.stop_spv()).unwrap();
+    fx.reopen().assert_change_counted("a restart");
 }
 
 /// A payment marked with the block it is in is not abandoned or resent, while the stored

@@ -301,6 +301,22 @@
   font-size: min(var(--ph-large-title-size), 13vw);
 }
 
+/* The screens instead of the wallet (screens/StoreRefusal.tsx): their longest words in a headline, and German's recovery
+   phrase on a button and in the confirmation. */
+[data-layout="compact"]:is(:lang(de), :lang(fr), :lang(it), :lang(pt), :lang(ru), :lang(tr)) .onboarding[role="alertdialog"] .onboarding-title {
+  font-size: min(var(--dw-type-title1-size), 9.6vw);
+  line-height: min(var(--dw-type-title1-line), 11.8vw);
+}
+
+[data-layout="compact"]:lang(de) .onboarding[role="alertdialog"] .onboarding-actions:has(> [data-testid$=".recover"]) > .dash-button {
+  font-size: min(var(--ph-headline-size), 5.7vw);
+  line-height: min(var(--ph-headline-line), 7.4vw);
+}
+
+[data-layout="compact"]:lang(de) .sheet[data-testid="recover-confirm"] .sheet-text {
+  font-size: min(var(--dw-type-subhead-size), 6.8vw);
+}
+
 /* Receive's kinds, side by side: none goes past the screen's edge, where the page does not scroll to it. */
 [data-layout="compact"] .page-receive .receive-selector > .segment {
   font-size: min(var(--ph-footnote-size), 5.5vw);

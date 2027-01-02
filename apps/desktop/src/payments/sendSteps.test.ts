@@ -2,7 +2,7 @@ import { expect, test, vi } from "vitest";
 import type { MoveStage } from "../api/generated/types";
 import { DIRECT_STEPS, FUNDED_STEPS, reached, recordSendProgress, span, WAITING_STEPS, waitsForDash, watchSendSteps, type SendStep } from "./sendSteps";
 
-const told = (progressId: number, stage: MoveStage) => recordSendProgress({ kind: "moveProgress", network: "testnet", walletId: "w", progressId, stage, status: { kind: "running" } });
+const told = (progressId: number, stage: MoveStage) => recordSendProgress({ kind: "moveProgress", network: "testnet", walletId: "w", progressId, stage, status: { kind: "running" }, canCancel: false });
 
 test("a payment never goes back a step, nor to one it does not have", () => {
   const at = { steps: DIRECT_STEPS, at: "prepare" as const };

@@ -364,10 +364,33 @@ export function RowActions({ kind, id, coord, label, website, phone, testId, des
 
 /** A search field with a clear button that keeps the field's width (no layout shift); on a phone the
  * app's one search field. */
-export function SearchBox({ value, onChange, label, testId }: { value: string; onChange: (v: string) => void; label: string; testId: string }) {
+export function SearchBox({ value, onChange, onTyping, label, testId }: {
+  value: string;
+  onChange: (v: string) => void;
+  /** The phone's field took or lost the focus. */
+  onTyping?: (on: boolean) => void;
+  label: string;
+  testId: string;
+}) {
   const t = useT();
   const compact = useCompact();
-  if (compact) return <SearchField className="explore-search-input" label={label} placeholder={t("explore.search.short")} testId={testId} value={value} onChange={onChange} />;
+  if (compact)
+    return (
+      <SearchField
+        className="explore-search-input"
+        label={label}
+        placeholder={t("explore.search.short")}
+        testId={testId}
+        value={value}
+        onChange={onChange}
+        onFocus={() => onTyping?.(true)}
+        onBlur={() => onTyping?.(false)}
+        // The keyboard's search key has nothing left to do but leave the matches the screen.
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur();
+        }}
+      />
+    );
   return (
     <div className="search-field explore-search">
       <Glyph20>{EXPLORE_ICONS.search}</Glyph20>

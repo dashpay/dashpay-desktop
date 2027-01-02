@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import type { HomePools } from "../api/generated/types";
 import { keys, useBackend } from "../api/queries";
@@ -102,6 +102,15 @@ export interface ShownPools {
   stored: Record<Pool, boolean>;
 }
 
+const keptPools = (b: ReturnType<typeof useBackend>, network: string, walletId: string) =>
+  queryOptions({ queryKey: keys.homePools(walletId), queryFn: () => readHomePools(b, network, walletId), staleTime: Infinity, retry: false });
+
+/** The last figures read on this device, as Home shows them while it reads the pools again; `undefined` until they are
+ * read. A figure never read is `null`. */
+export function useKeptPools(network: string, walletId: string): HomePools | undefined {
+  return useQuery(keptPools(useBackend(), network, walletId)).data;
+}
+
 /** The pools as Home counts them: a pool still loading, or whose first read failed, shows its last
  * figure from an earlier session where there is one. `fresh` is what the engine said (no estimate),
  * kept for the next start once the kept figures have been read. `shieldedReadable`: false while the
@@ -110,7 +119,7 @@ export interface ShownPools {
 export function useShownPools(network: string, walletId: string, shown: Record<Pool, PoolReading>, fresh: Record<Pool, PoolReading>, shieldedReadable = true): ShownPools {
   const b = useBackend();
   const client = useQueryClient();
-  const kept = useQuery({ queryKey: keys.homePools(walletId), queryFn: () => readHomePools(b, network, walletId), staleTime: Infinity, retry: false });
+  const kept = useQuery(keptPools(b, network, walletId));
   const { shielded: freshShielded, platform: freshPlatform } = fresh;
   const read = kept.data;
   useEffect(() => {

@@ -318,7 +318,7 @@ test("a purchase page keeps its content scroll when swiped down below the top", 
       target.dispatchEvent(new TouchEvent("touchend", { bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [ended] }));
       return prevented;
     },
-    { x: box.x + box.width / 2, y: box.y + 24 },
+    { x: box.x + box.width / 2, y: Math.max(box.y, 160) + 24 },
   );
   await expect(pane).toHaveCount(1);
   expect(movePrevented).toBe(false);

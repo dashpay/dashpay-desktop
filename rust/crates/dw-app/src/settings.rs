@@ -124,6 +124,9 @@ pub struct UiSettings {
     pub decimal_digits: u8,
     /// Discreet mode is on when the app starts (IOS-020).
     pub autohide_balance: bool,
+    /// A phone's PIN pad draws no pressed key, so a recording of the screen
+    /// does not show which digits are typed.
+    pub hide_pin_presses: bool,
     /// Seconds without input before the vault locks itself; `null`: never
     /// (IOS-015). 1..=86400.
     pub auto_lock_secs: Option<u32>,
@@ -190,6 +193,7 @@ impl Default for UiSettings {
             unit: DisplayUnit::Dash,
             decimal_digits: 2,
             autohide_balance: false,
+            hide_pin_presses: false,
             // A phone locks after a minute by default, as the official Dash wallets do
             // (renderer: settings/autoLock.ts `defaultAutoLockSecs`); a computer never.
             auto_lock_secs: if cfg!(mobile) { Some(60) } else { None },
@@ -481,6 +485,7 @@ mod tests {
             unit: DisplayUnit::MilliDash,
             decimal_digits: 8,
             autohide_balance: true,
+            hide_pin_presses: true,
             auto_lock_secs: Some(300),
             subtract_fee_by_default: true,
             retain_block_filters: true,

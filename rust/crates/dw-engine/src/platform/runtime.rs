@@ -296,6 +296,9 @@ pub(crate) struct PlatformRuntime {
     pub(crate) shielded_missed: Mutex<HashMap<(WalletId, [u8; 32]), u64>>,
     /// A pass has scanned a wallet.
     pub(crate) shielded_scanned: AtomicBool,
+    /// The last scan was cut short, and none has ended by itself since: the
+    /// balance, its notes and what is pending are as the scan before left them.
+    pub(crate) shielded_behind: AtomicBool,
     /// The moves' background shielded passes asked for and not ended: the
     /// sync reads say syncing from an ask on, before its pass starts.
     pub(crate) shielded_refreshes: ShieldedRefreshes,
@@ -375,6 +378,11 @@ pub(crate) struct PlatformRuntime {
     /// `shielded_pool::hold_passes`, or a quote in
     /// `shielded_pool::on_pool_notes`, may take the turn of (#2295).
     pub(crate) shielded_pass_preempt: Mutex<super::shielded_pool::PassPreempt>,
+    /// The moves between the wallet's balances that are checked now.
+    pub(super) move_checks: super::shielded::move_progress::MoveChecks,
+    /// Tests: in place of [`super::shielded_pool::SCAN_STALLS`].
+    #[cfg(test)]
+    pub(crate) scan_stalls: Mutex<Option<Duration>>,
     /// Tests: run once in place of the library's scan by the next pass,
     /// which ends it as upstream's stop does ([`Self::scan_stopped`]).
     #[cfg(test)]
@@ -519,6 +527,8 @@ pub(crate) struct PlatformRuntime {
     pub(crate) registrations: Arc<super::registration_flow::Flows>,
     /// The quoted Platform sends not yet sent (`platform_moves::SendOps`).
     pub(crate) send_ops: super::platform_moves::SendOps,
+    /// What the grants issued for a payment pay.
+    pub(crate) grant_terms: super::grant_terms::GrantTerms,
     /// When each move to Shielded was first read done (`incoming.rs`).
     pub(crate) incoming: super::incoming::Handovers,
     /// A test's network for the invitation checks (DP5-02).
@@ -850,6 +860,7 @@ impl PlatformRuntime {
             shielded_scan_began: AtomicU64::new(0),
             shielded_missed: Mutex::default(),
             shielded_scanned: AtomicBool::new(false),
+            shielded_behind: AtomicBool::new(false),
             shielded_refreshes: ShieldedRefreshes::default(),
             shielded_receive_check: Arc::default(),
             shielded_bind_warnings: Mutex::default(),
@@ -890,6 +901,9 @@ impl PlatformRuntime {
             release_net: Mutex::new(None),
             shielded_spends: tokio::sync::RwLock::new(()),
             shielded_pass_preempt: Mutex::default(),
+            move_checks: Default::default(),
+            #[cfg(test)]
+            scan_stalls: Mutex::default(),
             #[cfg(test)]
             scan_stand_in: Mutex::default(),
             #[cfg(test)]
@@ -940,6 +954,7 @@ impl PlatformRuntime {
             avatars: Default::default(),
             registrations: Default::default(),
             send_ops: Default::default(),
+            grant_terms: Default::default(),
             incoming: Default::default(),
             #[cfg(test)]
             invitation_net: Mutex::new(None),
@@ -1006,6 +1021,22 @@ impl PlatformRuntime {
     /// SPV runs under a supervisor, and with it the Platform loops.
     pub(super) fn is_running(&self) -> bool {
         self.enabled && guard(&self.supervisor).as_ref().is_some_and(|s| s.running)
+    }
+
+    /// A scan is asked for, or the last one was cut short: the account is not
+    /// up to date though no pass runs.
+    pub(super) fn shielded_sync_due(&self) -> bool {
+        self.shielded_refreshes.active() || self.shielded_behind.load(Ordering::Acquire)
+    }
+
+    /// How long a pass's scan may read nothing before a waiting read ends
+    /// it ([`super::shielded_pool::SCAN_STALLS`]).
+    pub(super) fn scan_stalls(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(stalls) = *guard(&self.scan_stalls) {
+            return stalls;
+        }
+        super::shielded_pool::SCAN_STALLS
     }
 
     /// Hands `signal` to the supervisor, its event stamped now; dropped

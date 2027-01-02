@@ -51,6 +51,7 @@ mod errors;
 mod flows;
 #[cfg(feature = "fuzzing")]
 pub mod fuzzing;
+mod grant_terms;
 mod identity;
 mod identity_reads;
 mod identity_writes;
@@ -230,6 +231,7 @@ pub use flows::{
     BudgetPurpose, BudgetView, DispatchResolution, DispatchResolved, DispatchState, FlowKind,
     GrantAction, GrantRequest, LeaseStateView, LeaseView, ParkReason, PendingDispatch, RevokeCause,
 };
+pub use grant_terms::PlatformPayment;
 pub use identity::{
     FoundBy, FoundIdentity, IdentityDetail, IdentityKeyInfo, IdentityRefresh, IdentitySummary,
     KeyPurpose, KeyType, NamesCheck, SecurityLevel,
@@ -246,7 +248,7 @@ pub use names::{
 };
 pub use notifications::{DashPayEvent, EventKind, EventPage, MAX_NEWS};
 pub use old_identity::OldIdentityCheck;
-pub use payment_sync::{MoveFor, MovePurpose, PaymentSync, Waiting};
+pub use payment_sync::{MoveFor, MovePurpose, PaymentSync, ReviewedMove, Waiting};
 pub use payments::{
     ActivityDirection, ActivityFilter, ActivityItem, ActivityPage, ContactPayOutcome,
     ContactPayQuote, Counterparty, LockResolution, PaymentLock, PaymentSource, PayoutState,

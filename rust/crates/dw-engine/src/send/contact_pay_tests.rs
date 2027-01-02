@@ -412,6 +412,7 @@ fn contact_pay_refuses_in_order_before_the_source() {
         max_duffs: 0,
         max_credits: 10_000_000,
     });
+    f.name_payment(&grant, BOB, 1_000);
     let pay = |to, credits, source| code(f.contact_pay(to, credits, source, &grant));
     assert_eq!(pay(BOB, 1_000, PaymentSource::Core), "invalid_argument");
     assert_eq!(pay(BOB, 0, PaymentSource::Shielded), "invalid_argument");
@@ -502,6 +503,10 @@ fn begin_flow_takes_the_payment_source() {
         max_duffs: 0,
         max_credits: 10_000_000,
     });
+    let source = PaymentSource::Platform;
+    let payment =
+        crate::platform::PlatformPayment::contact(&b58(ME), &b58(BOB), 1_000_000, source).unwrap();
+    f.session.bind_platform_grant(f.wallet, &fresh, payment);
     let s = Arc::clone(&f.session);
     let lease = (f.engine)
         .block_on(async move {

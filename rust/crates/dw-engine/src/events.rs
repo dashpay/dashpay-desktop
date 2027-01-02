@@ -140,6 +140,9 @@ pub enum EngineEvent {
         progress_id: u32,
         stage: MoveStage,
         status: MoveProgressStatus,
+        /// Whether [`crate::DashPay::cancel_move_check`] may still end it:
+        /// `false` from the moment its grant is spent, whatever the stage.
+        can_cancel: bool,
     },
     /// App Connect approval progress: emitted as `app_connect_approve` (or
     /// `app_connect_retry_send`) enters and finishes each step
@@ -716,7 +719,7 @@ pub(crate) struct SessionHub {
     /// Runs on each SPV peers 0 -> >0 transition: the recorded sweep
     /// chunks are sent again (`coinjoin`); unset in hub-only tests.
     peers_up: OnceLock<Box<dyn Fn() + Send + Sync>>,
-    accepted: OnceLock<Box<dyn Fn(Txid) + Send + Sync>>,
+    accepted: OnceLock<Box<dyn Fn(Txid, u64) + Send + Sync>>,
     look_again: Mutex<HashSet<(WalletId, u32)>>,
     /// The wallets whose balances a funding's temporary locks lower
     /// ([`Self::hold_balance`]).
@@ -777,6 +780,8 @@ pub(crate) struct SessionHub {
     shielded_scan: Mutex<Option<(u64, u64)>>,
     /// The batches shielded passes committed to the tree, this session.
     shielded_batches: std::sync::atomic::AtomicU64,
+    /// When the last of them came.
+    shielded_batch_at: Mutex<Option<tokio::time::Instant>>,
     /// Tests: run once, by the next batch a shielded pass commits.
     #[cfg(test)]
     pub(crate) shielded_batch_probe: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -995,6 +1000,9 @@ pub(crate) struct SessionHub {
     /// Tests: holds the next abandon between its plan and its sweep.
     #[cfg(test)]
     pub(crate) pause_sweep: Mutex<Option<Arc<crate::coins::TestPause>>>,
+    /// Tests: holds the next answer of the network before it is noted.
+    #[cfg(test)]
+    pub(crate) pause_answer: Mutex<Option<Arc<crate::coins::TestPause>>>,
     /// Tests: the next abandon of this root fails once its sweep is stored.
     #[cfg(test)]
     pub(crate) fail_after_sweep_of: Mutex<Option<dashcore::Txid>>,
@@ -1086,6 +1094,7 @@ pub(crate) struct SessionHub {
     /// detection and again under the write lock
     /// (`NetworkSession::drop_dead_unmined`).
     truncations: std::sync::atomic::AtomicU64,
+    pub(crate) answers: Arc<crate::platform::abandoned_payment::Answers>,
     /// Each wallet's block-spend observations as the last fork check read
     /// them from key-wallet ([`Self::detect_truncation`]). Only a fork
     /// takes one away above key-wallet's finality boundary.
@@ -1180,10 +1189,15 @@ impl SessionHub {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Tests: the running pass committed a batch.
-    #[cfg(test)]
+    /// The running pass committed a batch.
     pub(crate) fn note_shielded_batch(&self) {
+        *lock(&self.shielded_batch_at) = Some(tokio::time::Instant::now());
         (self.shielded_batches).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// When a shielded pass last committed a batch.
+    pub(crate) fn last_shielded_batch(&self) -> Option<tokio::time::Instant> {
+        *lock(&self.shielded_batch_at)
     }
 
     /// No pass runs: its tree progress no longer reads.
@@ -1349,6 +1363,7 @@ impl SessionHub {
             final_sends: Mutex::new(Vec::new()),
             shielded_scan: Mutex::new(None),
             shielded_batches: std::sync::atomic::AtomicU64::new(0),
+            shielded_batch_at: Mutex::default(),
             #[cfg(test)]
             shielded_batch_probe: Mutex::default(),
             shielded_synced: Mutex::new(HashSet::new()),
@@ -1458,6 +1473,8 @@ impl SessionHub {
             #[cfg(test)]
             pause_sweep: Mutex::new(None),
             #[cfg(test)]
+            pause_answer: Mutex::new(None),
+            #[cfg(test)]
             pause_abandon_skip: Default::default(),
             #[cfg(test)]
             last_abandon_hold: Mutex::new(None),
@@ -1506,6 +1523,7 @@ impl SessionHub {
             truncating: Mutex::new(()),
             rescan_cancels: std::sync::atomic::AtomicU64::new(0),
             truncations: std::sync::atomic::AtomicU64::new(0),
+            answers: Arc::default(),
             observed_spends: Mutex::new(HashMap::new()),
             unloaded: Mutex::new(HashSet::new()),
             abandon_batches: Mutex::new(HashMap::new()),
@@ -2049,7 +2067,7 @@ impl SessionHub {
 
     /// Sets what hears of each transaction of this wallet's the network took
     /// (once).
-    pub(crate) fn attach_accepted(&self, run: Box<dyn Fn(Txid) + Send + Sync>) {
+    pub(crate) fn attach_accepted(&self, run: Box<dyn Fn(Txid, u64) + Send + Sync>) {
         let _ = self.accepted.set(run);
     }
 
@@ -4427,6 +4445,8 @@ impl EventHandler for SessionHub {
     /// wallet as well: a payment to no loaded wallet's address raises no
     /// wallet event (#828).
     fn on_sync_event(&self, event: &SyncEvent) {
+        // Here, not where the answer is noted: a block of the payment can be replaced until then.
+        let came = self.answers.now();
         if let SyncEvent::InstantLockReceived {
             instant_lock,
             validated: true,
@@ -4445,7 +4465,7 @@ impl EventHandler for SessionHub {
         } = event
             && let Some(run) = self.accepted.get()
         {
-            run(*txid);
+            run(*txid, came);
         }
     }
 
@@ -4644,7 +4664,7 @@ impl PlatformEventHandler for SessionHub {
     /// pass's first batch tells the established wallets' hosts a pass runs
     /// (the others read their status until established).
     fn on_shielded_tree_progress(&self, leaves_committed: u64, total_target: u64) {
-        (self.shielded_batches).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.note_shielded_batch();
         let started = (lock(&self.shielded_scan))
             .replace((leaves_committed, total_target))
             .is_none();
