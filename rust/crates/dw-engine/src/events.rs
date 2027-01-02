@@ -31,6 +31,7 @@ use platform_wallet::spv::HeaderLookup;
 
 use crate::history::{ForkRestorations, HistoryStore};
 use crate::pump::{EventPump, NewTxs, PumpTarget, TxidSet};
+use crate::returned_coins::{Look, Returned};
 use crate::sync::{CHECK_QUIET, DataCheck, SyncSnapshot, SyncTracker};
 use crate::tools::{RescanState, better_chainlock, count_masternodes};
 use crate::{DashNetwork, WalletBalances, WalletId};
@@ -408,6 +409,8 @@ pub(crate) struct WalletState {
     pub synced_height: u32,
     /// Best processed block (`last_processed_height`).
     pub processed_height: u32,
+    /// The one that the wallet's events have told of, in their order.
+    pub heard_height: Option<u32>,
     pub balance: WalletCoreBalance,
     /// Latest balance per account.
     pub accounts: BTreeMap<AccountType, WalletCoreBalance>,
@@ -445,6 +448,9 @@ pub(crate) struct WalletState {
     /// and `accounts`, read with them from the manager. An event's
     /// snapshot keeps the last one until the manager is read again.
     pub excluded: crate::withhold::Excluded,
+    /// The amount of coins that are free again and that the store does not tell of yet
+    /// (`crate::returned_coins`): in the total, and not spendable.
+    pub late: u64,
     /// A block at or below the processed height came again: key-wallet may
     /// hold coins a spender it pruned spends
     /// (`crate::withhold::spent_in_block`), so no event's snapshot is
@@ -470,6 +476,14 @@ impl WalletState {
         }
     }
 
+    /// The height of the last block that was read before the event that is handled now, or a
+    /// lower one.
+    fn heard_to(&self) -> u32 {
+        let before = self.processed_height.saturating_sub(1);
+        self.heard_height
+            .map_or(before, |height| height.min(self.processed_height))
+    }
+
     /// key-wallet's fields of `read` (`refresh_wallet_state`), merged
     /// under the hub's lock: the target and the cancel hold stay this
     /// state's, so an advance or a fork applied since the read stands.
@@ -484,6 +498,9 @@ impl WalletState {
             detected: self.detected,
             held: self.held,
             restore_held: self.restore_held,
+            late: self.late,
+            // No event is told before the wallet is read for the first time.
+            heard_height: self.heard_height.or(Some(read.processed_height)),
             ..read
         };
     }
@@ -537,7 +554,7 @@ impl WalletState {
             restore_held: held_confirmed.saturating_add(held_unconfirmed),
             immature: b.immature(),
             locked: b.locked(),
-            total: b.total(),
+            total: b.total().saturating_add(self.late),
             coinjoin,
             withheld: self.excluded.pending,
             catching_up: self.catching_up(),
@@ -639,6 +656,11 @@ pub(crate) struct HeldSend {
     pub coins: BTreeSet<OutPoint>,
     /// They are held until the next start, whatever becomes of it.
     pub until_a_start: bool,
+    /// They are held until the payment is known to be over for good ([`Self::over`]).
+    pub until_over: bool,
+    /// A final block has another payment of one of them
+    /// (`crate::history::WalletHistory::lost_for_good`).
+    pub over: bool,
     /// The height of the lowest block with another payment of one of them: not held while the
     /// chain has that.
     pub beaten: Option<u32>,
@@ -650,7 +672,16 @@ impl HeldSend {
         Self {
             coins,
             until_a_start: true,
-            beaten: None,
+            ..Self::default()
+        }
+    }
+
+    /// Until the payment can't go through any more for good.
+    pub(crate) fn until_over(coins: BTreeSet<OutPoint>) -> Self {
+        Self {
+            coins,
+            until_over: true,
+            ..Self::default()
         }
     }
 
@@ -837,6 +868,20 @@ pub(crate) struct SessionHub {
     /// does not claim them. platform-wallet keeps those of the first for a payment key-wallet
     /// does not hear of, until the wallet is loaded again.
     held_sends: Mutex<HashMap<WalletId, HashMap<Txid, HeldSend>>>,
+    /// Each wallet's coins that are free again and that it doesn't have yet.
+    returned: Mutex<HashMap<WalletId, Returned>>,
+    /// The coins that blocks are read again for, and whether the wallet has each, held. Those it
+    /// lacks stay named: that is done once.
+    held_again: Mutex<HashMap<WalletId, BTreeMap<OutPoint, bool>>>,
+    /// Tests: the store does not read when it is asked for them.
+    #[cfg(test)]
+    pub(crate) returned_unread: std::sync::atomic::AtomicBool,
+    /// Tests: the scan can't be lowered to read blocks again for them.
+    #[cfg(test)]
+    pub(crate) returned_stays: std::sync::atomic::AtomicBool,
+    /// Tests: the longest time a wallet was locked to take them in.
+    #[cfg(test)]
+    pub(crate) returned_locked_for: Mutex<std::time::Duration>,
     /// Held through each drop of dead transactions
     /// (`NetworkSession::drop_dead`).
     pub(crate) drop_gate: tokio::sync::Mutex<()>,
@@ -1366,6 +1411,14 @@ impl SessionHub {
             held_forks: Mutex::new(HashMap::new()),
             rebroadcast_holds: Mutex::new(None),
             held_sends: Mutex::default(),
+            returned: Mutex::default(),
+            held_again: Mutex::default(),
+            #[cfg(test)]
+            returned_unread: Default::default(),
+            #[cfg(test)]
+            returned_stays: Default::default(),
+            #[cfg(test)]
+            returned_locked_for: Mutex::default(),
             drop_gate: tokio::sync::Mutex::new(()),
             restore: Default::default(),
             #[cfg(test)]
@@ -2715,6 +2768,8 @@ impl SessionHub {
         }
         self.forget_drops(id);
         (self.held_sends.lock().unwrap_or_else(|p| p.into_inner())).remove(id);
+        lock(&self.returned).remove(id);
+        lock(&self.held_again).remove(id);
         self.forget_shielded_passes(id);
         drop(unloaded);
         self.drain_drops();
@@ -2844,6 +2899,8 @@ impl SessionHub {
         (self.dropped_holds.lock().unwrap_or_else(|p| p.into_inner())).remove(id);
         (self.carried_holds.lock().unwrap_or_else(|p| p.into_inner())).remove(id);
         (self.held_sends.lock().unwrap_or_else(|p| p.into_inner())).remove(id);
+        lock(&self.returned).remove(id);
+        lock(&self.held_again).remove(id);
         (self.held_forks.lock().unwrap_or_else(|p| p.into_inner())).remove(id);
         self.forget_shielded_passes(id);
         drop(unloaded);
@@ -2894,6 +2951,7 @@ impl SessionHub {
         let send = held.entry(id).or_default().entry(txid).or_default();
         send.coins.extend(sent.coins);
         send.until_a_start |= sent.until_a_start;
+        send.until_over |= sent.until_over;
         send.beaten = send.beaten.into_iter().chain(sent.beaten).min();
     }
 
@@ -2907,11 +2965,166 @@ impl SessionHub {
             (held.into_iter())
                 .filter(|(txid, send)| {
                     let over = || send.beaten.is_some() || h.is_over(txid, &send.coins);
-                    send.until_a_start || !over()
+                    send.until_a_start || (!send.over && (send.until_over || !over()))
                 })
                 .map(|(txid, send)| (txid, send.coins))
                 .collect()
         })
+    }
+
+    /// Coins of wallet `id` are free again: it gets those it lacks
+    /// (`NetworkSession::take_returned_coins`).
+    pub(crate) fn note_returned(&self, id: WalletId, mut more: Returned) {
+        if more.coins.is_empty() {
+            return;
+        }
+        more.amounts = (self.history).read_wallet(&id, |h| h.amounts_of(&more.coins));
+        lock(&self.returned).entry(id).or_default().add(more);
+        self.schedule_reconcile(id);
+    }
+
+    /// An abandon gave `coins` of wallet `id` back. Those that wait for its scan are told of
+    /// once that is over; the others, whose own transaction is in no block, are free now.
+    pub(crate) fn note_given_back(&self, id: WalletId, coins: impl IntoIterator<Item = OutPoint>) {
+        let held = (self.history).read_wallet(&id, |h| h.rescan_holds.clone());
+        let free = (coins.into_iter()).filter(|coin| !held.contains_key(coin));
+        let read_to = self.wallet_state(&id).map(|s| s.processed_height);
+        self.note_returned(id, Returned::of(free.collect(), BTreeSet::new(), read_to));
+    }
+
+    pub(crate) fn returned_coins(&self, id: &WalletId) -> Option<Returned> {
+        lock(&self.returned).get(id).cloned()
+    }
+
+    /// The wallet's store or its chain has news: coins that are free again may be told now.
+    pub(crate) fn look_for_returned(&self, id: WalletId) {
+        if lock(&self.returned).contains_key(&id) || !self.held_until_over(&id).is_empty() {
+            self.schedule_reconcile(id);
+        }
+    }
+
+    /// Blocks are read again for `coins`, which wallet `id` has, or lacks.
+    pub(crate) fn note_held_again(&self, id: &WalletId, coins: &BTreeSet<OutPoint>, has: bool) {
+        let mut held = lock(&self.held_again);
+        (held.entry(*id).or_default()).extend(coins.iter().map(|coin| (*coin, has)));
+    }
+
+    /// Whether blocks were read again for `coin`, which wallet `id` lacked.
+    pub(crate) fn is_watched(&self, id: &WalletId, coin: &OutPoint) -> bool {
+        let held = lock(&self.held_again);
+        (held.get(id).and_then(|held| held.get(coin))).is_some_and(|has| !has)
+    }
+
+    /// That is over for `coins`. Returns those that the wallet had.
+    pub(crate) fn forget_held_again(
+        &self,
+        id: &WalletId,
+        coins: &BTreeSet<OutPoint>,
+    ) -> BTreeSet<OutPoint> {
+        let mut held = lock(&self.held_again);
+        let Some(held) = held.get_mut(id) else {
+            return BTreeSet::new();
+        };
+        (held.extract_if(.., |coin, has| *has && coins.contains(coin)))
+            .map(|(coin, _)| coin)
+            .collect()
+    }
+
+    /// See [`Returned::again`].
+    pub(crate) fn reads_again(&self, id: &WalletId, from: u32) {
+        let mut returned = lock(&self.returned);
+        let again = &mut returned.entry(*id).or_default().again;
+        *again = Some(again.map_or(from, |before| before.min(from)));
+    }
+
+    /// The scan is at `from` or below. Whether that was all: blocks may be wanted from lower on
+    /// by now.
+    pub(crate) fn went_back(&self, id: &WalletId, from: u32) -> bool {
+        let mut returned = lock(&self.returned);
+        let Some(waiting) = returned.get_mut(id) else {
+            return true;
+        };
+        if waiting.again.is_some_and(|again| again < from) {
+            return false;
+        }
+        waiting.again = None;
+        if waiting.coins.is_empty() {
+            returned.remove(id);
+        }
+        true
+    }
+
+    /// [`Returned::looked`].
+    pub(crate) fn looked_for_returned(&self, id: &WalletId, look: &Look) -> bool {
+        let processed = self.processed_height(id);
+        let mut returned = lock(&self.returned);
+        let Some(waiting) = returned.get_mut(id) else {
+            return false;
+        };
+        let slow = waiting.looked(look);
+        let late = waiting.late(processed);
+        if waiting.coins.is_empty() && waiting.again.is_none() {
+            returned.remove(id);
+        }
+        drop(returned);
+        self.show_late(id, late);
+        slow
+    }
+
+    /// The wallet has `coins`, which were free again.
+    pub(crate) fn settle_returned(&self, id: &WalletId, coins: &BTreeSet<OutPoint>) {
+        let processed = self.processed_height(id);
+        let late = lock(&self.returned).get_mut(id).map(|waiting| {
+            waiting.settle(coins);
+            waiting.late(processed)
+        });
+        self.show_late(id, late.unwrap_or_default());
+    }
+
+    fn processed_height(&self, id: &WalletId) -> u32 {
+        self.wallet_state(id)
+            .map_or(u32::MAX, |s| s.processed_height)
+    }
+
+    fn show_late(&self, id: &WalletId, late: u64) {
+        let changed = self.update_wallet_state(*id, |s| {
+            let changed = s.late != late;
+            s.late = late;
+            changed
+        });
+        if changed {
+            self.pump.mark_balances(*id);
+        }
+    }
+
+    /// The payments of wallet `id` held until they are over ([`HeldSend::until_over`]).
+    pub(crate) fn held_until_over(&self, id: &WalletId) -> BTreeMap<Txid, BTreeSet<OutPoint>> {
+        let held: Vec<(Txid, BTreeSet<OutPoint>)> =
+            (lock(&self.held_sends).get(id).into_iter().flatten())
+                .filter(|(_, send)| send.until_over && !send.over)
+                .map(|(txid, send)| (*txid, send.coins.clone()))
+                .collect();
+        if held.is_empty() {
+            return BTreeMap::new();
+        }
+        let in_a_block = |h: &crate::history::WalletHistory, txid: &Txid| {
+            (h.txs.get(txid)).is_some_and(|e| e.context.block_info().is_some())
+        };
+        (self.history).read_wallet(id, |h| {
+            (held.into_iter())
+                .filter(|(txid, _)| !in_a_block(h, txid))
+                .collect()
+        })
+    }
+
+    /// The payments `txids` of wallet `id` are over for good: nothing is held for them.
+    pub(crate) fn sends_over<'a>(&self, id: &WalletId, txids: impl Iterator<Item = &'a Txid>) {
+        let mut held = lock(&self.held_sends);
+        for txid in txids {
+            if let Some(send) = held.get_mut(id).and_then(|sends| sends.get_mut(txid)) {
+                send.over = true;
+            }
+        }
     }
 
     /// The coins of wallet `id` held for payments other than `txid`.
@@ -3397,6 +3610,7 @@ impl SessionHub {
         }
         if let Some(h) = processed {
             state.processed_height = state.processed_height.max(h);
+            state.heard_height = state.heard_height.max(Some(h));
         }
         catching_up != state.catching_up()
     }
@@ -3448,6 +3662,7 @@ impl SessionHub {
                 state.synced_height = state.synced_height.min(height);
                 state.scan_target = state.scan_target.min(height);
                 state.processed_height = state.processed_height.min(height);
+                state.heard_height = state.heard_height.map(|heard| heard.min(height));
                 if detected {
                     state.detected = Some(height);
                 }
@@ -3471,6 +3686,15 @@ impl SessionHub {
         }
         self.note_sweep_news(id, crate::coinjoin::SweepNews::Truncated { height });
         self.note_held_fork(id, height);
+        if let Some(waiting) = lock(&self.returned).get_mut(&id) {
+            waiting.replaced_above(height);
+        }
+        // What spent those may be gone with its block.
+        let watched: BTreeSet<OutPoint> = (lock(&self.held_again).get_mut(&id).into_iter())
+            .flat_map(|held| held.extract_if(.., |_, has| !*has))
+            .map(|(coin, _)| coin)
+            .collect();
+        self.note_returned(id, Returned::of(watched, BTreeSet::new(), Some(height)));
         let changed = self.history.truncate(
             id,
             height,
@@ -3821,6 +4045,18 @@ impl SessionHub {
                 ..
             } => {
                 self.hold_rebroadcast_coins(id, released_outpoints);
+                let read_to = match winner_block {
+                    Some(block) => Some(block.height()),
+                    None => self.wallet_state(&id).map(|s| s.heard_to()),
+                };
+                self.note_returned(
+                    id,
+                    Returned::of(
+                        released_outpoints.iter().copied().collect(),
+                        txids.iter().copied().collect(),
+                        read_to,
+                    ),
+                );
                 // Read before the history forgets them: what is built on
                 // them is checked against their bytes (#739).
                 let (swept, own): (Vec<Transaction>, Vec<_>) =
@@ -4082,6 +4318,7 @@ impl SessionHub {
                 {
                     start(id, registration, dead);
                 }
+                self.look_for_returned(id);
             }
             WalletEvent::ChainTruncated {
                 height,
@@ -4204,6 +4441,7 @@ impl SessionHub {
                 self.note_chainlock(chain_lock.block_height, chain_lock.block_hash);
                 // A ChainLock can settle what a held coin awaits (#906).
                 self.lock_heard();
+                self.look_for_returned(id);
                 if self.carried_due(id, chain_lock.block_height) {
                     self.schedule_reconcile(id);
                 }

@@ -1313,8 +1313,27 @@ fn an_overtaken_adds_payment_is_given_up_by_itself() {
     }
 }
 
-/// A stopped payment's coin that became final in this session is not counted
-/// until the next start: Repair says that, not that the coin is spent.
+/// The open wallet is without `coins`, which its store has.
+fn lacks<const N: usize>(
+    engine: &Engine,
+    session: &Arc<NetworkSession>,
+    id: WalletId,
+    coins: [OutPoint; N],
+) {
+    super::own_spend_balance_tests::reconciles_done(engine, session);
+    let manager = session.manager().unwrap();
+    engine.block_on(async move {
+        let wm = manager.wallet_manager_arc();
+        let mut wm = wm.write().await;
+        let core = &mut wm.get_wallet_info_mut(&id.0).unwrap().core_wallet;
+        for account in core.accounts.all_funding_accounts_mut() {
+            account.utxos.retain(|coin, _| !coins.contains(coin));
+        }
+    });
+}
+
+/// A stopped payment's coin that the open wallet lacks is not counted: Repair
+/// says that, not that the coin is spent.
 #[test]
 fn a_stopped_payments_uncounted_coin_is_not_called_spent() {
     let (_dir, engine, session, id, paid) = wallet_funded_unmined();
@@ -1339,6 +1358,7 @@ fn a_stopped_payments_uncounted_coin_is_not_called_spent() {
         mined(&engine, &session, id, height, vec![foreign()]);
     }
     mined(&engine, &session, id, TIP + 1, txs);
+    lacks(&engine, &session, id, [a]);
     let listed = || match engine.block_on(session.stuck_funding_draft(id, step)) {
         Err(EngineError::StuckFunding(refusal)) => refusal,
         other => panic!("{:?}", other.map(drop)),
@@ -1391,6 +1411,7 @@ fn a_stopped_payments_coin_spent_elsewhere_does_not_hide_an_uncounted_one() {
         start_spv(&engine, &session);
         phase_one(&engine, &session, id, step, lock.txid());
         rescanned(&engine, &session, id, vec![vec![foreign()], vec![paid]]);
+        lacks(&engine, &session, id, [a, b]);
         let to = match with_change {
             true => fresh_address(&engine, &session, id).script_pubkey(),
             false => foreign().output[0].script_pubkey.clone(),

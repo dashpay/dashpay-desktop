@@ -1587,7 +1587,7 @@ impl NetworkSession {
         self.hub.detect_truncation(id, core);
         self.hub.take_core(id, core);
         let released = (self.hub).settle_rescan_holds(id, Some(core.synced_height()));
-        self.forget_released_holds(id, released).await;
+        self.released_holds(id, core, released).await;
         drop(wm);
     }
 
@@ -2037,6 +2037,12 @@ impl NetworkSession {
                 if let Some(session) = weak.upgrade() {
                     session.hub.hold_rebroadcast_coins(wallet, released);
                     session.request_rebroadcast_rebuild();
+                }
+            });
+            let hub = Arc::downgrade(&self.hub);
+            live.store.notify_core(move |wallet| {
+                if let Some(hub) = hub.upgrade() {
+                    hub.look_for_returned(wallet);
                 }
             });
         }

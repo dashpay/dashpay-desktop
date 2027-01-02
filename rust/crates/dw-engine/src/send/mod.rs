@@ -2282,6 +2282,10 @@ impl TxDraft {
         let outflow = external_sent.saturating_add(r.plan.fee);
         r.check_invoice(invoice.as_ref())?;
         let deadline = invoice.as_ref().map(|(_, _, d)| *d);
+        session.coin_fences.approval_pause_point().await;
+        // The line is the signature: a payment that isn't signed when a scan goes back is
+        // refused, with its approval unused.
+        session.replay_guard(wallet_id, guarded).await?;
         let vault = session.vault.clone();
         let signer = tokio::task::spawn_blocking(move || {
             if invoice.is_some_and(|(_, _, deadline)| tokio::time::Instant::now() >= deadline) {

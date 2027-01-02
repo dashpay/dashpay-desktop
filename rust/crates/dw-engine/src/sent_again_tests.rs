@@ -2,8 +2,14 @@
 
 #[path = "abandoned_payment_tests.rs"]
 mod abandoned_payment_tests;
+#[path = "any_order_tests.rs"]
+mod any_order_tests;
 #[path = "contact_lock_tests.rs"]
 mod contact_lock_tests;
+#[path = "other_coins_tests.rs"]
+mod other_coins_tests;
+#[path = "returned_coins_tests.rs"]
+mod returned_coins_tests;
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;

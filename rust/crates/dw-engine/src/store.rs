@@ -40,6 +40,7 @@ pub(crate) struct WalletStore {
     /// Each wallet's filter checkpoint as `load` last read it.
     loaded_at: std::sync::Mutex<HashMap<RawWalletId, u32>>,
     sweep_committed: std::sync::OnceLock<Box<SweepCommitted>>,
+    core_committed: std::sync::OnceLock<Box<CoreCommitted>>,
     /// See [`Self::spend_writes`].
     spend_writes: std::sync::atomic::AtomicU64,
     /// The records a fork replaced the block of (#1219).
@@ -62,6 +63,8 @@ pub(crate) struct WalletStore {
 }
 
 type SweepCommitted = dyn Fn(WalletId, &[dashcore::OutPoint]) + Send + Sync;
+
+type CoreCommitted = dyn Fn(WalletId) + Send + Sync;
 
 #[cfg(test)]
 pub(crate) type StoreHold = (StoreFailure, Arc<(std::sync::Barrier, std::sync::Barrier)>);
@@ -102,6 +105,7 @@ impl WalletStore {
             replay: std::sync::OnceLock::new(),
             loaded_at: Default::default(),
             sweep_committed: Default::default(),
+            core_committed: Default::default(),
             spend_writes: Default::default(),
             #[cfg(test)]
             fail_store: Default::default(),
@@ -129,6 +133,12 @@ impl WalletStore {
         committed: impl Fn(WalletId, &[dashcore::OutPoint]) + Send + Sync + 'static,
     ) {
         let _ = self.sweep_committed.set(Box::new(committed));
+    }
+
+    /// Sets what is told of each change to a wallet's coins or heights once it is stored
+    /// (once).
+    pub(crate) fn notify_core(&self, committed: impl Fn(WalletId) + Send + Sync + 'static) {
+        let _ = self.core_committed.set(Box::new(committed));
     }
 
     pub(crate) fn is_unloaded(&self, id: &RawWalletId) -> bool {
@@ -446,6 +456,9 @@ impl PlatformWalletPersistence for WalletStore {
         }
         if core {
             self.tap.core_changed(WalletId(wallet_id));
+            if let Some(notify) = self.core_committed.get() {
+                notify(WalletId(wallet_id));
+            }
         }
         if let Some(classified) = classified {
             #[cfg(test)]

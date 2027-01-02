@@ -602,6 +602,9 @@ impl ReplayRecords {
                         let again = (records.follow(wallet, height, number, &manager, &hub)).await;
                         early.remove(&wallet);
                         early.extend(again.map(|at| (wallet, (height, number, at))));
+                        if let Some(hub) = hub.upgrade() {
+                            hub.look_for_returned(wallet);
+                        }
                     }
                     ReplayNote::Truncated { wallet, .. } => records.truncated(wallet).await,
                     ReplayNote::Unheld(wallet) => {
@@ -849,6 +852,29 @@ impl ReplayRecords {
             self.write(&mut records, wallet, Some(record)).await?;
         }
         Ok(record)
+    }
+
+    /// Whether the store has every block that `core`, the state of `wallet`, has again since
+    /// its last rewind, and no replay is owed. The caller holds the manager's lock.
+    pub(crate) async fn is_through(
+        &self,
+        wallet: WalletId,
+        core: &key_wallet::wallet::managed_wallet_info::ManagedWalletInfo,
+    ) -> Result<bool, EngineError> {
+        let at = (core.account_generation(), core.synced_height());
+        let Some(record) = self.get(wallet).await? else {
+            let stored = self.scan(wallet, |s| {
+                s.lost || s.stored.is_none_or(|stored| stored == at)
+            });
+            return Ok(stored && !self.rewind_pending(wallet));
+        };
+        Ok(!record.cancelled
+            && at.1 >= record.target
+            && record.past_fork(at.1)
+            && !self.rewind_pending(wallet)
+            && self.scan(wallet, |s| {
+                !s.lost && s.ahead.is_none() && s.stored == Some(at)
+            }))
     }
 
     fn scan<T>(&self, wallet: WalletId, f: impl FnOnce(&mut Scan) -> T) -> T {

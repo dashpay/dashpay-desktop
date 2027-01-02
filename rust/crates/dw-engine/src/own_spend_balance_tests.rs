@@ -1306,14 +1306,13 @@ fn abandoning_mid_batch_never_lists_a_coin_the_batch_saw_spent() {
     assert!(in_history(&session, id, w.txid()), "the rescan records W");
     assert!(session.hub.rescan_held(&id).is_empty(), "B's hold is back");
     // Key-wallet keeps the funding record the batch gave it, so the rescan
-    // does not give B back in this session: B is missing, never counted
-    // twice.
+    // does not give B back: the abandon did, and B counts once.
     kept_out(
         &engine,
         &session,
         id,
         &[(a, "A")],
-        all - 2 * COIN,
+        all - COIN,
         "the rescan is back",
     );
     let session = reopen(&engine, session);

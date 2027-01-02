@@ -1294,6 +1294,34 @@ mod tests {
         assert!(!t.snapshot().stuck);
     }
 
+    /// The filters are synced, and go back to read blocks again, which don't come.
+    #[test]
+    fn a_scan_that_goes_back_is_stuck_when_no_block_comes() {
+        let mut t = running();
+        connected(&mut t, &[PEER]);
+        let at = |state, filters| {
+            let mut p = SyncProgress::default();
+            p.update_headers(headers(SyncState::Synced, 305, 305));
+            p.update_filter_headers(filter_headers(SyncState::Synced, 305, 305));
+            let mut f = FiltersProgress::default();
+            f.update_target_height(305);
+            f.update_committed_height(filters);
+            f.set_state(state);
+            p.update_filters(f);
+            p
+        };
+        t.on_progress(&at(SyncState::Synced, 305));
+        let mut now = Now::read();
+        t.look_for_a_standstill(now);
+        assert!(!wait(&mut t, &mut now, 1_000), "nothing is missing");
+        t.on_progress(&at(SyncState::Syncing, 290));
+        assert!(!wait(&mut t, &mut now, 599));
+        assert!(wait(&mut t, &mut now, 2));
+        assert!(t.snapshot().stuck);
+        t.on_progress(&at(SyncState::Syncing, 291));
+        assert!(!t.snapshot().stuck);
+    }
+
     #[test]
     fn a_sync_is_stuck_only_while_a_peer_is_connected() {
         let (mut t, mut now) = stands();

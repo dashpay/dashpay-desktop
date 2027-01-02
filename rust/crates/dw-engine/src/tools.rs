@@ -8,7 +8,7 @@
 //! manager, which platform-wallet does not expose (upstream U2); those
 //! calls return `NotImplemented`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dashcore::BlockHash;
@@ -465,15 +465,15 @@ impl NetworkSession {
     /// Stores the record of a rewind of `wallet` to `checkpoint` that a
     /// change about to be stored makes (an abandon, Rebuild Index), before
     /// that change: [`Self::rewind_recorded`] lowers the checkpoint after it.
+    /// Returns the replay's target, as that does.
     pub(crate) async fn record_rewind(
         &self,
         manager: &crate::session::Manager,
         wallet: WalletId,
         checkpoint: u32,
-    ) -> Result<(), EngineError> {
+    ) -> Result<Option<u32>, EngineError> {
         self.rewind(manager, wallet, checkpoint, Rewind::Ahead)
             .await
-            .map(drop)
     }
 
     async fn rewind(
@@ -1065,6 +1065,7 @@ impl NetworkSession {
             }
         }
         let mut fork_rescans = Vec::new();
+        let mut taken_in = BTreeSet::new();
         let mut failed = None;
         for id in wallets {
             if self.upgrade_replay(id).await.is_some() {
@@ -1079,8 +1080,12 @@ impl NetworkSession {
             // between leaves the rescan owed, not a birth below a checkpoint
             // that is trusted.
             let target = match async {
-                self.record_rewind(&manager, id, from.saturating_sub(1))
+                let target = self
+                    .record_rewind(&manager, id, from.saturating_sub(1))
                     .await?;
+                if let Some(target) = target.filter(|_| planned.contains_key(&id)) {
+                    taken_in = self.take_in_rescanned(id, from, target).await;
+                }
                 self.lower_birth_height(&manager, id, from).await?;
                 self.rewind_recorded(&manager, id, from.saturating_sub(1))
                     .await
@@ -1089,6 +1094,10 @@ impl NetworkSession {
             {
                 Ok(target) => target,
                 Err(err) => {
+                    // The coins put in for the scan stay held until it can be.
+                    if !taken_in.is_empty() {
+                        self.hub.reads_again(&id, from.saturating_sub(1));
+                    }
                     failed = Some(err);
                     break;
                 }
@@ -1233,7 +1242,7 @@ impl NetworkSession {
         wallets: &[(WalletId, u32)],
     ) -> Result<(), EngineError> {
         for (wallet, checkpoint) in wallets {
-            self.record_rewind(manager, *wallet, *checkpoint).await?;
+            let _ = self.record_rewind(manager, *wallet, *checkpoint).await?;
         }
         self.record_closed_rewinds(|_, birth| Some(birth.saturating_sub(1)))
             .await?;
