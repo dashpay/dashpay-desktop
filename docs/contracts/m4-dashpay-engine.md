@@ -1412,6 +1412,7 @@ pub struct DisconnectDone {
 impl From<ConnectRefusal> for ConnectError;
 impl std::fmt::Debug for ConnectUpdateSigner;
 impl Signer<IdentityPublicKey> for ConnectUpdateSigner;
+impl From<KeyChangeWaits> for ConnectError;
 impl DashPay {
     pub async fn app_connect_sheet(&self, link: ConnectUri) -> Result<ConnectSheet, ConnectError>;
     pub async fn app_connect_quote(&self, link: ConnectUri, choice: ConnectChoice) -> Result<ConnectQuote, ConnectError>;
