@@ -3,6 +3,7 @@
 // report with the app's log, which the share sheet takes.
 
 import { fixtureUrl } from "../helpers";
+import { LANGS } from "../languageFit";
 import { expect, test, type Page } from "./base";
 import { fromMore, openPhone } from "./phone";
 
@@ -51,6 +52,48 @@ for (const [name, extra, testId] of SCREENS)
       await button.click({ trial: true });
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  });
+
+/** Words drawn past the edge of their button, or of the line they stand in, on the screen or sheet `testId`. */
+const pastTheEdge = (page: Page, testId: string) =>
+  page.getByTestId(testId).evaluate((shown) =>
+    [...shown.querySelectorAll<HTMLElement>("h1, h2, p, button")].flatMap((el) => {
+      const words = document.createRange();
+      words.selectNodeContents(el);
+      const box = el.getBoundingClientRect();
+      const over = [...words.getClientRects()].some((r) => r.width > 0 && (r.left < box.left - 1 || r.right > box.right + 1));
+      return box.width > 1 && over ? [el.textContent] : [];
+    }),
+  );
+
+const IN_USE = [
+  ["inUse", "&storageInUse=retry", "storage-in-use"],
+  ["inUseRestart", "&storageInUse=restart", "storage-in-use"],
+] as const;
+/** The button that opens a screen's confirmation, and that sheet. */
+const CONFIRMS: Partial<Record<string, readonly [string, string]>> = {
+  refusedRestore: ["store-refused-button-storeUpgrade.refused.restore", "restore-confirm"],
+  retiredBackup: ["store-refused-button-storeUpgrade.refused.recover", "recover-confirm"],
+};
+
+for (const [name, extra, testId] of [...SCREENS, ...IN_USE])
+  test(`${name}: every word stays on a narrow phone at the largest text size, in every language`, async ({ page }, info) => {
+    test.slow();
+    const inEach = async (shown: string) => {
+      for (const lang of ["en", ...LANGS]) {
+        await page.evaluate((tag) => window.__dwFixture!.setLanguage(tag), lang);
+        await expect(page.locator("html")).toHaveAttribute("lang", lang);
+        await expect.poll(() => pastTheEdge(page, shown), { message: `${shown} ${lang}` }).toEqual([]);
+      }
+    };
+    await page.setViewportSize({ width: 320, height: 568 });
+    await open(page, info.project.name, `${extra}&textScale=1.5`, testId);
+    await inEach(testId);
+    const confirm = CONFIRMS[name];
+    if (!confirm) return;
+    await page.getByTestId(confirm[0]).click();
+    await page.getByTestId(confirm[1]).waitFor();
+    await inEach(confirm[1]);
   });
 
 test("a file only the earlier version opens offers the report with the app's log, and the share sheet takes it", async ({ page }, info) => {
