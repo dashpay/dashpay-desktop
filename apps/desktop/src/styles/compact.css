@@ -1096,9 +1096,9 @@
   bottom: calc(var(--safe-bottom) + 88px); /* above a pinned primary action */
 }
 
-/* Welcome's choices fill its foot: a toast shows under its header instead. Over a sheet it is a banner. */
+/* Welcome's choices fill its foot: a toast shows under its header and the network's name instead. Over a sheet it is a banner. */
 [data-layout="compact"]:has([data-testid="onboarding-welcome"]):not(:has(.sheet-scrim)) .toast-stack {
-  top: calc(var(--safe-top) + var(--dw-layout-compact-top-bar-height) + var(--dw-space-xs));
+  top: calc(var(--safe-top) + var(--dw-layout-compact-top-bar-height) + var(--dw-space-xxl));
   bottom: auto;
 }
 

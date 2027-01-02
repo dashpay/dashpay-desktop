@@ -129,7 +129,7 @@ for (const os of ["ios", "android"] as const)
       if (small) test.use({ viewport: { width: 320, height: 568 } });
       test(`on Welcome, a toast covers neither the title nor a way in (${os}, ${small ? "small" : "usual"} phone)`, async ({ page }, info) => {
         test.skip(info.project.name !== (os === "ios" ? "iphone-webkit" : "android-chromium"));
-        for (const [scenario, lang] of [["no-wallet", "en"], ["no-wallet", "de"], ["funded", "en"]] as const) {
+        for (const [scenario, lang] of [["no-wallet", "en"], ["no-wallet", "de"], ["funded", "en"], ["funded", "uk"]] as const) {
           await openPhone(page, scenario, "light", `${small ? "&safeTop=20&safeBottom=0" : ISLAND}&lang=${lang}`, os);
           if (scenario === "funded") {
             await fromMore(page, "settings-wallets");
