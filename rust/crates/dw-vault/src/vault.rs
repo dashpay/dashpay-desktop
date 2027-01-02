@@ -84,7 +84,7 @@
 //! only while holding a permit of its lease, which the lock takes
 //! exclusively (DASHPAY §2.6, roadmap E0-04).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -282,6 +282,11 @@ fn encode_seed(secret: &WalletSecret) -> Zeroizing<Vec<u8>> {
     }
     v.extend_from_slice(&secret.seed[..]);
     v
+}
+
+fn account_of_seed(seed: &[u8; 64], index: u32) -> Result<WalletSecret, VaultError> {
+    crate::accounts::account_secret(seed, index)
+        .map_err(|e| VaultError::InvalidArgument(format!("account {index}: {e}")))
 }
 
 fn decode_seed(payload: &[u8]) -> Result<(Zeroizing<[u8; 64]>, SeedDerivation), VaultError> {
@@ -2913,6 +2918,26 @@ impl Vault {
         })
     }
 
+    /// The secret of account `index` of `wallet`, derived from its stored seed
+    /// ([`crate::accounts`]). Needs full scope, as storing it does. A wallet
+    /// without a recovery phrase has no accounts (`NoSecret`).
+    pub fn account_secret(
+        &self,
+        wallet: &WalletId,
+        index: u32,
+    ) -> Result<WalletSecret, VaultError> {
+        let seed = self.with_loaded_key(|dek| {
+            let payload = self
+                .read_record(dek, &record_id(wallet, REC_SEED))?
+                .ok_or(VaultError::NoSecret)?;
+            match decode_seed(&payload)? {
+                (_, SeedDerivation::RawSeed) => Err(VaultError::NoSecret),
+                (seed, _) => Ok(seed),
+            }
+        })?;
+        account_of_seed(&seed, index)
+    }
+
     /// The recovery phrase and BIP39 passphrase (QT-113, IOS-006). Needs a
     /// `RevealSecret` grant bound to `wallet`.
     pub fn reveal_mnemonic(
@@ -3903,7 +3928,9 @@ impl Vault {
     ///    the old secrets stay readable with the old passphrase.
     /// 3. Replaces the vault with a new one (new data key and vault id)
     ///    encrypted with `new_passphrase` and holding only this wallet's
-    ///    phrase, BIP39 passphrase and seed, checked by reading it back.
+    ///    phrase, BIP39 passphrase and seed, and those of its accounts the
+    ///    current vault holds ([`crate::accounts`]), checked by reading it
+    ///    back.
     ///
     /// The new vault is unlocked; grants, signers, the throttle and slot B of
     /// the old one are gone. Returns the other wallets whose seeds were in
@@ -3935,17 +3962,34 @@ impl Vault {
             return Err(VaultError::RecoveryMismatch);
         }
         let spend_limit_duffs = self.carried_spend_limit(&old);
-        let seed = encode_seed(&secret);
-        let payloads: [(String, &[u8]); 3] = [
-            (record_id(wallet, REC_MNEMONIC), &secret.mnemonic[..]),
-            (
-                record_id(wallet, REC_PASSPHRASE),
-                &secret.mnemonic_passphrase[..],
-            ),
-            (record_id(wallet, REC_SEED), &seed[..]),
-        ];
+        let mut others: BTreeSet<WalletId> = (old.records.keys())
+            .filter_map(|k| seed_record_wallet(k))
+            .filter(|w| w != wallet)
+            .collect();
+        let mut kept = vec![(*wallet, secret)];
+        for index in 1..=crate::accounts::MAX_ACCOUNT_INDEX {
+            if others.is_empty() {
+                break;
+            }
+            let account = account_of_seed(&kept[0].1.seed, index)?;
+            let id = mnemonic::wallet_id_for_seed(&account.seed, self.shared.network)
+                .map_err(|e| VaultError::InvalidArgument(format!("account {index}: {e}")))?;
+            if others.remove(&id) {
+                kept.push((id, account));
+            }
+        }
+        let seeds: Vec<_> = kept.iter().map(|(_, s)| encode_seed(s)).collect();
+        let payloads: Vec<(String, &[u8])> = (kept.iter().zip(&seeds))
+            .flat_map(|((id, s), seed)| {
+                [
+                    (record_id(id, REC_MNEMONIC), &s.mnemonic[..]),
+                    (record_id(id, REC_PASSPHRASE), &s.mnemonic_passphrase[..]),
+                    (record_id(id, REC_SEED), &seed[..]),
+                ]
+            })
+            .collect();
         let mut lost = self.replace(writer, old, &pw, &payloads, spend_limit_duffs)?;
-        lost.retain(|w| w != wallet);
+        lost.retain(|w| kept.iter().all(|(id, _)| id != w));
         Ok(lost)
     }
 
