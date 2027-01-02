@@ -2163,6 +2163,14 @@ async fn unshield_plan_source(
     Ok((account, spend_quote(credits, fee, Some(duffs))))
 }
 
+/// Whether an unshield to the Core address `to` stays in the wallet.
+pub(crate) async fn pays_itself(lib: &impl ShieldedLib, to: &str) -> Result<bool, ShieldedError> {
+    let Ok(address) = core_address(lib.network(), to) else {
+        return Ok(false);
+    };
+    Ok(lib.owns_core_address(&address).await?)
+}
+
 pub(crate) async fn unshield_quote(
     lib: &impl ShieldedLib,
     credits: u64,
@@ -3091,6 +3099,7 @@ pub(super) async fn send_token(
     token_settled(session, wallet, lib).await?;
     // The signing window's limit counts DASH, not tokens.
     session.require_asked(grant).map_err(PlatformError::from)?;
+    session.grant_pays(wallet, grant, None)?;
     spend(session, wallet, lib, (0, None), grant, &to, [0; MEMO_BYTES]).await?;
     Ok(())
 }

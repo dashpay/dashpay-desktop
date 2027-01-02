@@ -291,18 +291,19 @@ export class WithdrawFlow extends Model {
   async withdraw({ credits, grant }: Pick<WithdrawQuote, "credits" | "grant">): Promise<void> {
     // What the press that starts this named, taken before anything else is awaited.
     const named = this.grants.pressed();
-    const { identity, amount, destination } = this;
-    if (this.running || identity === null || amount === null || destination === null) return;
+    const { identity, destination } = this;
+    if (this.running || identity === null || this.amount === null || destination === null) return;
+    const amount = quotedAmount(this.amount, credits, grant);
     let ran = false;
     this.running = true;
     this.error = null;
     this.changed();
     try {
-      const got = await this.grants.withGrant(platformOp(grant), this.walletId, (g: AuthGrant) => {
+      const got = await this.grants.withGrant({ ...platformOp(grant), to: { kind: "withdrawal", identity, to: destination, amount } }, this.walletId, (g: AuthGrant) => {
         ran = true;
         this.step = "running";
         this.changed();
-        return this.api.creditsWithdraw(this.walletId, identity, destination, quotedAmount(amount, credits, grant), g.id);
+        return this.api.creditsWithdraw(this.walletId, identity, destination, amount, g.id);
       }, undefined, undefined, named);
       if (got) {
         this.outcome = got.value;
