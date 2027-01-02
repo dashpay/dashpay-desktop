@@ -94,7 +94,7 @@ impl Fixture {
     }
 
     /// The wallet's setting `key` holds the SQL `value` from now on.
-    fn stores(&self, key: &str, value: &str) {
+    pub(super) fn stores(&self, key: &str, value: &str) {
         let path = self.session.data_dir().join(dw_appdb::APP_DB_FILE);
         let db = rusqlite::Connection::open(path).unwrap();
         let sql = format!("UPDATE settings_kv SET value = {value} WHERE scope = ?1 AND key = ?2");

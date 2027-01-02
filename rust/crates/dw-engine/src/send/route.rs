@@ -986,6 +986,7 @@ impl NetworkSession {
         let scope = wallet.to_string();
         let key = format!("{ROUTE_PREFIX}{}", before.id);
         let beside = route_more::more_key(&before.id);
+        let invoice = hex::encode(route_key(wallet, &before.id));
         let old =
             serde_json::to_string(before).map_err(|e| EngineError::Internal(e.to_string()))?;
         let new = after
@@ -995,8 +996,17 @@ impl NetworkSession {
         let written = self
             .appdb_op(move |db| {
                 let mut writes = vec![(scope.as_str(), key.as_str(), new.as_deref())];
+                // Its transaction may still need the question about it.
+                let was_step = match new {
+                    None => route_more::sent_step(db, wallet, &invoice)?,
+                    Some(_) => None,
+                };
+                let was_step = was_step.map(abandoned_payment::step_key);
                 if new.is_none() {
                     writes.push((&scope, &beside, None));
+                }
+                if let Some(mark) = &was_step {
+                    writes.push((&scope, mark, Some("1")));
                 }
                 db.set_scoped_settings_if_durable(Some((&scope, &key, Some(&old))), &writes)
             })
@@ -2180,6 +2190,9 @@ impl NetworkSession {
         if let Some(answer) = answer {
             self.route_store_answer(wallet, id, &id_of, answer, By::HandOff)
                 .await;
+            if answer == Answer::Taken {
+                self.note_answered(txid, vec![wallet]).await;
+            }
         }
         // Accepted while that was stored; from the drop on, a late acceptance
         // stores itself.
@@ -2622,14 +2635,25 @@ impl NetworkSession {
 
     /// What the card of a ready route may offer the user where another payment stands
     /// before it: it asks them only once that leaves the route to them, and says nothing
-    /// more of the other one once that got its answer.
+    /// more of the other one once that got its answer. Where that can't be read, one that
+    /// may go by itself reads as on its way, and nothing is stored.
     async fn route_before_it_asks(&self, wallet: WalletId, v: &mut RouteView) {
         let refused = matches!(&v.auto, RouteAuto::Refused(r) if asks_about_another(&r.error()));
         let offers = v.auto != RouteAuto::Armed && self.vault().status().state != LockState::Locked;
         if v.state != RouteState::Ready || !(refused || v.record.auto && offers) {
             return;
         }
-        if !self.route_still_asks(wallet, v).await {
+        let asks = match self.route_still_asks(wallet, v).await {
+            Ok(asks) => asks,
+            Err(error) => {
+                tracing::debug!(%wallet, %error, "what stands before a two-step payment is looked at again at a later read");
+                if v.record.auto && offers {
+                    v.auto = RouteAuto::Armed;
+                }
+                return;
+            }
+        };
+        if !asks {
             if refused {
                 v.auto = RouteAuto::Off;
             }
@@ -2646,21 +2670,21 @@ impl NetworkSession {
     }
 
     /// Whether the user would still be asked about another payment before the step 2
-    /// of `view`. Where that can't be read, they would.
-    async fn route_still_asks(&self, wallet: WalletId, view: &RouteView) -> bool {
+    /// of `view`.
+    async fn route_still_asks(
+        &self,
+        wallet: WalletId,
+        view: &RouteView,
+    ) -> Result<bool, EngineError> {
         let Ok(to) = super::l1_address(&view.record.recipient, self.network.core_network()) else {
-            return true;
+            return Ok(true);
         };
         let to = To {
             addresses: vec![to],
             ..To::default()
         };
-        match abandoned_payment::standing(self, wallet, &to, &HashSet::new()).await {
-            Ok(earlier) => {
-                (earlier.iter()).any(|a| !a.arrived && !view.accept_earlier.contains(&a.txid))
-            }
-            Err(_) => true,
-        }
+        let earlier = abandoned_payment::standing(self, wallet, &to, &HashSet::new()).await?;
+        Ok((earlier.iter()).any(|a| !a.arrived && !view.accept_earlier.contains(&a.txid)))
     }
 
     /// What a route that rests waits for, as it is now.

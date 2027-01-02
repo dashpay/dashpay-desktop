@@ -68,6 +68,15 @@ pub(crate) fn answered_key(txid: Txid) -> String {
     format!("{ANSWERED_PREFIX}{txid}")
 }
 
+/// The mark of a payment that was the second step of a two-step payment whose record
+/// is gone, written as that goes: by its binding alone it would read as an order's.
+/// It stays as long as the sent mark, and says so whatever its value.
+pub(crate) const STEP_PREFIX: &str = "second-step:";
+
+pub(crate) fn step_key(txid: Txid) -> String {
+    format!("{STEP_PREFIX}{txid}")
+}
+
 /// Whether `kept`, a payment's [`ask_key`], says only that others went past it: it
 /// was not abandoned, and goes with its sent mark.
 pub(crate) fn says_only_past(kept: &str) -> bool {
@@ -272,7 +281,7 @@ fn listed<'a>(
 
 /// A payment this app sent of which no note of its own says that the network took
 /// it, with the copy it was sent with where that reads. `step`: it is the second
-/// step of a two-step payment, which keeps its own answer.
+/// step of a two-step payment, which keeps an answer of its own beside that note.
 struct Sent {
     txid: Txid,
     tx: Option<Transaction>,
@@ -312,15 +321,18 @@ fn sent_without_note(
                     Some(steps) => steps,
                     none => none.insert(crate::send::step_keys(db, wallet)?),
                 };
-                let Some(id) = steps.get(&of) else {
-                    continue;
-                };
-                Some(crate::send::step_answer(db, wallet, id, txid)?)
+                match steps.get(&of) {
+                    // What it says is from before the network replaced its block.
+                    Some(_) if crate::fork_marks::is_marked(db, wallet, txid)? => Some(None),
+                    Some(id) => Some(crate::send::step_answer(db, wallet, id, txid)?),
+                    None if db.setting_kept(&scope, &step_key(txid))?.is_some() => Some(None),
+                    None => continue,
+                }
             }
             None => None,
         };
-        let noted = || db.setting_lossy(&scope, &answered_key(txid));
-        if step.is_none() && noted()?.as_deref() == Some(ANSWERED_FORMAT) {
+        let noted = db.setting_lossy(&scope, &answered_key(txid))?;
+        if noted.as_deref() == Some(ANSWERED_FORMAT) {
             continue;
         }
         sent.push(Sent {
@@ -406,9 +418,14 @@ async fn unanswered(
         };
         let asked = missing.iter().flat_map(coins);
         let asked = asked.chain(unread.values().flatten().copied()).collect();
+        // One that a block has. Another one with its coin has to be final
+        // ([`found`]).
         let spent = session.spent_by_the_chain(wallet, &asked).await;
-        open.extend(missing.into_iter().filter(|a| coins(a).is_disjoint(&spent)));
-        unread.retain(|_, coins| coins.is_disjoint(&spent));
+        let mined = |txid: &Txid, coins: &HashSet<OutPoint>| {
+            coins.iter().any(|coin| spent.get(coin) == Some(txid))
+        };
+        open.extend((missing.into_iter()).filter(|a| !mined(&a.txid, &coins(a))));
+        unread.retain(|txid, coins| !mined(txid, coins));
     }
     Ok((open, unread))
 }
@@ -874,27 +891,22 @@ impl NetworkSession {
     pub(crate) async fn note_answered(&self, txid: Txid, wallets: Vec<WalletId>) {
         #[cfg(test)]
         crate::coins::pause_at(&self.hub.pause_answer).await;
-        let noted = self.appdb_op(move |db| {
-            let mut noted = Vec::new();
-            for wallet in wallets {
+        for wallet in wallets {
+            let noted = self.appdb_op(move |db| {
                 let (scope, key) = (wallet.to_string(), answered_key(txid));
                 let is_new = has_sent_mark(db, wallet, txid)?
                     && db.setting_lossy(&scope, &key)?.as_deref() != Some(ANSWERED_FORMAT);
                 if is_new {
                     db.set_setting(&scope, &key, Some(ANSWERED_FORMAT))?;
-                    noted.push(wallet);
                 }
-            }
-            Ok(noted)
-        });
-        match noted.await {
-            Ok(noted) => {
-                for wallet in noted {
-                    self.hub.pump.mark_history(wallet, Some(&[txid]));
+                Ok(is_new)
+            });
+            match noted.await {
+                Ok(true) => self.hub.pump.mark_history(wallet, Some(&[txid])),
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(%wallet, %txid, %error, "that the network took a payment could not be stored");
                 }
-            }
-            Err(error) => {
-                tracing::warn!(%txid, %error, "that the network took a payment could not be stored");
             }
         }
     }

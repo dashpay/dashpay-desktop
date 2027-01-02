@@ -120,6 +120,12 @@ pub(crate) fn load(appdb: &AppDb, wallet: WalletId) -> Result<ForkMarks, dw_appd
         .collect())
 }
 
+/// Whether the record `txid` of `wallet` has a mark, whatever that says.
+pub(crate) fn is_marked(appdb: &AppDb, wallet: WalletId, txid: Txid) -> dw_appdb::Result<bool> {
+    let kept = appdb.setting_kept(&wallet.to_string(), &key(&txid))?;
+    Ok(kept.is_some())
+}
+
 /// The settings that mark each of `records`, a record and the block the network
 /// replaced, `locked` those with a verified InstantSend lock. What was noted of the
 /// network's answer goes with the block: nobody can tell again.

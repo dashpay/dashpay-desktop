@@ -314,6 +314,27 @@ fn a_payment_is_left_to_the_user_before_resume_can_ask() {
     f.assert_goes_once(f.finishes(&record), &record, "Finish");
 }
 
+/// Where it can't be read what stands before it, nothing is asked and nothing stored: it
+/// reads as on its way, and the next read looks again.
+#[test]
+fn a_payment_is_left_to_nobody_while_the_others_do_not_read() {
+    let f = fixture(true);
+    let (record, _) = f.beside_another(HOUR, false);
+    f.goes_online();
+    let vault = |op: fn(&dw_vault::Vault) -> Result<(), dw_vault::VaultError>| {
+        f.engine.block_on(f.session.vault_op(op)).unwrap();
+    };
+    vault(|v| device_auth::enroll(v, b"pass phrase").map(drop));
+    f.session.lock_vault_sync().unwrap();
+    vault(|v| v.unlock_device().map(drop));
+    let path = f.session.data_dir().join(dw_appdb::APP_DB_FILE);
+    dw_appdb::fault::arm(&path, "settings.read_sent:", dw_appdb::fault::Stage::Before);
+    assert_eq!(f.reads(&record), ON_ITS_WAY);
+    assert!(f.route_records()[0].auto, "nothing is stored");
+    assert_eq!(f.reads(&record), (RouteState::Ready, RouteAuto::Off));
+    assert!(!f.route_records()[0].auto, "the next read stores it");
+}
+
 /// While it can't be stored that only the user sends it, it doesn't read as stopped and
 /// goes on waiting. It can still be cancelled. One with the approval of its Start is
 /// sent by nothing else, and stops at once.

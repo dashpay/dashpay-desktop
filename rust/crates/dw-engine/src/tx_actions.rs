@@ -24,7 +24,7 @@ use dw_appdb::{AppDb, LockReason};
 use dw_units::{Chain, Unit};
 use platform_wallet::changeset::changeset::SweepBatch;
 use platform_wallet::changeset::{
-    CoreChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence,
+    BlockSpend, CoreChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
 
 use crate::csv_export::{TX_TYPE_COUNT, write_csv};
@@ -33,7 +33,9 @@ use crate::history::{
     WalletHistory, Winner, amounts, beaten_unrecorded, chain_locked, chainlock_beaten, depth_of,
     filtered, gone_parents, instant_locked, orphaned_unmined, records_of, rival_heights, status_of,
 };
-use crate::platform::abandoned_payment::{ANSWERED_PREFIX, answered_key, ask_key, says_only_past};
+use crate::platform::abandoned_payment::{
+    ANSWERED_PREFIX, STEP_PREFIX, answered_key, ask_key, says_only_past,
+};
 use crate::rescan_hold::{RescanHold, hold_marks};
 use crate::seller_posts::{Payment, Press};
 use crate::session::Manager;
@@ -1248,6 +1250,7 @@ pub(crate) fn forget_swept(
                 SENT_TX_PREFIX,
                 SENT_IN_PREFIX,
                 ANSWERED_PREFIX,
+                STEP_PREFIX,
                 crate::restore_gate::RESTORE_HOLD_PREFIX,
             ]
             .map(|p| format!("{p}{t}"))
@@ -1584,8 +1587,14 @@ pub(crate) fn sent_writes(
 
 /// What goes with the sent mark of `txid`, which was not sent.
 pub(crate) fn unsent_writes(txid: &str) -> Vec<(String, Option<String>)> {
-    let marks = [SENT_PREFIX, SENT_TX_PREFIX, SENT_IN_PREFIX, ANSWERED_PREFIX]
-        .map(|p| format!("{p}{txid}"));
+    let marks = [
+        SENT_PREFIX,
+        SENT_TX_PREFIX,
+        SENT_IN_PREFIX,
+        ANSWERED_PREFIX,
+        STEP_PREFIX,
+    ]
+    .map(|p| format!("{p}{txid}"));
     let recipient = crate::platform::abandoned_payment::recipient_key(txid);
     (marks.into_iter().chain([recipient]))
         .map(|key| (key, None))
@@ -4325,7 +4334,7 @@ impl NetworkSession {
                     ));
                 }
                 for t in &planned {
-                    for prefix in [SENT_PREFIX, SENT_TX_PREFIX, SENT_IN_PREFIX] {
+                    for prefix in [SENT_PREFIX, SENT_TX_PREFIX, SENT_IN_PREFIX, STEP_PREFIX] {
                         marks.push((format!("{prefix}{t}"), None));
                     }
                 }
@@ -6597,7 +6606,7 @@ impl NetworkSession {
         let cl = (chainlock.block_height, chainlock.block_hash);
         let spends = self.stored_block_spends(wallet).await;
         let mut heights = self.hub.history.read(&wallet, rival_heights);
-        heights.extend(spends.values().map(|(height, _)| *height));
+        heights.extend(spends.values().map(|spend| spend.height));
         let Some(active) = self.headers_under(cl, heights).await else {
             return ChainProof::default();
         };
@@ -6605,7 +6614,9 @@ impl NetworkSession {
             chainlock: Some(cl),
             active,
             blocked,
-            spends,
+            spends: (spends.into_iter())
+                .map(|(coin, spend)| (coin, (spend.height, spend.block_hash)))
+                .collect(),
         }
     }
 
@@ -6727,35 +6738,30 @@ impl NetworkSession {
 
     /// `core_block_spends` for `wallet`: each coin a processed block spent,
     /// with that block's height and hash. Empty when the store cannot be read.
-    async fn stored_block_spends(&self, wallet: WalletId) -> HashMap<OutPoint, (u32, BlockHash)> {
+    async fn stored_block_spends(&self, wallet: WalletId) -> BTreeMap<OutPoint, BlockSpend> {
         let Ok(live) = self.live() else {
-            return HashMap::new();
+            return BTreeMap::new();
         };
         let persister = Arc::clone(&live.persister);
         let id = wallet.0;
         let read = tokio::task::spawn_blocking(move || persister.block_spent_outpoints(&id)).await;
-        let Ok(Ok(spends)) = read else {
-            return HashMap::new();
-        };
-        spends
-            .into_iter()
-            .map(|(outpoint, spend)| (outpoint, (spend.height, spend.block_hash)))
-            .collect()
+        read.ok().and_then(Result::ok).unwrap_or_default()
     }
 
     /// Those of `coins` that a block of `wallet`'s chain spent, as far as the store and
-    /// the headers say.
+    /// the headers say, each with what spent it.
     pub(crate) async fn spent_by_the_chain(
         &self,
         wallet: WalletId,
         coins: &HashSet<OutPoint>,
-    ) -> HashSet<OutPoint> {
+    ) -> HashMap<OutPoint, Txid> {
         let mut spends = self.stored_block_spends(wallet).await;
         spends.retain(|coin, _| coins.contains(coin));
-        let mut spent = HashSet::new();
-        for (coin, (height, block)) in spends {
-            if (self.hub.header_hash(height).await).is_none_or(|there| there == block) {
-                spent.insert(coin);
+        let mut spent = HashMap::new();
+        for (coin, spend) in spends {
+            let there = self.hub.header_hash(spend.height).await;
+            if there.is_none_or(|there| there == spend.block_hash) {
+                spent.insert(coin, spend.spender_txid);
             }
         }
         spent

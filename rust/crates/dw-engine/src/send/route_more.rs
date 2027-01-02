@@ -185,6 +185,24 @@ pub(crate) fn step_keys(
         .collect())
 }
 
+/// The transaction bound to the key `invoice` (hex) of one of `wallet`'s two-step
+/// payments, while that is marked sent.
+pub(super) fn sent_step(
+    db: &AppDb,
+    wallet: WalletId,
+    invoice: &str,
+) -> dw_appdb::Result<Option<dashcore::Txid>> {
+    let prefix = crate::tx_actions::INVOICE_TX_PREFIX;
+    let rows = db.settings_with_prefix_lossy(&wallet.to_string(), prefix)?;
+    let bound = (rows.iter())
+        .find(|(_, value)| value.as_deref() == Some(invoice))
+        .and_then(|(key, _)| key.get(prefix.len()..)?.parse().ok());
+    match bound {
+        Some(txid) if crate::tx_actions::has_sent_mark(db, wallet, txid)? => Ok(Some(txid)),
+        _ => Ok(None),
+    }
+}
+
 /// What is kept of the answer to `txid`, the second step of the two-step payment `id`.
 pub(crate) fn step_answer(
     db: &AppDb,

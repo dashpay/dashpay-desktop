@@ -188,6 +188,42 @@ fn a_payment_the_history_does_not_have_is_asked_about() {
     wallet.assert_asks(1, &[], "in a block");
 }
 
+/// Another payment with the coin of one that the history doesn't have ends the question
+/// about it once its block is final: until then that block may be replaced.
+#[test]
+fn a_coin_spent_elsewhere_ends_the_question_once_that_is_final() {
+    for reads in [true, false] {
+        let wallet = Wallet::new();
+        let first = wallet.pay(&new(&[FOREIGN], 0), Handed::Maybe);
+        if !reads {
+            let copy = format!("{}{}", crate::tx_actions::SENT_TX_PREFIX, first.txid());
+            wallet.set(copy, Some("zz"));
+        }
+        let forget = || {
+            let session = wallet.session();
+            (session.hub.history).with_wallet(wallet.id, |h| h.txs.remove(&first.txid()));
+        };
+        let asks = || {
+            wallet.session().hub.settle_rereads();
+            let asked = wallet.earlier(&new(&[FOREIGN], 1)).into_iter();
+            asked.map(|a| a.txid).collect::<Vec<_>>()
+        };
+        forget();
+        let asked = [first.txid().to_string()];
+        assert_eq!(asks(), asked, "reads {reads}");
+        let coin = first.input[0].previous_output;
+        let to = vec![(super::super::elsewhere(), COIN - 1_000)];
+        let rival = super::super::spend_of(coin, to);
+        wallet.in_the_next_block(&rival);
+        wallet.scan();
+        forget();
+        assert_eq!(asks(), asked, "reads {reads}: not final yet");
+        wallet.chain_locked();
+        forget();
+        assert!(asks().is_empty(), "reads {reads}: final");
+    }
+}
+
 /// Where the payments that were sent can't be read, Send says so, and asks nothing
 /// it does not know.
 #[test]
@@ -423,6 +459,41 @@ fn only_payments_to_somebody_else_are_asked_about() {
             }));
     });
     wallet.assert_asks(1, &[], "a move to Platform");
+}
+
+/// Each wallet that sent it notes the answer by itself: where one can't, the others do.
+#[test]
+fn an_answer_is_noted_for_each_wallet_by_itself() {
+    use crate::tx_actions::SENT_PREFIX;
+    let wallet = Wallet::new();
+    let first = wallet.sends(&new(&[FOREIGN], 0));
+    let txid = first.txid();
+    let (session, others) = (wallet.session(), [WalletId([1; 32]), WalletId([2; 32])]);
+    for other in others {
+        let sent = vec![(format!("{SENT_PREFIX}{txid}"), Some(String::new()))];
+        let writes = session.write_settings(other, sent);
+        wallet.engine.block_on(writes).unwrap();
+    }
+    let db = || rusqlite::Connection::open(session.data_dir().join(dw_appdb::APP_DB_FILE)).unwrap();
+    let trigger = format!(
+        "CREATE TRIGGER refused BEFORE INSERT ON settings_kv
+         WHEN NEW.scope = '{}' AND substr(NEW.key, 1, 9) = 'answered:'
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        others[0],
+    );
+    db().execute_batch(&trigger).unwrap();
+    let of = vec![others[0], wallet.id, others[1]];
+    wallet.engine.block_on(session.note_answered(txid, of));
+    let noted = |id: WalletId| {
+        let live = session.live().unwrap();
+        let kept = live.appdb.setting(&id.to_string(), &answered_key(txid));
+        kept.unwrap().is_some()
+    };
+    assert_eq!(
+        [others[0], wallet.id, others[1]].map(noted),
+        [false, true, true]
+    );
+    wallet.assert_asks(1, &[], "answered");
 }
 
 /// A note that doesn't read says nothing: it is asked about.
