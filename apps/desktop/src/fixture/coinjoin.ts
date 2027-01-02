@@ -238,8 +238,11 @@ export function sweepToLock(coins: Utxo[]): { coins: Utxo[]; toLock: number[]; s
 function sweepChunks(coins: Utxo[], target: SweepTarget): { coins: Utxo[]; chunk: MixedCoinsChunk }[] {
   const order = [...coins].sort((a, b) => b.amount - a.amount);
   const out: { coins: Utxo[]; chunk: MixedCoinsChunk }[] = [];
-  for (let i = 0; i < order.length; i += SWEEP_MAX_INPUTS) {
-    const part = order.slice(i, i + SWEEP_MAX_INPUTS);
+  // As even as they can be where they stay in CoinJoin (`plan_consolidation`).
+  const even = (left: number) => Math.ceil(left / Math.ceil(left / SWEEP_MAX_INPUTS));
+  for (let i = 0, n = 0; i < order.length; i += n) {
+    n = target === "coinjoin" ? even(order.length - i) : SWEEP_MAX_INPUTS;
+    const part = order.slice(i, i + n);
     const total = part.reduce((n, u) => n + u.amount, 0);
     let fee = sweepFee(part.length);
     if (total > fee + SWEEP_MIN_COIN) {
