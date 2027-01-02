@@ -3957,7 +3957,7 @@ pub(crate) fn backup_once(session: &Arc<NetworkSession>, wallet: WalletId, draft
         first
     });
     if first {
-        session.schedule_automatic_backup(wallet);
+        session.schedule_automatic_backup(wallet, true);
     }
 }
 

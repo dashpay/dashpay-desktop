@@ -151,8 +151,9 @@
   direction: ltr;
 }
 
-/* Its sheet still slides in, or goes back after a drag (components/sheetArrival.ts): no key is where a finger expects it. */
-.sheet[data-arriving] :is(.pin-key, .amount-key) {
+/* Its sheet still slides in, or goes back after a drag (components/sheetArrival.ts): no key is where a finger expects it,
+   nor is a balance to pay from. */
+.sheet[data-arriving] :is(.pin-key, .amount-key, .pay-from-list) {
   pointer-events: none;
 }
 
