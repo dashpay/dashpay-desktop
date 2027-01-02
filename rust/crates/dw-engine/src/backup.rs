@@ -224,6 +224,25 @@ fn to_json(v: &SqlValue) -> serde_json::Value {
 pub(crate) static FAIL_STORED_WALLET_DELETE_IN: std::sync::Mutex<Vec<PathBuf>> =
     std::sync::Mutex::new(Vec::new());
 
+/// A backup holds no blocks, so an answer from it is asked about again until the payment is
+/// found in one or the network answers.
+fn answers_are_over(tables: &mut [TableRows]) {
+    use crate::platform::abandoned_payment::{ANSWERED_PREFIX, answer_over};
+    for t in tables.iter_mut().filter(|t| t.table == "settings_kv") {
+        let at = |name: &str| t.columns.iter().position(|c| c == name);
+        let (Some(key), Some(value)) = (at("key"), at("value")) else {
+            continue;
+        };
+        for row in &mut t.rows {
+            if matches!(row.get(key), Some(SqlValue::Text(k)) if k.starts_with(ANSWERED_PREFIX))
+                && let Some(value) = row.get_mut(value)
+            {
+                *value = SqlValue::Text(answer_over(None));
+            }
+        }
+    }
+}
+
 /// Drops the bidi formatting characters an older build let into a wallet name
 /// from a bundle's name rows (`wallets.name`, the custom-name setting), as
 /// the name check refuses them now.
@@ -1021,6 +1040,7 @@ impl NetworkSession {
                     .for_each(|since| *since = SqlValue::Integer(0));
             }
         }
+        answers_are_over(&mut tables);
         strip_name_bidi_controls(&mut tables);
         let issued = bundled_issued(&tables, id)?;
         // Checked only: a restore scans no fewer addresses ahead than any

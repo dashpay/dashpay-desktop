@@ -565,16 +565,76 @@ fn reads_anew(wallet: &Wallet, with_phrase: bool) {
         *wallet.session.borrow_mut() = Some(session);
         return;
     }
-    let passphrase = || Some(zeroize::Zeroizing::new(b"bk".to_vec()));
+    let file = saves(wallet);
+    removes_and_restores(wallet, file);
+}
+
+fn saves(wallet: &Wallet) -> std::path::PathBuf {
     let (session, file) = (wallet.session(), wallet._dir.path().join("w.dwbackup"));
-    let saved = session.backup_wallet(id, file.clone(), passphrase());
-    engine.block_on(saved).unwrap();
+    let passphrase = Some(zeroize::Zeroizing::new(b"bk".to_vec()));
+    let saved = session.backup_wallet(wallet.id, file.clone(), passphrase);
+    wallet.engine.block_on(saved).unwrap();
+    file
+}
+
+fn removes_and_restores(wallet: &Wallet, file: std::path::PathBuf) {
+    let (engine, id, session) = (&wallet.engine, wallet.id, wallet.session());
     let wipe = (session.vault())
         .authorize(GrantPurpose::Wipe, Some(&id.0), Credential::None)
         .unwrap();
     engine.block_on(session.remove_wallet(id, wipe.id)).unwrap();
-    let restored = session.restore_backup(file, passphrase());
+    let passphrase = Some(zeroize::Zeroizing::new(b"bk".to_vec()));
+    let restored = session.restore_backup(file, passphrase);
     engine.block_on(restored).unwrap();
+}
+
+impl Wallet {
+    /// Scans from the first block to the last. Until that the wallet asks about `first`.
+    fn scans_anew(&self, first: &Transaction, when: &str) {
+        for height in FUNDED_AT..=self.tip.get() {
+            let block = self.block(height);
+            mined(&self.engine, &self.session(), self.id, height, block);
+            if height < self.tip.get() {
+                self.assert_asks(1, &[first], &format!("{when}: scanned to {height}"));
+            }
+        }
+    }
+}
+
+/// An answer from a backup is asked about again until the payment is found in a block, and
+/// where it is in none, until the network answers or another payment goes past it.
+#[test]
+fn an_answer_from_a_backup_is_asked_about_until_the_payment_is_found() {
+    for (found, goes_past) in [(true, false), (false, false), (false, true)] {
+        let when = format!("found {found}, goes past {goes_past}");
+        let wallet = Wallet::new();
+        let first = wallet.pending(&new(&[FOREIGN], 0));
+        wallet.in_the_next_block(&first);
+        wallet.scan();
+        wait_stored(&wallet.session(), wallet.id, &[first.txid()]);
+        wallet.assert_asks(1, &[], &format!("{when}: in a block"));
+        let file = saves(&wallet);
+        if !found {
+            wallet.replaces_the_last_block();
+        }
+        let asks: &[&Transaction] = if found { &[] } else { &[&first] };
+        for time in 1..=2 {
+            let when = format!("{when}: time {time}");
+            removes_and_restores(&wallet, file.clone());
+            wallet.scans_anew(&first, &when);
+            wallet.assert_asks(1, asks, &format!("{when}: scanned"));
+            wallet.start();
+            wallet.assert_asks(1, asks, &format!("{when}: after a start"));
+        }
+        if goes_past {
+            wallet.pays_past(wallet.coins[1], &[&first], Handed::Over);
+        } else {
+            wallet.answers(&first);
+        }
+        wallet.assert_asks(2, &[], &format!("{when}: over"));
+        wallet.start();
+        wallet.assert_asks(2, &[], &format!("{when}: over, after a start"));
+    }
 }
 
 /// One that the network took while Send waited for it is not asked about, however

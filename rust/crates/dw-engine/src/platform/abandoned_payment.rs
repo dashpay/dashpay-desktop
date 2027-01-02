@@ -104,6 +104,13 @@ impl Note {
     }
 }
 
+/// The value that ends an answer once the network replaced `block`; `None`: whether it
+/// replaced one isn't known.
+pub(crate) fn answer_over(block: Option<BlockHash>) -> String {
+    let block = block.unwrap_or(BlockHash::all_zeros());
+    format!("{ANSWER_OVER}:{block}")
+}
+
 /// The block that `mark` says the network replaced, as a note names it.
 fn replaced_block(mark: &ForkMark) -> BlockHash {
     mark.block.unwrap_or(BlockHash::all_zeros())
@@ -138,7 +145,7 @@ pub(crate) fn answers_over(
         let kept = db.setting_lossy(&scope, &key)?;
         let known = kept.is_some_and(|kept| kept.ends_with(&format!(":{block}")));
         if (again || !known) && has_sent_mark(db, wallet, txid)? {
-            over.push((key, Some(format!("{ANSWER_OVER}:{block}"))));
+            over.push((key, Some(answer_over(Some(block)))));
         }
     }
     Ok(over)
