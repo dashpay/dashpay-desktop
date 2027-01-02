@@ -50,6 +50,7 @@ account (not one backup).
 | `settings_kv`, the account's local scope, `account.of` | `1:<wallet id>:<i>`: version, the wallet, the number |
 | `settings_kv`, the account's local scope, `account.used` | `1`: it had evidence of use (§4) when it was closed |
 | `settings_kv`, the wallet's local scope, `account.birth_edited` | `1`: the user changed its birth height (§4) |
+| `settings_kv`, the wallet's local scope, `wallet.restored_here` | when 1.0.4 or later restored it here (§5) |
 
 A local scope is never in a backup. **The link is only ever derived, never read from a file:** `account.of` is written
 when this device has derived the account's id from the wallet's seed and found them equal, and at no other time. A
@@ -118,6 +119,8 @@ The restored wallet is there; its further accounts don't come back by themselves
 one, in their order, each with its balance and history once it has synced. Names don't come back: they aren't in the
 phrase. The app says so on the last screen of a restore, in Settings ▸ Wallets under a restored wallet without accounts,
 and where an account is added to a restored wallet, before the press. It never calls an account new.
+"Restored" is what this version restored here (`wallet.restored_here`): a wallet without that mark may have been made by 1.0.3,
+which left none, and shows no hint.
 
 The limit of §4 makes that complete: no account was ever added more than three past the last one with permanent evidence
 of use, and a restore finds the same evidence. An empty account in between says nothing about the ones after it.

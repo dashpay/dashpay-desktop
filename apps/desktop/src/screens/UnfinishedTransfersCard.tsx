@@ -5,10 +5,9 @@
 // that failed, one whose outcome is unknown, one past its time, a refused one with value left, and a
 // result not seen yet: one line each, one action.
 
-import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import type { NetworkInfo, UnfinishedLock } from "../api/generated/types";
-import { keys, useBackend, useKeyless, usePendingPlatformFunds, usePoolBalances, useShieldedMoves, useShieldedStatus, useSyncGoesOn, useUnfinishedTransfers } from "../api/queries";
+import { useBackend, useKeyless, usePendingPlatformFunds, usePoolBalances, useReadWhileMoving, useShieldedMoves, useShieldedStatus, useSyncGoesOn, useUnfinishedTransfers } from "../api/queries";
 import { AddressLine } from "../components/AddressLine";
 import { DashButton } from "../components/basics";
 import { CopyValue } from "../components/detail";
@@ -60,9 +59,6 @@ import { GrantSheet } from "./tools/common";
 
 type Pool = "shielded" | "platform";
 
-/** While a transfer is on its way its lock's proof lands with no event that reads these lists again. */
-const PENDING_POLL_MS = 15_000;
-
 /** Read when drawn, so the labels follow the language in use. */
 const actionLabel = (a: CardAction): string => C[a];
 
@@ -95,7 +91,6 @@ function useFlows(walletId: string) {
 
 /** The wallet's own finish of its transfers: mounted with the wallet, whatever screen shows. */
 export function PendingTransfersDriver({ walletId }: { walletId: string }) {
-  const client = useQueryClient();
   const { finisher, shielded } = useFlows(walletId);
   useModel(finisher);
   const mover = moveFinisherFor(walletId, shielded);
@@ -118,14 +113,7 @@ export function PendingTransfersDriver({ walletId }: { walletId: string }) {
   // Only a transfer still on its way changes by itself: one that failed, waits for the user or is
   // Checking waits for an action, and the events of that action read the lists again.
   const waiting = finisher.transfers.some((p) => p.state === "pending");
-  useEffect(() => {
-    if (!waiting) return;
-    const id = setInterval(() => {
-      void client.invalidateQueries({ queryKey: keys.shieldedStatus(walletId) });
-      void client.invalidateQueries({ queryKey: keys.pendingPlatformFunds(walletId) });
-    }, PENDING_POLL_MS);
-    return () => clearInterval(id);
-  }, [client, walletId, waiting]);
+  useReadWhileMoving(walletId, waiting);
   return null;
 }
 

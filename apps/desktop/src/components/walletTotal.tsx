@@ -1,11 +1,11 @@
 import type { ReactNode } from "react";
 import type { NetworkInfo } from "../api/generated/types";
-import { settledBalance, useBalance, useIncomingTransfers, usePendingPlatformFunds, usePoolBalances, useShieldedStatus, useUnfinishedTransfers } from "../api/queries";
+import { settledBalance, useBalance, useIncomingTransfers, usePendingPlatformFunds, usePoolBalances, useReadWhileMoving, useShieldedStatus, useUnfinishedTransfers } from "../api/queries";
 import { useUi } from "../app/ui";
 import { useDisplay } from "../format/display";
 import { homeBalance } from "../format/homeBalance";
 import { restoredPending, withoutPendingShields } from "../recovery/model";
-import { listedInFlight } from "../transfer/pendingFinish";
+import { finishableFunds, listedInFlight } from "../transfer/pendingFinish";
 import { AmountText } from "./basics";
 
 /** What one wallet or account holds, as its Home counts it, in duffs; `null` while a part of it is still being
@@ -16,12 +16,14 @@ export function useWalletTotal(walletId: string): number | null {
   const status = useShieldedStatus(walletId);
   const shielded = status.data?.account === "watchOnly" ? "absent" : shieldedDisplay;
   const incoming = useIncomingTransfers(walletId);
-  const funds = usePendingPlatformFunds(walletId);
+  const fundsRead = usePendingPlatformFunds(walletId);
+  const funds = fundsRead.isError ? null : fundsRead.data;
+  const shields = status.isError ? null : status.data?.pendingShields;
+  useReadWhileMoving(walletId, [...(shields ?? []), ...finishableFunds(funds)].some((l) => !l.proved));
   const unfinished = useUnfinishedTransfers(walletId);
-  const unread = [status, incoming, funds, unfinished].some((q) => q.isPending) || [shielded, platform].some((r) => r === "loading" || r === "failed");
+  const unread = [status, incoming, fundsRead, unfinished].some((q) => q.isPending) || [shielded, platform].some((r) => r === "loading" || r === "failed");
   if (!balance || unread) return null;
-  const shields = status.data?.pendingShields;
-  const moving = listedInFlight(shields, funds.data, restoredPending(withoutPendingShields(unfinished.data, shields))) + (incoming.data ?? []).reduce((sum, t) => sum + t.duffs, 0);
+  const moving = listedInFlight(shields, funds, restoredPending(withoutPendingShields(unfinished.data, shields))) + (incoming.data ?? []).reduce((sum, t) => sum + t.duffs, 0);
   return homeBalance(balance, shielded, platform, undefined, undefined, moving).total;
 }
 

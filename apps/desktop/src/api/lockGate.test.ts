@@ -606,6 +606,10 @@ describe("the lock gate", () => {
     await expect(backend.listWallets()).rejects.toMatchObject({ code: "vault.locked" });
     expect(await walletNamesForRecovery(backend)).toEqual([{ walletId: "w", name: "Main", accounts: ["a"] }]);
     expect(await walletIdsPastLock(backend)).toEqual(["w", "a"]);
+    // Its wallet is closed: still the one whose phrase keeps the account.
+    const second = { ...names[1], walletId: "b", account: { ...account, index: 2 } };
+    const closed = { walletNames: async () => [names[1], second] } as unknown as Backend;
+    expect(await walletNamesForRecovery(closed)).toEqual([{ walletId: "w", name: "Main", accounts: ["a", "b"] }]);
   });
 
   it("takes dw-app's refusal for its own: neither command ran", () => {

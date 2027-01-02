@@ -520,6 +520,22 @@ export function usePendingPlatformFunds(walletId: string, enabled = true) {
   return useQuery({ ...useSoftwareWalletRead(walletId, keys.pendingPlatformFunds(walletId), enabled), queryFn: () => b.pendingPlatformFunds(walletId), retry: false });
 }
 
+const PENDING_POLL_MS = 15_000;
+
+/** Reads the wallet's transfers to Shielded and Platform again while one is on its way (`waiting`): its lock's
+ * proof lands with no event that does. */
+export function useReadWhileMoving(walletId: string, waiting: boolean) {
+  const client = useQueryClient();
+  useEffect(() => {
+    if (!waiting) return;
+    const id = setInterval(() => {
+      void client.invalidateQueries({ queryKey: keys.shieldedStatus(walletId) });
+      void client.invalidateQueries({ queryKey: keys.pendingPlatformFunds(walletId) });
+    }, PENDING_POLL_MS);
+    return () => clearInterval(id);
+  }, [client, walletId, waiting]);
+}
+
 /** The refusals of a payment for an earlier step: one that is not settled, and one whose Dash is locked and waits to be
  * finished, which the first can turn into. */
 const EARLIER_STEP: readonly string[] = [SHIELDED_CODES.earlierStep, SHIELDED_CODES.shieldPending];

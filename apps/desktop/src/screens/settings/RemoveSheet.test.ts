@@ -6,7 +6,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Backend } from "../../api/backend";
-import type { Balances, NetworkInfo, PlatformAddressBalance, ShieldedStatus } from "../../api/generated/types";
+import type { Balances, NetworkInfo, PendingPlatformFund, PlatformAddressBalance, ShieldedStatus } from "../../api/generated/types";
 import { BackendContext, keys } from "../../api/queries";
 import { ui } from "../../app/ui";
 import type { WalletRow } from "../../settings/wallets";
@@ -23,15 +23,17 @@ const ID = "a".repeat(64);
 const ROW: WalletRow = { walletId: ID, name: "Wallet 1", customName: null, dpnsUsername: null, loaded: true, loadOnStartup: true, watchOnly: false, trezor: false, trezorPath: null, hasMnemonic: true, account: null, restored: false, canHaveAccounts: true, legacyIssued: false };
 const EMPTY: Balances = { confirmed: 0, unconfirmed: 0, restoreHeld: 0, immature: 0, locked: 0, total: 0, coinjoin: 0, withheld: 0, catchingUp: false, heldUnfinished: 0, heldUnvalued: 0, heldAwaiting: false };
 
-type Render = { row?: WalletRow; balances?: Balances; shielded?: ShieldedStatus | null | "unread"; platform?: number | null | "unread"; incoming?: number; keepsBackups?: boolean | null };
+type Render = { row?: WalletRow; balances?: Balances; shielded?: ShieldedStatus | null | "unread"; platform?: number | null | "unread"; incoming?: number | "unread"; funds?: PendingPlatformFund[] | "unread"; unfinished?: null | "unread"; keepsBackups?: boolean | null };
 
-function render({ row = ROW, balances, shielded = null, platform = null, incoming, keepsBackups }: Render): string {
+function render({ row = ROW, balances, shielded = null, platform = null, incoming = 0, funds = [], unfinished = null, keepsBackups }: Render): string {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   if (balances) client.setQueryData(keys.balance(ID), balances);
   if (shielded !== "unread") client.setQueryData(keys.shieldedStatus(ID), shielded);
   if (platform !== "unread")
     client.setQueryData(keys.platformAddresses(ID), platform === null ? null : ({ credits: String(platform * 1000), movableCredits: String(platform * 1000), duffs: platform } as PlatformAddressBalance));
-  if (incoming !== undefined) client.setQueryData([...keys.balance(ID), "incoming"], [{ id: "pm-1", from: "platform", to: "core", credits: String(incoming * 1000), duffs: incoming, since: 1 }]);
+  if (funds !== "unread") client.setQueryData(keys.pendingPlatformFunds(ID), funds);
+  if (unfinished !== "unread") client.setQueryData(keys.unfinishedTransfers(ID), unfinished);
+  if (incoming !== "unread") client.setQueryData([...keys.balance(ID), "incoming"], incoming === 0 ? [] : [{ id: "pm-1", from: "platform", to: "core", credits: String(incoming * 1000), duffs: incoming, since: 1 }]);
   const backend = { kind: "fixture", locale: "en-US" } as unknown as Backend;
   const sheet = createElement(RemoveSheet, { row, displayName: row.name, network: TESTNET, keepsBackups, onClose: () => {} });
   return renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(BackendContext.Provider, { value: backend }, sheet)));
@@ -57,6 +59,10 @@ describe("Remove wallet on a funded wallet", () => {
     expect(funded(render({ balances: EMPTY, platform: 10_000_000 }))).toMatch(/^Wallet 1 holds 0\.10 tDASH\./);
     // All of it on its way from Platform to the Dash wallet: still the wallet's.
     expect(funded(render({ balances: EMPTY, incoming: 40_000_000 }))).toMatch(/^Wallet 1 holds 0\.40 tDASH\./);
+    // Out of the Dash wallet and not at Platform yet, once its lock is proved.
+    const fund = { txid: "f", duffs: 30_000_000, proved: true, consumptionUnknown: false, state: "ready" } as PendingPlatformFund;
+    expect(funded(render({ balances: EMPTY, funds: [fund] }))).toMatch(/^Wallet 1 holds 0\.30 tDASH\./);
+    expect(funded(render({ balances: EMPTY, funds: [{ ...fund, proved: false }] }))).toBeNull();
   });
 
   it("follows the question's recovery material", () => {
@@ -101,6 +107,7 @@ describe("Remove wallet on a funded wallet", () => {
     expect(funded(render({ balances, shielded: notReady }))).toBeNull();
     expect(funded(render({ balances, shielded: "unread" }))).toBeNull();
     expect(funded(render({ balances, platform: "unread" }))).toBeNull();
+    for (const unread of ["incoming", "funds", "unfinished"] as const) expect(funded(render({ balances, [unread]: "unread" })), unread).toBeNull();
     expect(funded(render({ balances: { ...balances, catchingUp: true } }))).toBeNull();
   });
 
