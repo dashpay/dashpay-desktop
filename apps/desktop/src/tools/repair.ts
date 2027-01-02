@@ -116,6 +116,7 @@ export const RepairText = {
 const SHIELD_BLOCKED = messageTable("tools.repair.shieldBlockedReason", [
   "notReady",
   "spendUnsettled",
+  "spendAbandonable",
   "ownLockUnfinalized",
   "ownLockUnconfirmed",
   "coinsChecked",
@@ -172,6 +173,7 @@ export function stuckFundingText(r: StuckFundingRefusalName, retryLater: boolean
   if (r.kind === "lockAbandoned") return t("tools.repair.stuckFunding.abandonedRetryLater");
   if (r.kind === "lockCoinsUncounted") return t("tools.repair.stuckRefusal.lockCoinsUncounted");
   if (r.kind === "spendUnsettled") return t("tools.repair.stuckRefusal.spendUnsettled", { txid: r.txid });
+  if (r.kind === "spendAbandonable") return t("tools.repair.stuckRefusal.spendAbandonable", { txid: r.txid });
   const text = ((): string => {
     switch (r.kind) {
       case "rowsUnknown":

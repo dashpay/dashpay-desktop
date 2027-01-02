@@ -358,6 +358,12 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
     );
     expect(stuckFundingText({ kind: "lockInputsSpent", txid: "cd" }, false)).toBe("These coins were already spent. If the payment (cd) went through, use Finish transfers.");
     expect(stuckFundingText({ kind: "lockCoinsUncounted", txid: "cd" }, true)).toBe("The wallet doesn't count one or more of these coins yet. Restart DashPay Desktop, then try again.");
+    expect(stuckFundingText({ kind: "spendAbandonable", txid: "ab" }, true)).toBe(
+      "Transaction ab, which this transfer depends on, isn't confirmed yet. Try again once it is. If it never confirms, abandon it in Activity.",
+    );
+    expect(shieldBlockedText({ reason: "spendAbandonable", retryLater: true })).toBe(
+      "Repair can't send these coins back yet: An earlier payment from this wallet isn't confirmed yet. If it never confirms, abandon it in Activity. Check again later.",
+    );
     expect(shieldBlockedText({ reason: "coinsUncounted", retryLater: true })).toBe(
       "Repair can't send these coins back yet: The wallet doesn't count one or more of them yet. Restart DashPay Desktop so that it does. Check again later.",
     );
