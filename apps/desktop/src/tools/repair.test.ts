@@ -581,6 +581,26 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
       expect(seen).toHaveBeenCalledOnce();
     });
 
+    it.each([
+      ["isn't said where its own list shows it went on, though another list can't be read", false],
+      ["is said where its own list can't be read either", true],
+    ])("a stop nobody saw %s", async (_what, unread) => {
+      const { model, api, grants } = setup({ encrypted: false });
+      const leave = model.open();
+      api.resolveStuckFunding.mockImplementationOnce(async () => {
+        leave();
+        throw appError("stuck_funding", { kind: "stuckFunding", refusal: { kind: "lockAbandoned", txid: "cd" }, retryLater: true });
+      });
+      await model.resolveStuck({ step: "shield/0/funding", state: "maybeSent", repair: null, blocked: { reason: "ownLockUnconfirmed", retryLater: true } });
+      api.registrations.mockRejectedValue(appError("platform.unavailable"));
+      if (unread) api.stuckShieldFundings.mockRejectedValue(appError("platform.unavailable"));
+      const back = new RepairModel(api, grants, WALLET_A);
+      back.open();
+      await vi.waitFor(() => expect(api.stuckShieldFundings).toHaveBeenCalled());
+      await new Promise((done) => setTimeout(done, 20));
+      expect(back.state.kind).toBe(unread ? "done" : "idle");
+    });
+
     it("a page closed again before it could say the answer leaves it for the next", async () => {
       const { leave, page, answer } = await pressed();
       leave();

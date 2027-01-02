@@ -358,6 +358,8 @@ export class RepairModel extends Model {
   stuckShields: StuckShieldFunding[] = [];
   /** `stuck_shield_fundings` failed: the screen says so. */
   stuckShieldsUnreadable = false;
+  /** Which of the three lists the last read got. */
+  #read = { registrations: false, topUps: false, shields: false };
 
   constructor(
     private readonly api: Api,
@@ -428,7 +430,8 @@ export class RepairModel extends Model {
   /** Whether `answer` still fits what is listed: a stop while its coins are being checked, a failure while the payment is
    * there. What was sent was sent. */
   #holds(answer: RepairState, step: string): boolean {
-    if (this.stuckUnreadable || this.stuckTopUpsUnreadable || this.stuckShieldsUnreadable) return true;
+    const list = ORPHAN_STEP.test(step) ? "registrations" : step.startsWith("topup/") ? "topUps" : "shields";
+    if (!this.#read[list]) return true;
     if (answer.kind === "done" && answer.stopped) return this.stuckShields.some((f) => f.step === step && f.blocked?.reason === "coinsChecked");
     return answer.kind !== "failed" || this.#lists(step);
   }
@@ -484,6 +487,7 @@ export class RepairModel extends Model {
     const shields = await this.api.stuckShieldFundings(this.walletId).catch(() => null);
     this.stuckShields = shields ?? [];
     this.stuckShieldsUnreadable = shields === null && !this.stuckUnreadable;
+    this.#read = { registrations: !this.stuckUnreadable, topUps: topUps !== null, shields: shields !== null };
   }
 
   #lists(step: string): boolean {
