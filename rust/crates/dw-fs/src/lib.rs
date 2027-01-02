@@ -78,13 +78,23 @@ pub fn create_new_owner_only(path: &Path) -> io::Result<std::fs::File> {
     }
 }
 
-/// [`create_new_owner_only`] for a file that has to be written all the same where
-/// its drive says that it keeps no permissions (FAT, exFAT): it is then as open as
-/// that drive, as with a mode on Unix, and logged. On any other drive a file
-/// without its access is an error.
+/// [`create_new_owner_only`] for a file that holds keys in the clear. Only a drive
+/// that says it keeps no permissions (FAT, exFAT) gets it as open as that drive,
+/// as with a mode on Unix, and that is logged. On any other one a file without its
+/// access is an error.
 pub fn create_new_private(path: &Path) -> io::Result<std::fs::File> {
     #[cfg(windows)]
     return owner_only::create_where_kept(path);
+    #[cfg(not(windows))]
+    create_new_owner_only(path)
+}
+
+/// [`create_new_owner_only`] for a file that is sealed in itself and has to be
+/// written all the same: where the drive or server does not keep the access, the
+/// file is as open as that makes it, and that is logged.
+pub fn create_new_sealed(path: &Path) -> io::Result<std::fs::File> {
+    #[cfg(windows)]
+    return owner_only::create_sealed(path);
     #[cfg(not(windows))]
     create_new_owner_only(path)
 }

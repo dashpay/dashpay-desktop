@@ -1460,12 +1460,19 @@ impl NetworkSession {
 }
 
 /// Creates `dest` (failing `AlreadyExists` if it exists), its owner's alone, and
-/// writes and syncs `bytes`. A failed write removes the partial file.
+/// writes and syncs `bytes`, a sealed backup. A failed write removes the partial
+/// file.
+fn write_new_sealed_io(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_synced(dw_fs::create_new_sealed(dest)?, dest, bytes)
+}
+
+/// [`write_new_sealed_io`] for keys in the clear, which a drive that does not keep
+/// them its owner's alone does not get ([`dw_fs::create_new_private`]).
 fn write_new_private_io(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
     write_synced(dw_fs::create_new_private(dest)?, dest, bytes)
 }
 
-/// [`write_new_private_io`] for a sealed backup that the user takes elsewhere.
+/// [`write_new_sealed_io`] for a backup that the user takes elsewhere.
 /// Windows names a user by this installation of it, so after another one only an
 /// administrator could open a file that is theirs: it takes its folder's access
 /// there, and its passphrase protects it.
@@ -1473,7 +1480,7 @@ fn write_new_portable_io(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(windows)]
     let f = (std::fs::OpenOptions::new().write(true).create_new(true)).open(dest)?;
     #[cfg(not(windows))]
-    let f = dw_fs::create_new_private(dest)?;
+    let f = dw_fs::create_new_sealed(dest)?;
     write_synced(f, dest, bytes)
 }
 
@@ -1519,13 +1526,9 @@ fn holds(path: &Path, want: &[u8]) -> std::io::Result<()> {
 /// The staging file of `dest` (`tag`) with `bytes`, for [`publish_written`].
 pub(crate) fn stage_private(dest: &Path, bytes: &[u8], tag: &str) -> std::io::Result<PathBuf> {
     let staging = staging_path(dest, tag)?;
-    write_staging(&staging, bytes)?;
+    write_new_sealed_io(&staging, bytes)?;
+    staged_holds(&staging, bytes)?;
     Ok(staging)
-}
-
-fn write_staging(staging: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    write_new_private_io(staging, bytes)?;
-    staged_holds(staging, bytes)
 }
 
 /// [`holds`] of a staging file; one that does not goes, before anything has its
@@ -1548,7 +1551,7 @@ pub(crate) fn replace_private(
 ) -> std::io::Result<()> {
     let dir = dest.parent().unwrap_or(Path::new("."));
     let staging = staging_path(dest, tag)?;
-    write_new_private_io(&staging, bytes)?;
+    write_new_sealed_io(&staging, bytes)?;
     let replaced = holds(&staging, bytes)
         .and_then(|()| sync_dir(dir))
         .and_then(|()| holds(dest, was))
@@ -1642,7 +1645,8 @@ fn publish_staged_with(
     bytes: &[u8],
     link: impl Fn(&Path, &Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    write_staging(staging, bytes)?;
+    write_new_private_io(staging, bytes)?;
+    staged_holds(staging, bytes)?;
     publish_only(staging, dest, link)
 }
 

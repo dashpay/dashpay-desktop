@@ -116,9 +116,24 @@ fn discard(file: File, path: &Path, error: io::Error) -> io::Error {
     error
 }
 
-/// [`create`], but on a drive that says it keeps no permissions (FAT, exFAT) the
-/// file is made as the drive makes it, and that is logged. Anything else that
-/// keeps a file from its access is an error, and leaves none.
+/// [`create`] for what is sealed in itself: a drive that refuses the access, or
+/// hands it back changed (FAT, some servers), gets the file all the same, as the
+/// drive makes it, and that is logged. Only a file that can't be made is an error.
+pub(super) fn create_sealed(path: &Path) -> io::Result<File> {
+    let (file, error) = match open_new(path) {
+        Ok(file) => match with_allowed(|sids| verify(&file, sids)) {
+            Ok(()) => return Ok(file),
+            Err(error) => (file, error),
+        },
+        Err(error) => (create_plain(path)?, error),
+    };
+    tracing::warn!(%error, "a sealed file has the access its drive gives it");
+    Ok(file)
+}
+
+/// [`create`] for keys in the clear, where only a drive that says it keeps no
+/// permissions (FAT, exFAT) gets the file as it makes it, and that is logged.
+/// Anything else that keeps the file from its access is an error, and leaves none.
 pub(super) fn create_where_kept(path: &Path) -> io::Result<File> {
     let refused = [ERROR_INVALID_OWNER, ERROR_NOT_SUPPORTED].map(|e| Some(e as i32));
     let (file, error) = match open_new(path) {
@@ -127,10 +142,7 @@ pub(super) fn create_where_kept(path: &Path) -> io::Result<File> {
             Err(error) => (file, error),
         },
         // Some such drives refuse the access instead of leaving it out.
-        Err(error) if refused.contains(&error.raw_os_error()) => {
-            let mut options = std::fs::OpenOptions::new();
-            (options.write(true).create_new(true).open(path)?, error)
-        }
+        Err(error) if refused.contains(&error.raw_os_error()) => (create_plain(path)?, error),
         Err(error) => return Err(error),
     };
     if !matches!(keeps_permissions(&file), Ok(false)) {
@@ -138,6 +150,13 @@ pub(super) fn create_where_kept(path: &Path) -> io::Result<File> {
     }
     tracing::warn!(%error, "the drive of a private file keeps no permissions");
     Ok(file)
+}
+
+fn create_plain(path: &Path) -> io::Result<File> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
 }
 
 /// Whether the drive of `file` keeps access lists at all.
@@ -179,6 +198,10 @@ fn open_new(path: &Path) -> io::Result<File> {
     }
     wide.push(0);
 
+    #[cfg(test)]
+    if tests::DRIVE.get() == tests::Drive::RefusesTheOwner {
+        return Err(io::Error::from_raw_os_error(ERROR_INVALID_OWNER as i32));
+    }
     with_allowed(|sids| {
         const ACE_BYTES: usize =
             size_of::<ACCESS_ALLOWED_ACE>() - size_of::<u32>() + SECURITY_MAX_SID_SIZE as usize;
@@ -251,6 +274,10 @@ fn verify(file: &File, sids: [PSID; 3]) -> io::Result<()> {
             "the destination did not retain the file's own permissions",
         )
     };
+    #[cfg(test)]
+    if tests::DRIVE.get() == tests::Drive::ChangesTheList {
+        return Err(denied());
+    }
     let (mut owner, mut dacl) = (null_mut(), null_mut());
     let mut descriptor = LocalDescriptor(null_mut());
     // SAFETY: The handle and token SID are live. The output descriptor owns
@@ -306,6 +333,47 @@ mod tests {
     use super::*;
     use std::io::Write;
 
+    /// What the drive does with the access of the files of this thread's test.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub(super) enum Drive {
+        KeepsIt,
+        RefusesTheOwner,
+        ChangesTheList,
+    }
+
+    thread_local! {
+        pub(super) static DRIVE: std::cell::Cell<Drive> =
+            const { std::cell::Cell::new(Drive::KeepsIt) };
+    }
+
+    /// A server that keeps access lists, but not this one: what is sealed is
+    /// written all the same, and keys in the clear are not. Neither touches a file
+    /// that has the name already.
+    #[test]
+    fn a_server_that_does_not_keep_the_access_gets_only_what_is_sealed() {
+        for drive in [Drive::RefusesTheOwner, Drive::ChangesTheList] {
+            let dir = dw_testutil::private_tempdir();
+            let path = |name: &str| dir.path().join(name);
+            DRIVE.set(drive);
+            let mut sealed = crate::create_new_sealed(&path("sealed")).unwrap();
+            sealed.write_all(b"sealed").unwrap();
+            drop(sealed);
+            assert!(
+                crate::create_new_private(&path("clear")).is_err(),
+                "{drive:?}"
+            );
+            assert!(!path("clear").exists(), "{drive:?}");
+            std::fs::write(path("taken"), b"another's").unwrap();
+            for create in [crate::create_new_sealed, crate::create_new_private] {
+                let taken = create(&path("taken")).unwrap_err();
+                assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists, "{drive:?}");
+            }
+            DRIVE.set(Drive::KeepsIt);
+            assert_eq!(std::fs::read(path("taken")).unwrap(), b"another's");
+            assert_eq!(std::fs::read(path("sealed")).unwrap(), b"sealed");
+        }
+    }
+
     /// Lets everyone read and change the files made in `dir` from now on.
     fn share(dir: &Path) {
         let open = std::process::Command::new("icacls")
@@ -351,15 +419,19 @@ mod tests {
             "{}",
             listed(&path("open"))
         );
-        let file = crate::create_new_private(&path("new")).unwrap();
+        let file = crate::create_new_sealed(&path("new")).unwrap();
         with_allowed(|sids| verify(&file, sids)).unwrap();
         drop(file);
         crate::rename_write_through(&path("new"), &path("open"), true).unwrap();
         check(&path("open")).unwrap();
         std::fs::hard_link(path("open"), path("linked")).unwrap();
         check(&path("linked")).unwrap();
-        let taken = crate::create_new_private(&path("linked")).unwrap_err();
-        assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
+        for create in [crate::create_new_sealed, crate::create_new_private] {
+            let taken = create(&path("linked")).unwrap_err();
+            assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
+        }
+        drop(crate::create_new_private(&path("clear")).unwrap());
+        check(&path("clear")).unwrap();
         check(&path("linked")).unwrap();
         let access = listed(&path("open"));
         assert_eq!(access.matches(":(F)").count(), 3, "{access}");

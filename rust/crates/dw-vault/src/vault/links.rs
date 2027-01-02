@@ -581,7 +581,7 @@ fn write_replacing(
     scrub(tmp);
     remove_any(tmp)?;
     {
-        let mut f = dw_fs::create_new_private(tmp)?;
+        let mut f = dw_fs::create_new_sealed(tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
     }
@@ -1371,7 +1371,7 @@ impl Vault {
         }
         // Whatever else takes the name (a directory, a link) is cleared.
         remove_any(&path)?;
-        dw_fs::create_new_private(&path)?.sync_all()?;
+        dw_fs::create_new_sealed(&path)?.sync_all()?;
         sync_dir(&self.links_dir())?;
         Ok(true)
     }

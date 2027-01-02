@@ -281,7 +281,7 @@ pub(crate) fn sync_placed(dir: &Path) -> Result<(), VaultError> {
 
 /// Writes a file that is not there yet, its owner's alone, and fsyncs it.
 fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut f = dw_fs::create_new_private(path)?;
+    let mut f = dw_fs::create_new_sealed(path)?;
     f.write_all(bytes)?;
     f.sync_all()
 }
