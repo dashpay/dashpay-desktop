@@ -6695,14 +6695,26 @@ mod tests {
         let mut met = [0; 4];
         let mut walked = [0; 3];
         for wallet in 0..6_000 {
+            // Half of them have all they may of the smaller ones, and little to go.
+            let full = next(2) == 0;
             let goal = 1 + next(4) as u32;
+            let cap = goal + next(3) as u32;
             let settings = CoinJoinSettings {
                 denoms_goal: goal,
-                denoms_hard_cap: goal + next(3) as u32,
-                target_amount_dash: 2 + next(12) as u32,
+                denoms_hard_cap: cap,
+                target_amount_dash: if full {
+                    cap * 10 / 9 + 1
+                } else {
+                    2 + next(12) as u32
+                },
                 ..CoinJoinSettings::default()
             };
-            let dash = [0, 1, 1, 10, 20][next(5) as usize] * DASH;
+            let all_mixed = next(3) == 0;
+            let dash = if full {
+                11
+            } else {
+                [0, 1, 1, 10, 20][next(5) as usize]
+            } * DASH;
             let plain = 200_000 + dash + next(DASH);
             let mut coins = vec![
                 coin(200, plain, false, none, false, A),
@@ -6710,8 +6722,13 @@ mod tests {
             ];
             let mut n = 1;
             for value in DENOMINATIONS {
-                for _ in 0..next(6) {
-                    let mixed = next(4) > 0;
+                let count = match full {
+                    true if value == DENOMINATIONS[0] => 0,
+                    true => u64::from(cap) - next(8) / 7,
+                    false => next(6),
+                };
+                for _ in 0..count {
+                    let mixed = all_mixed || next(4) > 0;
                     let rounds = if mixed { 4 } else { 1 };
                     coins.push(coin(n, value, true, rounds, mixed, C));
                     n += 1;
