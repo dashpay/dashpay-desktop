@@ -1436,7 +1436,7 @@ fn restored_wallet_first_read_with_funded_held_address_defers_baseline() {
     let a = w.address(0);
     let to = bech32m(&a, Network::Regtest);
     w.net.fund(a, 3 * DASH);
-    let hold = FundHold::new(&w.f.s.platform.fund_holds, w.f.wallet, to.clone());
+    let hold = FundHold::new(&w.f.s.platform.fund_holds, w.f.wallet, (to.clone(), None));
     assert!(w.activity().is_empty());
     drop(hold);
     assert!(
@@ -4580,7 +4580,7 @@ fn the_rise_after_an_applied_fund_is_no_incoming_row() {
         .block_on(async move { record_fund(&s2, id, (at, 1_000_000), a, 999, true).await })
         .unwrap();
     // The apply executes on Platform while a read runs: not compared.
-    let hold = FundHold::new(&s.platform.fund_holds, id, to.clone());
+    let hold = FundHold::new(&s.platform.fund_holds, id, (to.clone(), None));
     w.net.fund(w.address(0), 2 * DASH);
     let during = w.activity();
     assert_eq!(during.len(), 2, "{during:?}");
@@ -5322,7 +5322,7 @@ fn from_shielded_done_allowance_waits_for_a_held_address() {
     let a = w.address(0);
     let to = bech32m(&a, Network::Regtest);
     w.arm_unshield(1, a, DASH).unwrap();
-    let hold = FundHold::new(&w.f.s.platform.fund_holds, w.f.wallet, to);
+    let hold = FundHold::new(&w.f.s.platform.fund_holds, w.f.wallet, (to, None));
     w.settle_unshield(1, ArtifactStatus::Executed);
     w.net.tick();
     assert_eq!(w.shielded_row(1).state, PlatformActivityState::Done);

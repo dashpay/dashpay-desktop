@@ -520,7 +520,7 @@ impl FundRecord {
     /// While pending and armed: what of the address's rise may still be
     /// the fund's.
     fn expects(&self) -> u64 {
-        if self.state == PlatformActivityState::Pending && self.armed {
+        if self.signed_for() {
             self.remainder_credits
                 .unwrap_or_else(|| self.duffs.saturating_mul(CREDITS_PER_DUFF))
                 .saturating_sub(self.absorbed)
@@ -617,6 +617,12 @@ impl FundRecord {
 
     fn outpoint(&self) -> Option<OutPoint> {
         Some(OutPoint::new(self.txid.parse().ok()?, self.vout))
+    }
+
+    /// Whether an apply released a signature for the lock and nothing ended
+    /// the fund since.
+    pub(crate) fn signed_for(&self) -> bool {
+        self.state == PlatformActivityState::Pending && self.armed
     }
 }
 
@@ -1137,27 +1143,26 @@ pub(crate) struct FundEvidence {
     pub(crate) caught_up: bool,
 }
 
-/// The addresses whose fund apply runs now, per wallet, with how many runs.
-pub(crate) type FundHolds = Arc<Mutex<HashMap<WalletId, BTreeMap<String, usize>>>>;
+/// The fund applies that run now, per wallet: the address each holds and, of
+/// one that no apply signed for before, its lock.
+pub(crate) type FundHolds = Arc<Mutex<HashMap<WalletId, Vec<(String, Option<OutPoint>)>>>>;
 
 /// While it lives, the reads of the wallet's activity do not compare
 /// `address` (module doc): its rise is the fund's once the apply is proved.
 pub(crate) struct FundHold {
     holds: FundHolds,
     wallet: WalletId,
-    address: String,
+    held: (String, Option<OutPoint>),
 }
 
 impl FundHold {
-    fn new(holds: &FundHolds, wallet: WalletId, address: String) -> Self {
+    fn new(holds: &FundHolds, wallet: WalletId, held: (String, Option<OutPoint>)) -> Self {
         let mut of = holds.lock().unwrap_or_else(PoisonError::into_inner);
-        *(of.entry(wallet).or_default())
-            .entry(address.clone())
-            .or_default() += 1;
+        of.entry(wallet).or_default().push(held.clone());
         Self {
             holds: Arc::clone(holds),
             wallet,
-            address,
+            held,
         }
     }
 }
@@ -1165,31 +1170,32 @@ impl FundHold {
 impl Drop for FundHold {
     fn drop(&mut self) {
         let mut holds = self.holds.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(of) = holds.get_mut(&self.wallet) {
-            if let Some(n) = of.get_mut(&self.address) {
-                *n -= 1;
-                if *n == 0 {
-                    of.remove(&self.address);
-                }
-            }
-            if of.is_empty() {
-                holds.remove(&self.wallet);
-            }
+        let Some(of) = holds.get_mut(&self.wallet) else {
+            return;
+        };
+        if let Some(at) = of.iter().position(|held| *held == self.held) {
+            of.swap_remove(at);
+        }
+        if of.is_empty() {
+            holds.remove(&self.wallet);
         }
     }
 }
 
 /// Holds `address` out of the wallet's activity reads ([`FundHold`]),
 /// taken under their lock: a read either ran wholly before it or sees it.
-/// The fund lock, when held, is taken before this one, never after.
+/// The fund lock, when held, is taken before this one, never after. `first`:
+/// the lock, when this is the first apply that signs for it
+/// ([`may_be_applied`]).
 pub(crate) async fn hold_fund(
     session: &NetworkSession,
     wallet: WalletId,
     address: String,
+    first: Option<OutPoint>,
 ) -> FundHold {
     let lock = wallet_lock(wallet);
     let _one = lock.lock().await;
-    FundHold::new(&session.platform.fund_holds, wallet, address)
+    FundHold::new(&session.platform.fund_holds, wallet, (address, first))
 }
 
 /// The addresses the wallet's running fund applies hold.
@@ -1197,7 +1203,15 @@ pub(crate) fn fund_holds(session: &NetworkSession, wallet: WalletId) -> BTreeSet
     let holds = (session.platform.fund_holds.lock()).unwrap_or_else(PoisonError::into_inner);
     holds
         .get(&wallet)
-        .map_or_else(BTreeSet::new, |of| of.keys().cloned().collect())
+        .map_or_else(BTreeSet::new, |of| of.iter().map(|h| h.0.clone()).collect())
+}
+
+/// The wallet's fund locks whose first apply runs now.
+fn first_applies(session: &NetworkSession, wallet: WalletId) -> HashSet<OutPoint> {
+    let holds = (session.platform.fund_holds.lock()).unwrap_or_else(PoisonError::into_inner);
+    (holds.get(&wallet).into_iter().flatten())
+        .filter_map(|held| held.1)
+        .collect()
 }
 
 /// Records fund `txid`'s lock out, paying `address`, about `credits` to
@@ -1234,19 +1248,36 @@ pub(crate) async fn fund_record(
     store.fund(txid).await
 }
 
-/// The fund locks an apply released a signature for and no apply of this
-/// session holds: their records are pending and armed.
-pub(crate) async fn signed_funds(
+/// Which of the fund locks `locks` an apply may have used whose outcome was
+/// not recorded: their record is pending and armed, or can't be read. Not one
+/// whose first apply runs now.
+pub(crate) async fn may_be_applied(
     session: &NetworkSession,
     wallet: WalletId,
-) -> Result<Vec<OutPoint>, PlatformError> {
-    let funds = Store::of(session, wallet)?.funds().await?;
-    let running = fund_holds(session, wallet);
-    Ok((funds.iter())
-        .filter(|r| r.state == PlatformActivityState::Pending && r.armed)
-        .filter(|r| !running.contains(&r.address))
-        .filter_map(|r| Some(OutPoint::new(r.txid.parse().ok()?, r.vout)))
-        .collect())
+    locks: impl IntoIterator<Item = OutPoint>,
+) -> HashSet<OutPoint> {
+    let mut running = first_applies(session, wallet);
+    let records = match Store::of(session, wallet) {
+        Ok(store) => store.fund_rows().await,
+        Err(e) => Err(e),
+    };
+    let records = (records.inspect_err(
+        |e| tracing::warn!(wallet_id = %wallet, error = %e, "could not read the fund records"),
+    ))
+    .ok();
+    // One that began or ended during the read is no sign of it either.
+    running.extend(first_applies(session, wallet));
+    let may = |at: &OutPoint| match &records {
+        None => true,
+        Some(records) => match records.get(&at.txid.to_string()) {
+            None => false,
+            Some(None) => true,
+            Some(Some(r)) => r.signed_for() && r.vout == at.vout,
+        },
+    };
+    (locks.into_iter())
+        .filter(|at| !running.contains(at) && may(at))
+        .collect()
 }
 
 /// What [`arm_fund`] did.
@@ -3429,6 +3460,22 @@ impl Store {
     /// addresses hold then is its baseline, and no incoming payment.
     async fn seeds_silently(&self, baseline: Option<&Baseline>) -> Result<bool, PlatformError> {
         Ok(baseline.is_none() && !self.created_here().await?)
+    }
+
+    /// The fund records by txid; `None` for one that [`Self::fund`] can't read.
+    async fn fund_rows(&self) -> Result<HashMap<String, Option<FundRecord>>, PlatformError> {
+        let rows = self
+            .blocking(|db, scope| db.settings_with_prefix_lossy(scope, FUND_PREFIX))
+            .await?;
+        Ok((rows.into_iter())
+            .filter_map(|(key, value)| {
+                let txid = key.strip_prefix(FUND_PREFIX)?.to_owned();
+                let record = value
+                    .and_then(|v| serde_json::from_str::<FundRecord>(&v).ok())
+                    .filter(|r| r.txid == txid);
+                Some((txid, record))
+            })
+            .collect())
     }
 
     async fn funds(&self) -> Result<Vec<FundRecord>, PlatformError> {

@@ -5644,8 +5644,9 @@ renames or reshapes them takes the next version bump:
       exception: the arming is written just before the first lock-key signature, so a process that stops in that
       window (or an undo write that fails) leaves a fund armed that released none. Such a fund can take an incoming
       payment to its address, up to the lock's credits, as its own; no coin moves and the totals stay right. While its
-      record is armed and no apply of it runs, the lock reads `checking`: an apply that ended without its outcome
-      recorded may have been taken. The
+      record is armed, or can't be read, the lock reads `checking`: an apply that ended without its outcome recorded may
+      have been taken. Only its own first apply keeps it from that while it runs, another fund's to the same address does
+      not. The
       credits shown are the proved gain, at most the lock's credits, so a payment arriving while an armed fund
       pends is misattributed by at most the lock's credits less the gain. Completed with the estimate after a
       smaller rise was read, the rest (Platform's fee above its minimum) comes off the next rise of the address.

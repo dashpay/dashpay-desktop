@@ -160,16 +160,13 @@ impl<L: FundLib> LockKind for FundLocks<'_, L> {
         }
     }
 
-    /// A lock whose record is armed too: the app ended before the answer to
-    /// the apply that signed for it was recorded.
+    /// A lock the app may have ended for before the answer to its apply was
+    /// recorded too ([`platform_moves::may_be_applied`]).
     async fn unknown_locks(&self) -> Marks {
         let mut outpoints = self.marks(Mark::Unknown).await;
-        match platform_moves::signed_funds(self.session, self.wallet).await {
-            Ok(signed) => outpoints.extend(signed),
-            Err(e) => {
-                tracing::warn!(wallet_id = %self.wallet, error = %e, "could not read the funds signed for");
-            }
-        }
+        let rows = self.lib.fund_lock_rows().await;
+        let locks = rows.iter().map(|l| l.info.outpoint);
+        outpoints.extend(platform_moves::may_be_applied(self.session, self.wallet, locks).await);
         Marks {
             outpoints,
             txids: HashSet::new(),
@@ -355,7 +352,9 @@ impl<L: FundLib> LockKind for FundLocks<'_, L> {
         let (to, address) = (self.destination(before.as_ref().map(|r| r.address.as_str()))).await?;
         let estimate = fund::estimate(self.lib, duffs);
         // Until the settle says what the rise is (module doc).
-        let hold = platform_moves::hold_fund(self.session, self.wallet, address.clone()).await;
+        let first = (!before.is_some_and(|r| r.signed_for())).then_some(outpoint);
+        let hold =
+            platform_moves::hold_fund(self.session, self.wallet, address.clone(), first).await;
         let signer = ArmingSigner::new(
             signer,
             self.session,

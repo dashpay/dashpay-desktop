@@ -198,6 +198,8 @@ pub(super) struct FakeFund {
     /// The next apply, its funding call over, waits before its call
     /// permit: `(in, release)`, the first notified once it waits there.
     apply_gate: Mutex<Option<ApplyGate>>,
+    /// Where the next apply waits once it has signed.
+    signed_gate: Mutex<Option<ApplyGate>>,
     /// The next apply locks the vault before it signs.
     lock_vault_in_apply: AtomicBool,
     /// BIP44 account 0 as a Core Max reads it; the coins its build spends
@@ -262,6 +264,7 @@ impl FakeFund {
             fund_gate: Mutex::default(),
             proof_hold: Mutex::default(),
             apply_gate: Mutex::default(),
+            signed_gate: Mutex::default(),
             lock_vault_in_apply: AtomicBool::new(false),
             core: Mutex::default(),
             core_built: Mutex::default(),
@@ -335,6 +338,11 @@ impl FakeFund {
             let path = self.key.lock().unwrap().clone();
             let signed = key_wallet::Signer::sign_ecdsa(signer, &path, [7; 32]).await;
             self.signed.lock().unwrap().push(signed.is_ok());
+            let gate = self.signed_gate.lock().unwrap().take();
+            if let Some((waiting, release)) = gate {
+                waiting.notify_one();
+                release.notified().await;
+            }
         }
         match answer {
             Answer::Done(gained) => Ok(gained),
@@ -2574,7 +2582,7 @@ fn a_read_leaves_a_fund_whose_apply_holds_its_address_to_its_settle() {
     w.net.fund(w.address(0), estimate());
     let address = fund_record(&w.f, outpoint.txid).unwrap().address;
     let (s, wallet) = (Arc::clone(&w.f.s), w.f.wallet);
-    let hold = (w.f.engine).block_on(platform_moves::hold_fund(&s, wallet, address));
+    let hold = (w.f.engine).block_on(platform_moves::hold_fund(&s, wallet, address, None));
     record_mark(&w.f, Mark::Settled, outpoint);
     let rows = w.activity();
     assert_eq!(
@@ -4231,19 +4239,115 @@ fn an_add_cut_off_after_its_signature_and_not_used_is_added_by_check_again() {
     counted_once(&w, estimate(), false);
 }
 
-/// An Add whose apply runs is not listed as one that may have been taken.
+/// An Add whose first apply runs is not listed as one that may have been
+/// taken. One cut off before that is, also while another to the same address
+/// runs and while it is tried again itself.
 #[test]
-fn a_running_add_does_not_read_checking() {
+fn only_the_first_apply_of_an_add_keeps_it_from_reading_checking() {
+    use UnfinishedState::{Checking, Ready};
     let fx = Fixture::new(0);
     let lib = Arc::new(FakeFund::new(&fx));
-    let outpoint = own_open_fund(&fx, &lib);
-    let to = fund_record(&fx, outpoint.txid).unwrap().address;
-    let (s, wallet) = (Arc::clone(&fx.s), fx.wallet);
-    let hold = (fx.engine).block_on(platform_moves::hold_fund(&s, wallet, to));
-    stopped_after_its_signature(&fx, outpoint);
+    let state = |at: OutPoint| {
+        let listed: HashMap<_, _> = states_of(&fx, &lib).into_iter().collect();
+        listed[&at.txid.to_string()]
+    };
+    let cut_off = own_open_fund(&fx, &lib);
+    stopped_after_its_signature(&fx, cut_off);
+    assert_eq!(state(cut_off), Checking);
+    let second = own_open_fund(&fx, &lib);
+    let to = |at: OutPoint| fund_record(&fx, at.txid).unwrap().address;
+    assert_eq!(to(cut_off), to(second));
+    assert_eq!([cut_off, second].map(state), [Checking, Ready]);
+    let while_it_runs = |at: OutPoint| {
+        let (signed, go) = (
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+        );
+        *lib.signed_gate.lock().unwrap() = Some((Arc::clone(&signed), Arc::clone(&go)));
+        lib.answer(Answer::Failed);
+        std::thread::scope(|t| {
+            let pressed = t.spawn(|| resume_of(&fx, &lib, at).unwrap());
+            fx.engine.block_on(async move { signed.notified().await });
+            let states = [cut_off, second].map(state);
+            go.notify_one();
+            assert_eq!(
+                pressed.join().unwrap(),
+                PlatformFundState::ConsumptionUnknown
+            );
+            states
+        })
+    };
+    assert_eq!(while_it_runs(second), [Checking, Ready], "another runs");
+    assert_eq!([cut_off, second].map(state), [Checking; 2]);
+    assert_eq!(while_it_runs(cut_off), [Checking; 2], "it runs again");
+}
+
+/// An Add whose record can't be read may have been taken: Check again does not
+/// say that it was not without an answer of Platform. One with no record was
+/// never tried, and another one's record says nothing of it.
+#[test]
+fn an_add_whose_record_cannot_be_read_reads_checking() {
+    use UnfinishedState::{Checking, Ready};
+    #[derive(Debug)]
+    enum Stored {
+        NotARecord,
+        AnothersRecord,
+        None,
+    }
+    for stored in [Stored::NotARecord, Stored::AnothersRecord, Stored::None] {
+        let fx = Fixture::new(0);
+        let lib = Arc::new(FakeFund::new(&fx));
+        let outpoint = own_open_fund(&fx, &lib);
+        lib.track(lib.lock(9, 1_000_000, AssetLockStatus::ChainLocked, true));
+        let other = lib.outpoint(1);
+        let scope = dw_appdb::local_scope(&fx.wallet.to_string());
+        let txid = outpoint.txid.to_string();
+        let key = format!("platform_address/fund/{txid}");
+        let appdb = fx.s.live().unwrap().appdb;
+        let value = match stored {
+            Stored::NotARecord => Some("x".to_owned()),
+            Stored::AnothersRecord => {
+                let own = appdb.setting(&scope, &key).unwrap().unwrap();
+                assert!(own.contains(&txid));
+                Some(own.replace(&txid, &other.txid.to_string()))
+            }
+            Stored::None => None,
+        };
+        appdb
+            .set_setting_durable(&scope, &key, value.as_deref())
+            .unwrap();
+        let stands = match stored {
+            Stored::None => Ready,
+            _ => Checking,
+        };
+        lib.silent.store(true, Ordering::SeqCst);
+        let listed: HashMap<_, _> = state_of(&fx, &lib).into_iter().collect();
+        assert_eq!(listed[&outpoint], stands, "{stored:?}");
+        assert_eq!(listed[&other], Ready, "{stored:?}");
+        let told = match stands {
+            Checking => PlatformFundState::ConsumptionUnknown,
+            _ => PlatformFundState::NotApplied {
+                error: "platform.unavailable".into(),
+            },
+        };
+        assert_eq!(resume_of(&fx, &lib, outpoint).unwrap(), told, "{stored:?}");
+        assert!(lib.applied().is_empty());
+    }
+}
+
+/// So does every open Add while none of the records can be read.
+#[test]
+fn an_add_reads_checking_while_the_records_cannot_be_read() {
+    let fx = Fixture::new(0);
+    let lib = Arc::new(FakeFund::new(&fx));
+    own_open_fund(&fx, &lib);
     assert_eq!(states_of(&fx, &lib)[0].1, UnfinishedState::Ready);
-    drop(hold);
+    let path = fx.s.data_dir().join(dw_appdb::APP_DB_FILE);
+    let point = "settings.read_platform_address/fund/";
+    dw_appdb::fault::arm(&path, point, dw_appdb::fault::Stage::Before);
     assert_eq!(states_of(&fx, &lib)[0].1, UnfinishedState::Checking);
+    dw_appdb::fault::disarm(&path);
+    assert_eq!(states_of(&fx, &lib)[0].1, UnfinishedState::Ready);
 }
 
 /// Check again on an Add that may have been taken before Platform stopped

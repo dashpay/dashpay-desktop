@@ -196,7 +196,7 @@ pub(crate) async fn recover(
     // The record is sized by what is left, not the lock: no more of the
     // address's rise can be the recover's.
     let row = (outpoint, credits.div_ceil(CREDITS_PER_DUFF));
-    let hold = platform_moves::hold_fund(session, wallet, address.clone()).await;
+    let hold = platform_moves::hold_fund(session, wallet, address.clone(), None).await;
     let ran = lease
         .scope(async {
             let permit = lease.call_permit(LABEL, None)?;
