@@ -333,7 +333,9 @@ pub(crate) struct RouteAutoRuntime {
     handing: Mutex<HashSet<AutoKey>>,
     /// How many Cancels of a route wait until another payment is sent.
     cancelling: Mutex<HashMap<AutoKey, usize>>,
-    /// The step 2 transactions handed over since this session opened.
+    /// The step 2 transactions handed over since this session opened. Locked inside
+    /// [`crate::platform::abandoned_payment::Answers::unless_ended`] or alone, and never
+    /// through a write.
     handed: Mutex<HashMap<Txid, Handed>>,
     /// Tests: stands in for the quorum signature check of a payout (the
     /// wallet holds no BLS secret to sign a test payout with).
@@ -395,6 +397,9 @@ pub(crate) struct RouteAutoRuntime {
             tokio::sync::oneshot::Receiver<()>,
         )>,
     >,
+    /// Tests: how many of the network's answers the app is through with.
+    #[cfg(test)]
+    pub(crate) through: std::sync::atomic::AtomicUsize,
     /// Tests: how many reads and sends were in line for the route lock.
     #[cfg(test)]
     pub(crate) in_line: std::sync::atomic::AtomicUsize,
@@ -440,6 +445,13 @@ impl RouteAutoRuntime {
     pub(crate) fn resume_waits(&self, txid: &Txid) -> bool {
         let handed = self.handed.lock().unwrap();
         (handed.get(txid)).is_some_and(|handed| Arc::strong_count(&handed.heard) > 1)
+    }
+
+    /// Whether an answer of the network's is kept for the hand-over of `txid`.
+    #[cfg(test)]
+    pub(crate) fn is_accepted(&self, txid: &Txid) -> bool {
+        let handed = self.handed.lock().unwrap();
+        (handed.get(txid)).is_some_and(|handed| handed.accepted.is_some())
     }
 
     fn arm(&self, key: AutoKey) {
@@ -500,8 +512,9 @@ struct Handed {
     of: AutoKey,
     /// When the hand-off began ([`crate::platform::abandoned_payment::Answers::now`]).
     since: u64,
-    /// The network took it, also after the hand-off ended without an answer.
-    accepted: bool,
+    /// When the network's answer came that it took it, also one after the hand-off ended
+    /// without.
+    accepted: Option<u64>,
     heard: Arc<tokio::sync::Notify>,
 }
 
@@ -2128,7 +2141,7 @@ impl NetworkSession {
         let handed = Handed {
             of: key.clone(),
             since: self.hub.answers.now(),
-            accepted: false,
+            accepted: None,
             heard: Arc::default(),
         };
         self.route_auto.handed.lock().unwrap().insert(txid, handed);
@@ -2188,53 +2201,77 @@ impl NetworkSession {
         answer: Option<Answer>,
         handing: Handing,
     ) {
-        let accepted = || {
+        let handed = |came: fn(&Handed) -> Option<u64>| {
             let handed = self.route_auto.handed.lock().unwrap();
-            handed.get(&txid).is_some_and(|handed| handed.accepted)
+            handed.get(&txid).and_then(came)
         };
-        let unknown = answer == Some(Answer::Unknown);
-        let answer = if unknown && accepted() {
-            Some(Answer::Taken)
-        } else {
-            answer
-        };
-        let id_of = txid.to_string();
-        if let Some(answer) = answer {
-            self.route_store_answer(wallet, id, &id_of, answer, By::HandOff)
-                .await;
-            if answer == Answer::Taken {
-                let came = (self.route_auto.handed.lock().unwrap().get(&txid)).map(|h| h.since);
-                self.note_answered(txid, vec![wallet], came.unwrap_or(0))
-                    .await;
+        // Its own answer came after it began; else the one that the network gave meanwhile.
+        let came = match answer {
+            Some(Answer::Taken) => Some(handed(|h| Some(h.since)).unwrap_or(0)),
+            Some(Answer::Unknown) => handed(|h| h.accepted),
+            // A hand-over ends with no other answer.
+            other => {
+                debug_assert_eq!(other, None);
+                None
             }
+        };
+        let mut took = false;
+        if let Some(came) = came {
+            took = self.route_took(wallet, id, txid, came).await;
+            self.note_answered(txid, vec![wallet], came).await;
+        }
+        let unanswered = matches!(answer, Some(Answer::Taken | Answer::Unknown)) && !took;
+        if unanswered {
+            let id_of = txid.to_string();
+            self.route_store_answer(wallet, id, &id_of, Answer::Unknown, By::HandOff)
+                .await;
         }
         // Accepted while that was stored; from the drop on, a late acceptance
         // stores itself.
         drop(handing);
-        if answer == Some(Answer::Unknown) && accepted() {
-            self.route_store_answer(wallet, id, &id_of, Answer::Taken, By::HandOff)
-                .await;
+        if unanswered && let Some(came) = handed(|h| h.accepted) {
+            self.route_took(wallet, id, txid, came).await;
         }
         self.hub.pump.mark_history(wallet, None);
     }
 
+    /// Stores that the network took `txid`, the step 2 of the route `id`, unless that answer,
+    /// which came at `came`, ended since. Returns whether it counts.
+    async fn route_took(&self, wallet: WalletId, id: &str, txid: Txid, came: u64) -> bool {
+        let (answers, id) = (Arc::clone(&self.hub.answers), id.to_owned());
+        let stored = self.appdb_op(move |db| {
+            let of = (wallet, id.as_str(), txid.to_string());
+            let store = || route_more::store_answer(db, of, Answer::Taken, By::HandOff);
+            Ok(answers
+                .unless_ended(txid, came, store)
+                .transpose()?
+                .is_some())
+        });
+        stored.await.unwrap_or_else(|e| {
+            tracing::warn!(%txid, error = %e, "a two-step payment's answer was not stored");
+            false
+        })
+    }
+
     /// The network took `txid`: told of every transaction, whoever handed it
-    /// over and however late.
-    pub(crate) async fn route_accepted(&self, txid: Txid) {
-        let of = {
+    /// over and however late. `came`: when it said so. Says nothing where that answer ended
+    /// since.
+    pub(crate) async fn route_accepted(&self, txid: Txid, came: u64) {
+        let marked = self.hub.answers.unless_ended(txid, came, || {
             let mut handed = self.route_auto.handed.lock().unwrap();
-            let Some(handed) = handed.get_mut(&txid) else {
-                return;
-            };
-            handed.accepted = true;
+            let handed = handed.get_mut(&txid)?;
+            handed.accepted = handed.accepted.max(Some(came));
             handed.heard.notify_one();
-            handed.of.clone()
+            Some(handed.of.clone())
+        });
+        let Some(of) = marked.flatten() else {
+            return;
         };
         // One still being handed over stores its answer itself.
         if self.route_handed(of.0, &of.1) {
             return;
         }
-        (self.route_store_answer(of.0, &of.1, &txid.to_string(), Answer::Taken, By::HandOff)).await;
+        self.route_took(of.0, &of.1, txid, came).await;
         self.hub.pump.mark_history(of.0, None);
     }
 
@@ -2249,7 +2286,9 @@ impl NetworkSession {
                         let wallets = wallets.map(WalletId).collect();
                         session.note_answered(txid, wallets, came).await;
                     }
-                    session.route_accepted(txid).await;
+                    session.route_accepted(txid, came).await;
+                    #[cfg(test)]
+                    (session.route_auto.through).fetch_add(1, Ordering::SeqCst);
                 }
             });
         }));

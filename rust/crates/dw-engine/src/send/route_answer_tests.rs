@@ -6,7 +6,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dashcore::Network;
 use dashcore::network::address::Address as NetAddress;
@@ -2750,6 +2750,173 @@ fn an_acceptance_from_before_a_replaced_block_is_no_answer_to_resume() {
     f.resume(&record.id).unwrap();
     f.eventually("no answer came", &record.id, &unknown(txid));
     assert!(f.is_asked_about(txid), "no answer came");
+}
+
+impl Fixture {
+    /// Runs `answers`, and waits until the app is through with the network's answer.
+    fn through_with(&self, answers: impl FnOnce()) {
+        let through = || (self.session.route_auto.through).load(Ordering::SeqCst);
+        let before = through();
+        answers();
+        until("the app is through with it", || through() > before);
+    }
+
+    /// The network takes `txid`, and `meanwhile` runs before the app gets to that.
+    fn took_while<T>(&self, txid: Txid, meanwhile: impl FnOnce() -> T) -> T {
+        let held = Arc::new(crate::coins::TestPause::default());
+        *self.session.hub.pause_answer.lock().unwrap() = Some(Arc::clone(&held));
+        let mut ran = None;
+        self.through_with(|| {
+            self.took(txid);
+            assert!(held.wait_reached(Duration::from_secs(20)));
+            ran = Some(meanwhile());
+            held.release.notify_one();
+        });
+        ran.unwrap()
+    }
+
+    /// Resume is pressed, and its hand-over has begun and waits.
+    fn resume_begins(&self, id: &str) -> Resuming {
+        let waits = Arc::new(crate::coins::TestPause::default());
+        *self.session.hub.pause_resend.lock().unwrap() = Some(Arc::clone(&waits));
+        let (session, wallet, id) = (Arc::clone(&self.session), self.wallet, id.to_owned());
+        let resumed = async move { session.route_resume(wallet, &id).await };
+        let resumed = self.session.rt.spawn(resumed);
+        assert!(waits.wait_reached(Duration::from_secs(60)));
+        Resuming { waits, resumed }
+    }
+
+    fn goes_on(&self, resuming: Resuming) {
+        resuming.waits.release.notify_one();
+        self.engine.block_on(resuming.resumed).unwrap().unwrap();
+    }
+
+    fn in_a_block_that_is_replaced(&self, id: &str, txid: Txid) {
+        self.mined_in_chain(6, self.sent_tx(id));
+        until("its block is there", || {
+            self.entry_of(txid) == Some((Some(6), false))
+        });
+        self.replaced_and_followed(txid);
+        // The store follows the history.
+        let answers = &self.session.hub.answers;
+        until("answers from before are over", || {
+            answers.unless_ended(txid, 0, || ()).is_none()
+        });
+    }
+
+    /// The network takes `txid` for good: nothing asks about it, also after a start.
+    fn gets_its_answer(self, txid: Txid) {
+        self.took(txid);
+        until("it is answered", || !self.is_asked_about(txid));
+        let f = self.reopen();
+        assert!(!f.is_asked_about(txid), "after a start");
+    }
+}
+
+struct Resuming {
+    waits: Arc<crate::coins::TestPause>,
+    resumed: tokio::task::JoinHandle<Result<RouteView, EngineError>>,
+}
+
+/// An answer from before the payment's block was replaced is none to a Resume since, however
+/// late the app gets to it, also where the wallet was closed meanwhile. It asks, in this run
+/// and the next, until the network answers again.
+#[test]
+fn an_answer_that_is_over_is_none_to_a_later_resume() {
+    for closed in [false, true] {
+        for starts in [false, true] {
+            let when = format!("closed {closed}, starts {starts}");
+            let peer = Peer::new();
+            let (f, record, txid) = unanswered_by(&[&peer], &Arc::default());
+            let resuming = f.took_while(txid, || {
+                f.in_a_block_that_is_replaced(&record.id, txid);
+                if closed {
+                    (f.engine)
+                        .block_on(f.session.unload_wallet(f.wallet))
+                        .unwrap();
+                    (f.engine)
+                        .block_on(f.session.load_wallet(f.wallet))
+                        .unwrap();
+                }
+                f.eventually("nobody can tell", &record.id, &unknown(txid));
+                f.resume_begins(&record.id)
+            });
+            assert!(!f.session.route_auto.is_accepted(&txid), "{when}");
+            f.goes_on(resuming);
+            let still = RouteState::Sending {
+                txid: txid.to_string(),
+            };
+            assert_eq!(f.state_of(&record.id), still, "{when}: it waits");
+            assert!(f.is_asked_about(txid), "{when}: no answer came");
+            if starts {
+                let f = f.reopen();
+                assert_eq!(f.state_of(&record.id), unknown(txid), "{when}");
+                assert!(f.is_asked_about(txid), "{when}: after a start");
+                f.gets_its_answer(txid);
+            } else {
+                f.through_with(|| f.took(txid));
+                f.eventually("the network took it", &record.id, &sent_as(txid));
+                f.gets_its_answer(txid);
+            }
+        }
+    }
+}
+
+/// What ends the answer to another payment leaves this one's: it counts for a Resume that
+/// began since it came.
+#[test]
+fn an_answer_to_a_later_resume_counts_beside_another_that_is_over() {
+    let peer = Peer::new();
+    let (f, record, txid) = unanswered_by(&[&peer], &Arc::default());
+    let resuming = f.took_while(txid, || {
+        let another = Txid::from_byte_array([8; 32]);
+        f.session.hub.answers.end(std::iter::once(another));
+        f.resume_begins(&record.id)
+    });
+    assert!(f.session.route_auto.is_accepted(&txid));
+    f.goes_on(resuming);
+    f.eventually("the network took it", &record.id, &sent_as(txid));
+    assert!(!f.is_asked_about(txid));
+    let f = f.reopen();
+    assert_eq!(f.state_of(&record.id), sent_as(txid));
+    assert!(!f.is_asked_about(txid), "after a start");
+}
+
+/// An answer that the app has, and that is over before the Resume it came to ends, is none.
+#[test]
+fn an_answer_that_ends_before_resume_does_is_none() {
+    let peer = Peer::new();
+    let (f, record, txid) = unanswered_by(&[&peer], &Arc::default());
+    let resuming = f.resume_begins(&record.id);
+    f.through_with(|| f.took(txid));
+    assert!(f.session.route_auto.is_accepted(&txid));
+    f.in_a_block_that_is_replaced(&record.id, txid);
+    f.goes_on(resuming);
+    f.eventually("nobody can tell", &record.id, &unknown(txid));
+    assert!(f.is_asked_about(txid));
+    let f = f.reopen();
+    assert_eq!(f.state_of(&record.id), unknown(txid));
+    assert!(f.is_asked_about(txid), "after a start");
+    f.gets_its_answer(txid);
+}
+
+/// So is the answer that Resume's own hand-over gets, where it was over by then.
+#[test]
+fn an_answer_of_resumes_own_that_is_over_is_none() {
+    let peer = Peer::new();
+    let (f, record, txid) = unanswered_by(&[&peer], &Arc::default());
+    let wire = Arc::new(Mutex::new(Vec::new()));
+    *f.session.hub.resend_wire.lock().unwrap() = Some(Arc::clone(&wire));
+    let resuming = f.resume_begins(&record.id);
+    f.session.hub.answers.end(std::iter::once(txid));
+    f.goes_on(resuming);
+    f.eventually("nobody can tell", &record.id, &unknown(txid));
+    assert_eq!(*wire.lock().unwrap(), [txid], "it was taken");
+    assert!(f.is_asked_about(txid));
+    let f = f.reopen();
+    assert_eq!(f.state_of(&record.id), unknown(txid));
+    assert!(f.is_asked_about(txid), "after a start");
+    f.gets_its_answer(txid);
 }
 
 /// A block had the payment. The next start can't tell whether that block is in

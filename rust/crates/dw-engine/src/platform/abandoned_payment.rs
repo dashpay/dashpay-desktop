@@ -157,7 +157,10 @@ impl Answers {
     }
 
     /// Runs `note` unless the answer to `txid` that came at `came` ended since, and lets
-    /// none end meanwhile: one that ends after it finds what it stored.
+    /// none end meanwhile: one that ends after it finds what it stored. `note` ends none
+    /// itself, and may write to app.sqlite or lock the hand-overs of second steps, not both
+    /// at once. Nobody who holds either of those waits for this. [`Self::end`] waits for a
+    /// write, a few milliseconds.
     pub(crate) fn unless_ended<T>(
         &self,
         txid: Txid,

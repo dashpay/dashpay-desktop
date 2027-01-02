@@ -270,6 +270,49 @@ pub(super) fn mark_write(
     Ok(Some((key, value)))
 }
 
+/// Stores what is known of the hand-off of `txid`, the transaction bound to the route `id`
+/// of `wallet`.
+pub(super) fn store_answer(
+    db: &AppDb,
+    (wallet, id, txid): (WalletId, &str, String),
+    answer: Answer,
+    by: By,
+) -> dw_appdb::Result<()> {
+    let scope = wallet.to_string();
+    let (record, key) = (format!("{ROUTE_PREFIX}{id}"), more_key(id));
+    if db.setting(&scope, &record)?.is_none() {
+        return Ok(());
+    }
+    for _ in 0..CHANGED_MEANWHILE {
+        let old = db.setting(&scope, &key)?;
+        let mut more = read(&key, old.as_deref());
+        let noted = more.out.as_ref().filter(|out| out.txid == txid);
+        let stays = match noted.map(|out| out.answer) {
+            // What the network took stays taken, whatever ends late.
+            Some(Answer::Taken) => matches!(answer, Answer::Asked | Answer::Unknown),
+            Some(Answer::Mined { .. }) => by == By::HandOff,
+            _ => false,
+        };
+        if stays {
+            return Ok(());
+        }
+        more.out = Some(Out {
+            txid: txid.clone(),
+            answer,
+        });
+        let value = write(&more);
+        if db.set_scoped_settings_if_durable(
+            Some((&scope, &key, old.as_deref())),
+            &[(&scope, &key, value.as_deref())],
+        )? {
+            return Ok(());
+        }
+    }
+    Err(dw_appdb::AppDbError::Invalid(
+        "a two-step payment's entry kept changing".into(),
+    ))
+}
+
 impl NetworkSession {
     pub(super) async fn route_more(
         &self,
@@ -281,8 +324,7 @@ impl NetworkSession {
             .await
     }
 
-    /// Stores what is known of the hand-off of `txid`, the transaction bound
-    /// to the route `id`.
+    /// [`store_answer`] of the transaction bound to the route `id`.
     pub(super) async fn route_note_answer(
         &self,
         wallet: WalletId,
@@ -291,42 +333,9 @@ impl NetworkSession {
         answer: Answer,
         by: By,
     ) -> Result<(), EngineError> {
-        let (scope, id, txid) = (wallet.to_string(), id.to_owned(), txid.to_owned());
-        self.appdb_op(move |db| {
-            let (record, key) = (format!("{ROUTE_PREFIX}{id}"), more_key(&id));
-            if db.setting(&scope, &record)?.is_none() {
-                return Ok(());
-            }
-            for _ in 0..CHANGED_MEANWHILE {
-                let old = db.setting(&scope, &key)?;
-                let mut more = read(&key, old.as_deref());
-                let noted = more.out.as_ref().filter(|out| out.txid == txid);
-                let stays = match noted.map(|out| out.answer) {
-                    // What the network took stays taken, whatever ends late.
-                    Some(Answer::Taken) => matches!(answer, Answer::Asked | Answer::Unknown),
-                    Some(Answer::Mined { .. }) => by == By::HandOff,
-                    _ => false,
-                };
-                if stays {
-                    return Ok(());
-                }
-                more.out = Some(Out {
-                    txid: txid.clone(),
-                    answer,
-                });
-                let value = write(&more);
-                if db.set_scoped_settings_if_durable(
-                    Some((&scope, &key, old.as_deref())),
-                    &[(&scope, &key, value.as_deref())],
-                )? {
-                    return Ok(());
-                }
-            }
-            Err(dw_appdb::AppDbError::Invalid(
-                "a two-step payment's entry kept changing".into(),
-            ))
-        })
-        .await
+        let (id, txid) = (id.to_owned(), txid.to_owned());
+        self.appdb_op(move |db| store_answer(db, (wallet, &id, txid), answer, by))
+            .await
     }
 
     /// Notes that an earlier version sent `txid`, and up to where the wallet
