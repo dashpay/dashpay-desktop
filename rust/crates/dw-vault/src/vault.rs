@@ -5117,7 +5117,7 @@ mod tests {
     /// After a change whose undo failed, the new file is there while the session goes
     /// on with the old passphrase. Another change that does not land either is never
     /// said to have left everything as it was: it ends with the old file back, or as
-    /// unclear as the first.
+    /// unclear as the first. Windows, where each try more takes long, says so at once.
     #[test]
     fn a_change_after_an_unclear_one_says_what_is_on_disk() {
         use crate::fault::Fault::Move;
@@ -5144,12 +5144,14 @@ mod tests {
             for _ in 0..if undone { 3 } else { 6 } {
                 crate::fault::arm(&dir.path().join("vault"), Move);
             }
+            let undone = undone && !cfg!(windows);
             let next = match undone {
                 true => Change::Undone,
                 false => Change::Unclear { new_on_disk: true },
             };
             next.check(v.apply_passphrase_change(checked), "the next");
             assert_eq!(same_as_on_disk(&v, dir.path()), undone);
+            crate::fault::disarm(&dir.path().join("vault"));
             drop(v);
             let v = open_in(dir.path(), &store);
             v.unlock(if undone { old } else { second }, UnlockScope::Full)
