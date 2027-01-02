@@ -1,5 +1,5 @@
 import { expect, test } from "./base";
-import { asksAgain, EARLIER, earlierStep, SHIELDED_ADDRESS, went, type Earlier } from "../earlierStep";
+import { asksAgain, EARLIER, earlierStep, LOOK, SHIELDED_ADDRESS, went, type Earlier } from "../earlierStep";
 import { armed, authorize } from "../helpers";
 import { RECIPIENTS, stepThenPayment } from "../stepAndPayment";
 import { horizontalOverflow, openPhone, settle } from "./phone";
@@ -44,8 +44,7 @@ for (const is of ["unknown", "sending"] as Earlier[])
     await expect(page.getByTestId("pay-amount")).toHaveValue("0.1");
     await expect(review).toBeDisabled();
     await earlierStep(page, null);
-    await asksAgain(page);
-    await expect(problem).toHaveCount(0);
+    await asksAgain(page, () => expect(problem).toHaveCount(0, LOOK));
     await review.and(page.locator(":enabled")).tap();
     await authorize(page, go);
     await expect.poll(() => went(page)).toEqual({ asked: 2, payments: before.payments + 1 });

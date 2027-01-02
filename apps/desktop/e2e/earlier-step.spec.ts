@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { asksAgain, EARLIER, earlierStep, LOCKED, lockedStep, SHIELDED_ADDRESS, went, type Earlier } from "./earlierStep";
+import { asksAgain, EARLIER, earlierStep, LOCKED, lockedStep, LOOK, SHIELDED_ADDRESS, went, type Earlier } from "./earlierStep";
 import { armed, authorize, fixtureUrl, openPaySection, trackPageErrors } from "./helpers";
 import { RECIPIENTS, stepThenPayment } from "./stepAndPayment";
 
@@ -54,8 +54,7 @@ for (const picked of [true, false])
       await asksAgain(page);
       await expect(problem).toHaveText(EARLIER[is]);
       await earlierStep(page, null);
-      await asksAgain(page);
-      await expect(problem).toHaveCount(0);
+      await asksAgain(page, () => expect(problem).toHaveCount(0, LOOK));
       await expect(page.getByTestId("pay-amount")).toHaveValue("0.1");
       if (picked) await expect(coins).toContainText("1 coin");
       await review.and(page.locator(":enabled")).click();
@@ -84,11 +83,9 @@ test("the review takes the sentence back itself once the earlier step is settled
   await asksAgain(page);
   await expect(refused).toHaveText(EARLIER.unknown);
   await earlierStep(page, "sending");
-  await asksAgain(page);
-  await expect(refused).toHaveText(EARLIER.sending);
+  await asksAgain(page, () => expect(refused).toHaveText(EARLIER.sending, LOOK));
   await earlierStep(page, null);
-  await asksAgain(page);
-  await expect(refused).toHaveCount(0);
+  await asksAgain(page, () => expect(refused).toHaveCount(0, LOOK));
   await authorize(page, go);
   await expect.poll(() => went(page)).toEqual({ asked: 2, payments: payments + 1 });
 });
@@ -110,16 +107,14 @@ test("an earlier step that is locked by now waits to be finished, on the review 
   await expect(refused).toHaveText(EARLIER.unknown);
   await earlierStep(page, null);
   await lockedStep(page, true);
-  await asksAgain(page);
-  await expect(refused).toHaveText(LOCKED);
+  await asksAgain(page, () => expect(refused).toHaveText(LOCKED, LOOK));
   await page.getByTestId("pay-route-back").click();
   const problem = page.getByTestId("pay-problem");
   await expect(problem).toHaveText(LOCKED);
   await asksAgain(page);
   await expect(problem).toHaveText(LOCKED);
   await lockedStep(page, false);
-  await asksAgain(page);
-  await expect(problem).toHaveCount(0);
+  await asksAgain(page, () => expect(problem).toHaveCount(0, LOOK));
   await page.getByTestId("pay-continue").and(page.locator(":enabled")).click();
   await armed(go);
 });
@@ -147,8 +142,7 @@ test("the review asks for no approval once the earlier step took a picked coin",
   await page.evaluate(() => {
     for (const w of window.__dwFixture!.world.wallets) for (const c of w.coins) if (c.amount === 250_000_000) c.reserved = true;
   });
-  await asksAgain(page);
-  await expect(refused).toHaveText("A selected coin can't pay a Shielded address. Choose confirmed coins that aren't locked, mixed or in use.");
+  await asksAgain(page, () => expect(refused).toHaveText("A selected coin can't pay a Shielded address. Choose confirmed coins that aren't locked, mixed or in use.", LOOK));
   await expect(go).toHaveCount(0);
   await page.getByTestId("pay-route-review-again").click();
   await expect(page.getByTestId("pay-route-sheet")).toHaveCount(0);
@@ -192,11 +186,9 @@ test("Max is refused for the earlier step by name, and the sentence goes once it
   await asksAgain(page);
   await expect(form).toContainText(EARLIER.unknown);
   await earlierStep(page, "sending");
-  await asksAgain(page);
-  await expect(form).toContainText(EARLIER.sending);
+  await asksAgain(page, () => expect(form).toContainText(EARLIER.sending, LOOK));
   await earlierStep(page, null);
-  await asksAgain(page);
-  await expect(form).not.toContainText(EARLIER.sending);
+  await asksAgain(page, () => expect(form).not.toContainText(EARLIER.sending, LOOK));
   await max.click();
   await expect(page.getByTestId("pay-continue")).toBeEnabled();
 });

@@ -1,7 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import { IDENTITY } from "../src/fixture/dashpay";
 import { seedEarlier, sendAgain } from "./earlierPayment";
-import { asksAgain, EARLIER, earlierStep, went } from "./earlierStep";
+import { asksAgain, EARLIER, earlierStep, LOOK, went } from "./earlierStep";
 import { armed, authorize } from "./helpers";
 import { dashWalletHolds } from "./sendFunds";
 
@@ -62,8 +62,7 @@ export async function stepThenPayment(page: Page, to: Recipient, press: (id: str
   await only(EARLIER.unknown);
 
   await earlierStep(page, null);
-  await asksAgain(page);
-  await expect(review).toBeEnabled();
+  await asksAgain(page, () => expect(review).toBeEnabled(LOOK));
   await press("pay-continue");
   await only(QUESTION);
   await press("earlier-go");
@@ -80,8 +79,7 @@ export async function stepThenPayment(page: Page, to: Recipient, press: (id: str
   expect(await went(page)).toEqual({ asked: 1, payments });
 
   await earlierStep(page, null);
-  await asksAgain(page);
-  await expect(review).toBeEnabled();
+  await asksAgain(page, () => expect(review).toBeEnabled(LOOK));
   await press("pay-continue");
   await only(QUESTION);
   await press("earlier-go");
