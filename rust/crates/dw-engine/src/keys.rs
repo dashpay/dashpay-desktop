@@ -1238,7 +1238,7 @@ impl NetworkSession {
             let stored = Stored {
                 wallet_id: WalletId(id),
                 seed: Zeroizing::new(*secret.seed),
-                had_secret: vault.has_wallet_secret(&id),
+                had_secret: vault.holds_wallet_secret(&id)?,
                 fingerprint,
             };
             Ok((stored, secret))
@@ -1397,25 +1397,34 @@ impl NetworkSession {
                 true => Ok(()),
                 false => self.import_fault(IMPORT_ROWS),
             };
-            let stored = match fault {
-                Err(e) => Err(e),
+            // With whether the keys in the vault, if any, are this import's.
+            let (ours, stored) = match fault {
+                Err(e) => (false, Err(e)),
                 Ok(()) => tokio::task::spawn_blocking(move || {
                     let stored = match held_secret {
                         true => Err(VaultError::WalletSecretExists),
                         false => vault.store_wallet_secret(&wallet_id.0, &secret),
                     };
                     match stored {
-                        Err(VaultError::WalletSecretExists) => vault.save_again().map(|()| true),
-                        stored => stored.map(|()| false),
+                        Err(VaultError::WalletSecretExists) => {
+                            (false, vault.save_again().map(|()| true))
+                        }
+                        stored => (true, stored.map(|()| false)),
                     }
                 })
                 .await
-                .map_err(EngineError::from)
-                .and_then(|r| r.map_err(EngineError::from)),
+                .map_or_else(
+                    |e| (false, Err(e.into())),
+                    |(ours, stored)| (ours, stored.map_err(EngineError::from)),
+                ),
             };
             match stored {
                 Ok(existed) => existed,
                 Err(e) => {
+                    // What an addition that could not be undone left.
+                    if ours {
+                        self.forget_secret(held, wallet_id).await;
+                    }
                     if registered {
                         // Core's rows left stored keep the replay owed.
                         let restored = match prior {
@@ -1434,14 +1443,8 @@ impl NetworkSession {
                         if refused && restored {
                             self.undo_attach(wallet_id, undo.0, undo.1, undo.2).await;
                         }
-                    } else {
-                        // What an addition that could not be undone left.
-                        if !held_secret && self.vault.has_wallet_secret(&wallet_id.0) {
-                            self.forget_secret(held, wallet_id).await;
-                        }
-                        if readmitted || !held_secret {
-                            self.record_removed_again(held, wallet_id).await;
-                        }
+                    } else if readmitted || !held_secret {
+                        self.record_removed_again(held, wallet_id).await;
                     }
                     return Err(e);
                 }

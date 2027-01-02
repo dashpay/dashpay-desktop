@@ -40,6 +40,12 @@ pub fn arm(dir: &Path, fault: Fault) {
         .push((dir.to_path_buf(), fault));
 }
 
+/// Takes back what is still armed for the vault in `dir`.
+pub fn disarm(dir: &Path) {
+    let mut armed = ARMED.lock().unwrap_or_else(|p| p.into_inner());
+    armed.retain(|(d, _)| d != dir);
+}
+
 /// Whether `fault` was armed for `dir`; disarms it.
 pub(crate) fn take(dir: &Path, fault: Fault) -> bool {
     let mut armed = ARMED.lock().unwrap_or_else(|p| p.into_inner());

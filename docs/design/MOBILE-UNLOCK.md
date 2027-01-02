@@ -843,9 +843,11 @@ through them. The reviews and tools that ask by the one grant step (`GrantSheet`
 of their sheets and pages, not by each.
 
 The new seal is read back and opened before the vault goes by it. The vault's write is tried again when
-it fails (`write_tried`). It is not undone, as nothing opens the old file: a file that landed without its
-folder being synced is what this session and a restart go by, but the new PIN is not said to hold. Then,
-and if nothing landed, the wallet stays open, the new PIN stays due and no wallet is added. That holds too where the PIN index that says the old key is lost can't be put back
+it fails, and then what is on disk decides (`persist_or_read_back`): a file that landed is in force,
+whatever its write said, and its folder is synced again in the background, and at the next start. It is not undone, as nothing
+opens the old file, and not an error either: another try would name only its own seal, and if its write
+failed nothing would open the file that landed. If it did not land the wallet stays open, the new PIN stays due and no wallet
+is added. That holds too where the PIN index that says the old key is lost can't be put back
 (`DeviceUnlock::keep_way`): without an index the vault would read as one with a typed passphrase; the next try makes it good, and until then that PIN is not tried on the vault. Every prompt
 that is given it answers `app.new_pin_unsaved`, and none sends the user to a restart: only the open app
 still has the key. Once the wallet locked there is no key left to lose, and a new session, which reads the

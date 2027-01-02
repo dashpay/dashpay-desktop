@@ -5183,17 +5183,20 @@ fn keys_attached_with_an_earlier_birth_that_are_refused_put_the_birth_back() {
 
 /// An attach whose seed write fails other than by the vault refusing it
 /// before writing keeps the lower birth and the replay it marked: the
-/// vault may hold the seed all the same (a failed read-back after the
-/// write), and the next open replays from the lower
-/// start, with the keys or without them. A refusal before any write puts
+/// vault may hold the seed all the same, where taking it out again fails
+/// too, and the next open replays from the lower start, with the keys or
+/// without them. The keys can be attached again at once. A refusal before any write puts
 /// them back (`an_attach_the_vault_refuses_leaves_nothing_behind`).
 #[test]
 fn keys_attached_whose_seed_write_fails_keep_the_lower_birth_and_the_replay() {
     use dw_vault::fault::Fault;
-    for (fault, stored) in [
-        (None, false),
-        (Some(Fault::DirSync), false),
-        (Some(Fault::ReadBack), true),
+    let (synced, undone) = (Fault::DirSync, Fault::Move);
+    let unclear = [synced, undone, undone, undone, undone, undone];
+    for fault in [
+        None,
+        Some(&[synced; 3][..]),
+        Some(&unclear),
+        Some(&[Fault::ReadBack]),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let (engine, session) = open_engine(dir.path().join("data"));
@@ -5215,8 +5218,9 @@ fn keys_attached_whose_seed_write_fails_keep_the_lower_birth_and_the_replay() {
         match fault {
             Some(fault) => {
                 let vault = session.data_dir().join(dw_vault::VAULT_DIR);
-                let tries = if fault == Fault::DirSync { 3 } else { 1 };
-                (0..tries).for_each(|_| dw_vault::fault::arm(&vault, fault));
+                for fault in fault {
+                    dw_vault::fault::arm(&vault, *fault);
+                }
             }
             None => dw_appdb::fault::arm(
                 &appdb,
@@ -5241,11 +5245,7 @@ fn keys_attached_whose_seed_write_fails_keep_the_lower_birth_and_the_replay() {
             "{fault:?}"
         );
         let session = reopen(&engine, session);
-        assert_eq!(
-            session.vault().has_wallet_secret(&id.0),
-            stored,
-            "{fault:?}"
-        );
+        assert!(!session.vault().has_wallet_secret(&id.0), "{fault:?}");
         assert_eq!(
             birth_height(&engine, &session, id),
             HEIGHT - 500,
@@ -5261,6 +5261,8 @@ fn keys_attached_whose_seed_write_fails_keep_the_lower_birth_and_the_replay() {
             Some((HEIGHT - 501, HEIGHT + 100)),
             "{fault:?}"
         );
+        assert_eq!(import(&session, HEIGHT - 500).unwrap(), id, "{fault:?}");
+        assert!(session.vault().has_wallet_secret(&id.0), "{fault:?}");
     }
 }
 
@@ -5336,6 +5338,97 @@ fn a_removal_whose_vault_write_failed_is_done_or_not_done() {
         let session = reopen(&engine, session);
         assert_eq!(there(&session), (!landed, !landed), "{fault:?}");
         assert!(session.vault().has_wallet_secret(&other.0), "{fault:?}");
+    }
+}
+
+/// An import that fails takes out of the vault only what it wrote: every sealed
+/// entry that was there before is the same, byte for byte, after each kind of
+/// failure and after a restart. So for a wallet in the list with its keys, a
+/// watch-only one that gets them, and one that is new, with another wallet's keys
+/// and a masternode key beside them.
+#[test]
+fn a_failed_import_leaves_every_key_that_was_there() {
+    use dw_vault::fault::Fault::{self, DirSync, Move, ReadBack};
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Listed {
+        WithKeys,
+        WatchOnly,
+        No,
+    }
+    let sealed = |session: &NetworkSession| {
+        let file = session
+            .data_dir()
+            .join(dw_vault::VAULT_DIR)
+            .join("vault.dwv");
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        file["records"].as_object().unwrap().clone()
+    };
+    let mut full = [Move; 9];
+    full[0] = DirSync;
+    let faults: [&[Fault]; 6] = [
+        &[Move; 3],
+        &[DirSync; 3],
+        &[DirSync; 6],
+        &full[..6],
+        &full,
+        &[ReadBack],
+    ];
+    for listed in [Listed::WithKeys, Listed::WatchOnly, Listed::No] {
+        for faults in faults {
+            let why = format!("{listed:?}, {faults:?}");
+            let dir = tempfile::tempdir().unwrap();
+            let (engine, session) = open_engine(dir.path().join("data"));
+            create_vault(&engine, &session);
+            let import = |session: &Arc<NetworkSession>, phrase: &[u8]| {
+                engine.block_on(session.import_wallet(
+                    zeroize::Zeroizing::new(phrase.to_vec()),
+                    zeroize::Zeroizing::new(Vec::new()),
+                    crate::ImportOptions {
+                        birth_height: Some(HEIGHT),
+                        ..Default::default()
+                    },
+                ))
+            };
+            let other = import(&session, ATTACH_PHRASE).unwrap();
+            (session.vault())
+                .store_masternode_key(&[5; 32], "owner", &[7; 32])
+                .unwrap();
+            if listed != Listed::No {
+                let id = import(&session, PHRASE).unwrap();
+                if listed == Listed::WatchOnly {
+                    assert!(session.vault().delete_wallet_secret(&id.0).unwrap());
+                }
+            }
+            let before = sealed(&session);
+            let kept = |session: &NetworkSession| {
+                let now = sealed(session);
+                for (id, entry) in &before {
+                    assert_eq!(now.get(id), Some(entry), "{why}: {id}");
+                }
+                assert!(session.vault().has_wallet_secret(&other.0), "{why}");
+                now.len() - before.len()
+            };
+            for fault in faults {
+                dw_vault::fault::arm(&session.data_dir().join(dw_vault::VAULT_DIR), *fault);
+            }
+            let refused = import(&session, PHRASE);
+            // Nothing reads the keys back for a wallet that has them: that fault is left.
+            dw_vault::fault::disarm(&session.data_dir().join(dw_vault::VAULT_DIR));
+            assert!(refused.is_err(), "{why}: {refused:?}");
+            // Its own stay only where the disk takes nothing more.
+            let left = listed != Listed::WithKeys && faults.len() == full.len();
+            assert_eq!(kept(&session) > 0, left, "{why}");
+            let session = reopen(&engine, session);
+            assert_eq!(kept(&session) > 0, left, "{why}");
+            let again = import(&session, PHRASE);
+            // Keys that stayed are a listed wallet's own after the restart.
+            let has_them = listed == Listed::WithKeys || (listed == Listed::WatchOnly && left);
+            assert_eq!(again.is_err(), has_them, "{why}: {again:?}");
+            let id = session.wallet_load_states().unwrap();
+            assert_eq!(id.iter().filter(|w| w.watch_only).count(), 0, "{why}");
+            kept(&session);
+        }
     }
 }
 

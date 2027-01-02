@@ -5277,30 +5277,56 @@ fn a_damaged_backup_record_makes_no_new_pin_due() {
     }
 }
 
-/// Every write of the vault's folder fails, though each new file is there: the new PIN is not said to
-/// hold, and stays due. The next one does, and so does this one if the app is opened again instead.
+/// Every write of the vault says it failed, though each landed: the new PIN is in force at once, a
+/// wrong one counted after it changes nothing of that, and it opens the wallet from disk too.
 #[test]
-fn a_new_pin_whose_vault_write_landed_holds_after_the_next_try_or_a_restart() {
-    for again in [true, false] {
+fn a_new_pin_whose_vault_write_landed_is_in_force_whatever_the_write_said() {
+    let (store, clock) = (FakeStore::new(), FakeClock::new());
+    let (demo, ..) = open_with_a_lost_key(&store, &clock, false);
+    let vault = session_dir(&demo).join(dw_vault::VAULT_DIR);
+    for _ in 0..3 {
+        dw_vault::fault::arm(&vault, dw_vault::fault::Fault::DirSync);
+    }
+    replace_pin(demo.caller(), SHORT).unwrap();
+    assert!(!new_pin_due(&demo));
+    demo.ok("lock", json!({}));
+    assert_eq!(
+        code(&unlock_pin(&demo, SHORT_OTHER).unwrap_err()),
+        "app.pin_wrong"
+    );
+    assert_eq!(unlock_pin(&demo, SHORT).unwrap()["state"], "unlocked");
+    demo.ok("close_network", json!({}));
+    demo.open();
+    assert_eq!(unlock_pin(&demo, SHORT).unwrap()["state"], "unlocked");
+}
+
+/// Once such a new PIN is in force, another one is not due, and the one that replaces it goes by it, also
+/// with a full disk: after a restart the wallet opens with the PIN the user was told of last.
+#[test]
+fn a_new_pin_in_place_stays_valid_whatever_comes_after_it() {
+    for changed in [false, true] {
         let (store, clock) = (FakeStore::new(), FakeClock::new());
-        let (demo, ..) = open_with_a_lost_key(&store, &clock, false);
+        let (demo, wallet, _) = open_with_a_lost_key(&store, &clock, false);
         let vault = session_dir(&demo).join(dw_vault::VAULT_DIR);
         for _ in 0..3 {
             dw_vault::fault::arm(&vault, dw_vault::fault::Fault::DirSync);
         }
-        let e = replace_pin(demo.caller(), SHORT).unwrap_err();
-        assert_eq!(code(&e), "app.new_pin_unsaved", "{e}");
-        assert!(new_pin_due(&demo));
-        let pin = if again { SHORT_OTHER } else { SHORT };
-        if again {
-            replace_pin(demo.caller(), pin).unwrap();
-            assert!(!new_pin_due(&demo));
-            demo.ok("lock", json!({}));
-            assert_eq!(unlock_pin(&demo, pin).unwrap()["state"], "unlocked");
+        replace_pin(demo.caller(), SHORT).unwrap();
+        std::fs::create_dir(vault.join("vault.dwv.tmp")).unwrap();
+        let e = replace_pin(demo.caller(), SHORT_OTHER).unwrap_err();
+        assert_eq!(code(&e), "app.pin_required", "{e}");
+        if changed {
+            demo.ok(
+                "change_pin",
+                json!({ "oldPin": SHORT, "newPin": SHORT_OTHER }),
+            );
         }
         demo.ok("close_network", json!({}));
         demo.open();
-        assert_eq!(unlock_pin(&demo, pin).unwrap()["state"], "unlocked");
+        let pin = if changed { SHORT_OTHER } else { SHORT };
+        let status = unlock_pin(&demo, pin).unwrap();
+        assert_eq!(status["state"], "unlocked");
+        assert_eq!(status["walletsWithSecrets"], json!([wallet]));
     }
 }
 

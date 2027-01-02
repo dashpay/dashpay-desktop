@@ -379,7 +379,7 @@ pub(crate) fn sync_again(
         }
         match sync() {
             Ok(()) => {
-                tracing::info!("the vault folder is synced after all");
+                tracing::debug!("the vault folder is synced");
                 return true;
             }
             Err(e) => last = Some(e),

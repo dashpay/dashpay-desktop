@@ -906,6 +906,10 @@ impl Vault {
         // proven by a passphrase yet, and startup must not block on a
         // synchronous OS keyring call/prompt (#2055).
         vault.sweep_links_at_open();
+        // An earlier session may have ended before the folder of its last change was synced.
+        if vault.inner().file.is_some() {
+            vault.sync_later();
+        }
         Ok(vault)
     }
 
@@ -1097,8 +1101,13 @@ impl Vault {
             file::remove_unfinished(dir);
             match self.look() {
                 Ok(Some(there)) if there == *next => {}
-                // This write never landed, nor did one before it: the file would be the new one.
-                Ok(Some(_)) => return Err(e),
+                // This write never landed, nor did one before it: the file would be the new one. It is the old
+                // one, or opens as that does. Any other is one that an earlier change could not undo.
+                Ok(Some(there))
+                    if there.vault_id == before.vault_id && there.slot_p == before.slot_p =>
+                {
+                    return Err(e);
+                }
                 // The file can't be read, so nothing is certain. On Windows each try more takes long.
                 _ if cfg!(windows) => return Err(VaultError::ChangeUnclear(e.to_string())),
                 _ => {}
@@ -1125,7 +1134,7 @@ impl Vault {
     }
 
     /// [`Self::persist_or_undo`] for a change that loses nothing if a power cut brings
-    /// the old file back: it is made once the file is there. Its folder is then synced
+    /// the old file back, or whose old file nothing opens any more: it is made once the file is there. Its folder is then synced
     /// again in the background.
     fn persist_or_read_back(
         &self,
@@ -1601,6 +1610,12 @@ impl Vault {
         let Some(o) = pending else {
             return;
         };
+        // The encrypted file can be there without outlasting a power cut, and the one before it needs
+        // this key.
+        if let Err(e) = self.save_again() {
+            tracing::warn!(error = %e, "the encrypted vault is not surely saved: its old key is kept");
+            return;
+        }
         if let Err(e) = self.delete_retired_slot_o(&o) {
             tracing::warn!(
                 error = %e,
@@ -1890,11 +1905,9 @@ impl Vault {
         });
         let retired = device::enrollment(&next);
         next.slot_b = None;
-        let mut unsynced = None;
         if lost {
             // Nothing opens the old file any more, so it is not written back.
-            unsynced = self.write_tried(&next)?;
-            self.inner().file = Some(next);
+            self.persist_or_read_back(&writer, next)?;
         } else {
             self.persist_or_undo(&writer, next)?;
         }
@@ -1909,9 +1922,6 @@ impl Vault {
             }
         }
         drop(writer);
-        if let Some(e) = unsynced {
-            return Err(e);
-        }
         self.retire_device(retired);
         self.try_retire_slot_o();
         // One snapshot after the OS-store call (see `encrypt`).
@@ -2010,6 +2020,14 @@ impl Vault {
         }
         if let Err(e) = settled {
             tracing::warn!(error = %e, "the vault file can't be read: nothing of this unlock is written");
+            // Only for a passphrase that opens whichever file is there.
+            let mut inner = self.inner();
+            let Inner { file, in_doubt, .. } = &mut *inner;
+            if let Some(f) = file
+                && !matches!(in_doubt, Some(InDoubt::Written(w)) if w.slot_p != f.slot_p)
+            {
+                f.throttle = Throttle::default();
+            }
         } else if had_failures || policy.is_some() {
             let mut next = self.file_copy(writer)?;
             next.throttle = Throttle::default();
@@ -2980,6 +2998,7 @@ impl Vault {
     /// `Ok(false)` when it had none. Used to roll back a failed import; user
     /// removal goes through [`Self::wipe_wallet_secret`].
     pub fn delete_wallet_secret(&self, wallet: &WalletId) -> Result<bool, VaultError> {
+        self.settle(&self.writer())?;
         if !self.has_any_record(wallet)? {
             return Ok(false);
         }
@@ -3007,6 +3026,7 @@ impl Vault {
             return Err(VaultError::GrantPurposeMismatch);
         }
         let writer = self.writer();
+        self.settle(&writer)?;
         if !self.has_any_record(wallet)? {
             return Ok(false);
         }
@@ -3055,6 +3075,13 @@ impl Vault {
             .file
             .as_ref()
             .is_some_and(|f| f.records.contains_key(&record_id(wallet, REC_SEED)))
+    }
+
+    /// [`Self::has_wallet_secret`] of the file on disk where a change of it was in
+    /// doubt; an error while that can't be read.
+    pub fn holds_wallet_secret(&self, wallet: &WalletId) -> Result<bool, VaultError> {
+        self.settle(&self.writer())?;
+        Ok(self.has_wallet_secret(wallet))
     }
 
     /// How the stored seed of `wallet` was derived. Needs full scope.
@@ -4832,6 +4859,41 @@ mod tests {
         }
     }
 
+    /// The key of the unencrypted vault goes only once the encrypted one outlasts a
+    /// power cut, also where that is known only after a restart.
+    #[test]
+    fn the_old_key_stays_until_the_encrypted_vault_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault_dir = dir.path().join("vault");
+        let store = Arc::new(crate::MemoryOsStore::new());
+        let v = vault_with_wallet_in(dir.path(), &store, None, 3);
+        let before = std::fs::read(file::file_path(&vault_dir)).unwrap();
+        let grant = v
+            .authorize(GrantPurpose::ChangeCredential, None, Credential::None)
+            .unwrap();
+        let (faults, change) = CHANGES[6];
+        for fault in faults {
+            crate::fault::arm(&vault_dir, *fault);
+        }
+        change.check(v.encrypt(b"new pw", &grant.id), "encrypt");
+        drop(v);
+        let v = open_in(dir.path(), &store);
+        crate::fault::arm(&vault_dir, crate::fault::Fault::DirSync);
+        v.unlock(b"new pw", UnlockScope::Full).unwrap();
+        assert_eq!(store.len(), 1);
+        drop(v);
+        let encrypted = std::fs::read(file::file_path(&vault_dir)).unwrap();
+        power_cut(dir.path(), &before);
+        let v = open_in(dir.path(), &store);
+        assert_eq!(v.lock_state(), LockState::Unencrypted);
+        v.store_wallet_secret(&[2; 32], &new_secret()).unwrap();
+        drop(v);
+        power_cut(dir.path(), &encrypted);
+        let v = open_in(dir.path(), &store);
+        v.unlock(b"new pw", UnlockScope::Full).unwrap();
+        assert!(store.is_empty());
+    }
+
     /// The new file is in place when its write fails. Without a passphrase neither it nor its key stays, and
     /// creating again works. With one it stays, and the passphrase opens it.
     #[test]
@@ -5052,29 +5114,92 @@ mod tests {
         assert_eq!(v.status().replaced_vault_copies, 1);
     }
 
-    /// A passphrase nobody knows any more gives way to a new one. Until its write
-    /// holds that is an error, but the new one is what opens the file there.
+    /// After a change whose undo failed, the new file is there while the session goes
+    /// on with the old passphrase. Another change that does not land either is never
+    /// said to have left everything as it was: it ends with the old file back, or as
+    /// unclear as the first.
     #[test]
-    fn a_new_passphrase_for_a_lost_one_is_said_to_hold_only_once_it_does() {
-        for (fault, landed) in BOTH_SIDES {
+    fn a_change_after_an_unclear_one_says_what_is_on_disk() {
+        use crate::fault::Fault::Move;
+        let (old, second, third): (&[u8], &[u8], &[u8]) = (b"old pw", b"second pw", b"third pw");
+        for undone in [true, false] {
             let dir = tempfile::tempdir().unwrap();
             let store = Arc::new(crate::MemoryOsStore::new());
-            let v = vault_with_wallet_in(dir.path(), &store, Some(b"lost"), 3);
-            fail_each_try(dir.path(), fault);
-            let changed = v.check_lost_passphrase_change(b"new pw").unwrap();
-            let refused = v.apply_passphrase_change(changed);
-            assert!(matches!(refused, Err(VaultError::Storage(_))), "{fault:?}");
-            assert!(same_as_on_disk(&v, dir.path()), "{fault:?}");
-            let lands = |pw: &[u8]| {
-                let v = open_in(dir.path(), &store);
-                v.unlock(pw, UnlockScope::Full).is_ok()
+            let v = vault_with_wallet_in(dir.path(), &store, Some(old), 3);
+            let (faults, change) = CHANGES[6];
+            for fault in faults {
+                crate::fault::arm(&dir.path().join("vault"), *fault);
+            }
+            change.check(v.change_passphrase(old, second), "the first");
+            let checked = {
+                let inner = v.inner();
+                CheckedPassphraseChange {
+                    dek: inner.dek.clone().unwrap(),
+                    new: new_passphrase(third).unwrap(),
+                    slot: v.slot_identity(&inner).unwrap(),
+                    copies_follow: false,
+                    lost: false,
+                }
             };
-            assert_eq!(lands(b"new pw"), landed, "{fault:?}");
-            assert_eq!(v.lock_state(), LockState::Unlocked, "{fault:?}");
-            let changed = v.check_lost_passphrase_change(b"third pw").unwrap();
-            v.apply_passphrase_change(changed).expect("the next try");
+            for _ in 0..if undone { 3 } else { 6 } {
+                crate::fault::arm(&dir.path().join("vault"), Move);
+            }
+            let next = match undone {
+                true => Change::Undone,
+                false => Change::Unclear { new_on_disk: true },
+            };
+            next.check(v.apply_passphrase_change(checked), "the next");
+            assert_eq!(same_as_on_disk(&v, dir.path()), undone);
             drop(v);
-            assert!(lands(b"third pw"), "{fault:?}");
+            let v = open_in(dir.path(), &store);
+            v.unlock(if undone { old } else { second }, UnlockScope::Full)
+                .unwrap();
+            assert!(v.has_wallet_secret(&[1; 32]));
+        }
+    }
+
+    /// Keys whose addition landed, though that could not be told, go with their
+    /// wallet: a deletion looks at the file first. While that can't be read it says
+    /// nothing is deleted.
+    #[test]
+    fn a_deletion_finds_keys_whose_addition_was_in_doubt() {
+        let w = [9; 32];
+        for wipes in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let vault_dir = dir.path().join("vault");
+            let store = Arc::new(crate::MemoryOsStore::new());
+            let v = vault_with_wallet_in(dir.path(), &store, None, 3);
+            crate::fault::arm(&vault_dir, crate::fault::Fault::DirSync);
+            for _ in 0..5 {
+                crate::fault::arm(&vault_dir, crate::fault::Fault::Move);
+            }
+            let before = v.inner().file.clone();
+            assert!(v.store_wallet_secret(&w, &new_secret()).is_err());
+            // As where the last look at the file failed too.
+            {
+                let mut inner = v.inner();
+                let written = std::mem::replace(&mut inner.file, before);
+                inner.in_doubt = Some(InDoubt::Written(Box::new(written.unwrap())));
+            }
+            let token = || {
+                let grant = v
+                    .authorize(GrantPurpose::Wipe, Some(&w), Credential::None)
+                    .unwrap();
+                v.redeem_grant(&grant.id, GrantKind::Wipe, Some(&w))
+                    .unwrap()
+            };
+            let delete = || match wipes {
+                true => v.wipe_wallet_secret(&w, &token()),
+                false => v.delete_wallet_secret(&w),
+            };
+            crate::fault::arm(&vault_dir, crate::fault::Fault::Look);
+            assert!(delete().is_err(), "wipes: {wipes}");
+            assert!(delete().unwrap(), "wipes: {wipes}");
+            assert!(same_as_on_disk(&v, dir.path()));
+            drop(v);
+            let v = open_in(dir.path(), &store);
+            assert!(!v.has_wallet_secret(&w), "wipes: {wipes}");
+            assert!(v.has_wallet_secret(&[1; 32]), "wipes: {wipes}");
         }
     }
 
@@ -5279,9 +5404,12 @@ mod tests {
 
         assert!(v.store_wallet_secret(&[9; 32], &new_secret()).is_err());
         assert!(v.remove_quick_unlock().is_err());
+        let count = || v.inner().file.as_ref().unwrap().throttle.failed_attempts;
         another_write(&v);
         another_write(&v);
+        assert_eq!(count(), 2);
         v.unlock(pw, UnlockScope::Full).unwrap();
+        assert_eq!(count(), 0);
         assert!(path.is_dir());
         assert!(!vault_dir.join(file::TMP_NAME).exists());
 
@@ -5289,7 +5417,7 @@ mod tests {
         std::fs::rename(&aside, &path).unwrap();
         v.store_wallet_secret(&[9; 32], &new_secret()).unwrap();
         assert!(same_as_on_disk(&v, dir.path()));
-        assert_eq!(v.inner().file.as_ref().unwrap().throttle.failed_attempts, 2);
+        assert_eq!(count(), 0);
         drop(v);
         let v = open_in(dir.path(), &store);
         assert!(!v.has_wallet_secret(&[1; 32]));
@@ -6273,13 +6401,13 @@ mod tests {
         std::fs::remove_dir(&tmp).unwrap();
         v.lock();
         v.unlock(b"new-pw", UnlockScope::Full).unwrap();
-        // Written, though every try says it failed: that is an error, but the new one is what opens the
-        // file, and no later write (a refused passphrase is counted in the file) puts the old one back.
+        // Written, though every try says it failed: the new one is in force, and no later write (a
+        // refused passphrase is counted in the file) puts the old one back.
         for _ in 0..3 {
             crate::fault::arm(&dir.path().join("vault"), crate::fault::Fault::DirSync);
         }
         let changed = v.check_lost_passphrase_change(b"third-pw").unwrap();
-        assert!(v.apply_passphrase_change(changed).is_err());
+        v.apply_passphrase_change(changed).unwrap();
         v.lock();
         assert!(v.unlock(b"new-pw", UnlockScope::Full).is_err());
         let there = file::read(&dir.path().join("vault")).unwrap().unwrap();
