@@ -90,7 +90,7 @@ describe("the withdraw sheet (DP6-02)", () => {
     expect(flow.step).toBe("confirm");
     const going = flow.withdraw(QUOTE);
     await vi.waitFor(() => expect(flow.step).toBe("running"));
-    expect(vault.calls.authorize[0]).toMatchObject({ purpose: { kind: "platformOp", maxDuffs: 0, maxCredits: "184499000000" }, walletId: WALLET_A });
+    expect(vault.calls.authorize[0]).toMatchObject({ purpose: { kind: "platformOp", maxDuffs: 0, maxCredits: "184499000000", to: { kind: "withdrawal", identity: "A", to: TO, amount: { kind: "quotedAll", credits: "184099000000", maxCredits: "184499000000" } } }, walletId: WALLET_A });
     await flow.withdraw(QUOTE);
     // Everything as the quote showed it, never planned anew after the approval.
     expect(calls).toEqual([`withdraw A ${TO} quotedAll 184099000000/184499000000 grant-1`]);

@@ -10,6 +10,7 @@ use super::credit_transfer;
 use super::dashpay::DashPay;
 use super::errors::CreditsError;
 use super::flows::{DispatchState, GrantRequest};
+use super::grant_terms::PlatformPayment;
 use super::platform_addresses::{PlatformActivityState, PlatformAddressRow};
 use super::platform_moves;
 use super::topup;
@@ -578,8 +579,11 @@ impl DashPay {
         self.session.refuse_platform_funds(self.wallet_id)?;
         let wallet_id = self.wallet_id;
         self.on_wallet(move |session, manager, wallet| async move {
+            let amount = amount.to_sign()?;
+            let payment = PlatformPayment::withdrawal(&identity, &to, amount)?;
+            session.grant_pays(wallet_id, &grant, Some(&payment))?;
             let net = SdkWithdrawals(manager.sdk_arc());
-            let what = (to.as_str(), amount.to_sign()?);
+            let what = (to.as_str(), amount);
             withdrawal::withdraw(
                 &net,
                 &session,
