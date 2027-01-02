@@ -42,3 +42,11 @@ export async function asksAgain(page: Page) {
   await page.clock.fastForward(16_000);
   await expect.poll(quotes).toBeGreaterThan(before);
 }
+
+/** The quote is asked for again by itself until the page `says` what it answers. For a step that is settled right after
+ * its sentence changed: that change asks at once, and its answer can already be the last one. */
+export const asksUntil = (page: Page, says: () => Promise<void>) =>
+  expect(async () => {
+    await page.clock.fastForward(16_000);
+    await says();
+  }).toPass({ timeout: 10_000 });
