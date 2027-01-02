@@ -455,7 +455,7 @@ export function tooManyNotesText(e: unknown, credits: (c: string) => string): st
 const TXID_ARTIFACT = /^[0-9a-f]{64}$/i;
 
 function willBeSentText(data: Record<string, unknown> | null): string {
-  const artifact = data?.kind === "artifact" && typeof data.artifact === "string" ? data.artifact : null;
+  const artifact = (data?.kind === "artifact" || data?.kind === "earlierStep") && typeof data.artifact === "string" ? data.artifact : null;
   return artifact !== null && TXID_ARTIFACT.test(artifact) ? SHIELDED_COPY.fundingWillBeSentRow : SHIELDED_COPY.fundingWillBeSent;
 }
 
@@ -526,6 +526,8 @@ export function shieldedErrorText(e: unknown, credits: (c: string) => string, du
       return tooManyNotesText(e, (c) => masks.balance ?? credits(c));
     case SHIELDED_CODES.shieldPending:
       return t("transfer.shielded.error.pending");
+    case SHIELDED_CODES.earlierStep:
+      return d?.sending === true ? willBeSentText(d) : t("errors.shielded.earlier_step");
     case "platform.sync_not_ready":
       return syncRefusalText(e)!;
     case "platform.context_unavailable":

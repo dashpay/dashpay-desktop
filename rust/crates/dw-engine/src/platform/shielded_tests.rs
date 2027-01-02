@@ -10591,8 +10591,16 @@ fn a_payment_quote_names_an_unresolved_payment_despite_free_coins() {
         )
         .await
         .unwrap_err();
-        assert_eq!(refused.code(), "platform.broadcast_unknown");
-        assert_eq!(quote().await.unwrap_err(), refused);
+        let ShieldedError::Platform(PlatformError::BroadcastUnknown { artifact }) = refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(
+            quote().await.unwrap_err(),
+            ShieldedError::EarlierStep {
+                artifact,
+                sending: false
+            }
+        );
     });
 }
 

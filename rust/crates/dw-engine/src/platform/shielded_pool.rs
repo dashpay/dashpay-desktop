@@ -3596,14 +3596,7 @@ pub(super) async fn or_stuck(
     wallet: WalletId,
     refused: ShieldedError,
 ) -> ShieldedError {
-    let coins = matches!(
-        refused,
-        ShieldedError::FundingInsufficient { .. }
-            | ShieldedError::CoinsLocked
-            | ShieldedError::MaxHeld { .. }
-            | ShieldedError::BelowMinimum { max: Some(_), .. }
-    );
-    if !coins || !session.leases.refresh_funding(wallet).await {
+    if !of_coins(&refused) || !session.leases.refresh_funding(wallet).await {
         return refused;
     }
     match next_step(session, wallet) {
@@ -3612,6 +3605,16 @@ pub(super) async fn or_stuck(
         ) => stuck.into(),
         _ => refused,
     }
+}
+
+fn of_coins(refused: &ShieldedError) -> bool {
+    matches!(
+        refused,
+        ShieldedError::FundingInsufficient { .. }
+            | ShieldedError::CoinsLocked
+            | ShieldedError::MaxHeld { .. }
+            | ShieldedError::BelowMinimum { max: Some(_), .. }
+    )
 }
 
 /// The wallet's shield step `k`.
@@ -3657,6 +3660,66 @@ pub(crate) fn next_step(
     unreachable!("the steps are unbounded")
 }
 
+/// `refused`, a payment's to a Shielded address of which nothing is signed,
+/// where an earlier step is why (also where the coins it leaves are too many
+/// small ones): that one's, by name, as its own code would say that this
+/// payment may have been sent. `own`: this payment's step, which says just
+/// that. Whether a step is open has to be known before the coins are blamed.
+async fn or_earlier(
+    session: &NetworkSession,
+    wallet: WalletId,
+    own: Option<&str>,
+    refused: ShieldedError,
+) -> ShieldedError {
+    use PlatformError::{BroadcastUnknown, Unavailable, WillBeSent};
+    let of_coins = of_coins(&refused) || matches!(refused, ShieldedError::TooManyInputs { .. });
+    let refused = match refused {
+        ShieldedError::Platform(refused) => refused,
+        refused if !of_coins => return refused,
+        refused => match refreshed_step(session, wallet).await {
+            Err(stuck @ (BroadcastUnknown { .. } | WillBeSent { .. } | Unavailable)) => stuck,
+            _ => return refused,
+        },
+    };
+    match &refused {
+        BroadcastUnknown { artifact } | WillBeSent { artifact }
+            if Some(artifact.as_str()) == own =>
+        {
+            let artifact = artifact.clone();
+            BroadcastUnknown { artifact }.into()
+        }
+        _ => earlier_step(refused),
+    }
+}
+
+fn earlier_step(refused: PlatformError) -> ShieldedError {
+    let (artifact, sending) = match refused {
+        PlatformError::BroadcastUnknown { artifact } => (artifact, false),
+        PlatformError::WillBeSent { artifact } => (artifact, true),
+        refused => return refused.into(),
+    };
+    ShieldedError::EarlierStep { artifact, sending }
+}
+
+/// Refuses a payment whose own `step` an earlier call under its approval
+/// recorded and did not prove unsent, before anything can refuse it for
+/// another step: that answer would say that nothing of it was sent.
+async fn own_step_unsent(
+    session: &NetworkSession,
+    wallet: WalletId,
+    step: &str,
+) -> Result<(), PlatformError> {
+    use super::flows::DispatchState as D;
+    let (scope, key) = (format!("shield-dispatch:{wallet}"), step.to_owned());
+    let recorded = (session.appdb_op(move |db| db.setting_kept(&scope, &key))).await?;
+    let status = session.leases.funding_status(wallet, step);
+    if recorded.is_none() || matches!(status, None | Some(D::NotSent)) {
+        return Ok(());
+    }
+    let artifact = step.to_owned();
+    Err(PlatformError::BroadcastUnknown { artifact })
+}
+
 async fn refreshed_step(
     session: &NetworkSession,
     wallet: WalletId,
@@ -3676,6 +3739,14 @@ pub(crate) struct ShieldRecipient {
 pub(super) struct PaymentScan {
     missing: HashSet<Txid>,
     note_index: u64,
+}
+
+/// What a payment to `to` under `grant` records for its step. An approval pays
+/// once, so the step is that payment's alone, and each call under it names it.
+pub(super) fn payment_value(grant: &str, to: &str) -> String {
+    use dashcore::hashes::sha256;
+    let id = sha256::Hash::hash(format!("shield payment {grant}").as_bytes()).to_string();
+    format!("{}:{}", &id[..32], to.trim())
 }
 
 pub(super) fn payment_step(value: &str) -> String {
@@ -3801,9 +3872,15 @@ pub(crate) async fn checked_payment_quote(
     to: &str,
     amount_duffs: u64,
 ) -> Result<ShieldQuote, ShieldedError> {
-    let quote = payment_quote(session, lib, to, amount_duffs).await?;
-    refreshed_step(session, wallet).await?;
-    Ok(quote)
+    let quoted = async {
+        let quote = payment_quote(session, lib, to, amount_duffs).await?;
+        refreshed_step(session, wallet).await?;
+        Ok(quote)
+    };
+    match quoted.await {
+        Err(refused) => Err(or_earlier(session, wallet, None, refused).await),
+        quote => quote,
+    }
 }
 
 pub(crate) async fn payment_quote(
@@ -3892,15 +3969,23 @@ pub(crate) async fn chosen_payment_quote(
     amount_duffs: u64,
     coins: &[OutPoint],
 ) -> Result<ShieldQuote, ShieldedError> {
-    let lock = chosen_payment_lock(session, lib, to, amount_duffs).await?;
-    let fence = (session.coin_fence(wallet).await).map_err(PlatformError::from)?;
-    let chosen = Chosen {
-        coins,
-        fence: &fence,
-        hold: false,
+    let quoted = async {
+        let lock = chosen_payment_lock(session, lib, to, amount_duffs).await?;
+        let fence = (session.coin_fence(wallet).await).map_err(PlatformError::from)?;
+        let chosen = Chosen {
+            coins,
+            fence: &fence,
+            hold: false,
+        };
+        let (quote, _) = chosen_payment_plan(session, lib, to, &lock, &chosen).await?;
+        drop(fence);
+        refreshed_step(session, wallet).await?;
+        Ok(quote)
     };
-    let (quote, _) = chosen_payment_plan(session, lib, to, &lock, &chosen).await?;
-    Ok(quote)
+    match quoted.await {
+        Err(refused) => Err(or_earlier(session, wallet, None, refused).await),
+        quote => quote,
+    }
 }
 
 /// A chosen payment's checks before it takes the wallet's coin fence: the
@@ -4008,9 +4093,17 @@ pub(crate) async fn shield_from(
     keyset_closed(lib)?;
     // Before it waits for anything: one to the same person waits for this one.
     let _makes = recipient.map(|to| super::earlier_payment::Makes::to(session, wallet, to, payee));
+    let own = recipient.map(|to| payment_step(&payment_value(grant, to)));
+    if let Some(own) = &own {
+        own_step_unsent(session, wallet, own).await?;
+    }
     open_for_funding(session, wallet, lib).await?;
     let lock = wallet_lock(session, wallet);
     let _shielding = lock.lock().await;
+    // Again, once an earlier call that still ran has ended.
+    if let Some(own) = &own {
+        own_step_unsent(session, wallet, own).await?;
+    }
     // The amount's plan, or a Core Max's pool fee: it holds the wallet's
     // CoinJoin claim through its funding.
     let (claim, quoted) = match amount {
@@ -4029,7 +4122,12 @@ pub(crate) async fn shield_from(
                     let lock = chosen_payment_lock(session, lib, to, duffs).await?;
                     Planned::Chosen(to, lock, coins)
                 }
-                (Some(to), None) => Planned::Quoted(payment_quote(session, lib, to, duffs).await?),
+                (Some(to), None) => match payment_quote(session, lib, to, duffs).await {
+                    Ok(plan) => Planned::Quoted(plan),
+                    Err(refused) => {
+                        return Err(or_earlier(session, wallet, own.as_deref(), refused).await);
+                    }
+                },
                 (None, None) => Planned::Quoted(shield_plan(session, lib, duffs).await?),
                 (None, Some(_)) => {
                     return Err(
@@ -4039,7 +4137,13 @@ pub(crate) async fn shield_from(
             },
         ),
     };
-    let step = refreshed_step(session, wallet).await?;
+    let step = match refreshed_step(session, wallet).await {
+        Ok(step) => step,
+        Err(earlier) if recipient.is_some() => {
+            return Err(or_earlier(session, wallet, own.as_deref(), earlier.into()).await);
+        }
+        Err(earlier) => return Err(earlier.into()),
+    };
     // Before the coins are held, as it may take a while.
     let admitted = match recipient {
         Some(to) => {
@@ -4063,8 +4167,13 @@ pub(crate) async fn shield_from(
                 fence: &fence,
                 hold: true,
             };
-            let (plan, choice) = chosen_payment_plan(session, lib, to, &lock, &chosen).await?;
-            (plan, Held::Chosen(choice, fence))
+            match chosen_payment_plan(session, lib, to, &lock, &chosen).await {
+                Ok((plan, choice)) => (plan, Held::Chosen(choice, fence)),
+                Err(refused) => {
+                    drop(fence);
+                    return Err(or_earlier(session, wallet, own.as_deref(), refused).await);
+                }
+            }
         }
     };
     let (lease, step) = if let Some(to) = recipient {
@@ -4073,7 +4182,7 @@ pub(crate) async fn shield_from(
             .shield_payment_lease(wallet, grant, plan.total_duffs, binding)
             .await
             .map_err(PlatformError::from)?;
-        let value = format!("{:032x}:{}", rand::random::<u128>(), to.trim());
+        let value = payment_value(grant, to);
         let step = payment_step(&value);
         let key = step.clone();
         let payee = payee
@@ -4249,6 +4358,8 @@ pub(super) async fn finish_lock(
             return Err(PlatformError::BroadcastUnknown { artifact: step }.into());
         }
         return Err(match funded {
+            // Another step that came since this payment's checks.
+            Err(FundError::Refused(e)) if step.starts_with("shield/pay-") => earlier_step(e),
             Err(FundError::Refused(e) | FundError::NotSent(e) | FundError::Rejected(e)) => e.into(),
             Err(FundError::Insufficient { needed, available }) => {
                 let balance = lib.spendable().await.ok();
