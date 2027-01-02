@@ -379,15 +379,20 @@ impl WithdrawalNonces {
     }
 
     /// A key change of `id` is signed at `nonce`: it may execute from now on.
-    pub(super) fn key_change_signed(&self, id: Identifier, nonce: u64) {
+    /// The nonce of the one before it, if any.
+    pub(super) fn key_change_signed(&self, id: Identifier, nonce: u64) -> Option<u64> {
         let mut all = (self.key_changes.lock()).unwrap_or_else(PoisonError::into_inner);
-        all.insert(id, nonce);
+        all.insert(id, nonce)
     }
 
-    /// Nothing of `id`'s last key change was sent.
-    pub(super) fn key_change_unsent(&self, id: Identifier) {
+    /// Nothing of `id`'s last key change was sent: the `earlier` one is its last
+    /// again.
+    pub(super) fn key_change_unsent(&self, id: Identifier, earlier: Option<u64>) {
         let mut all = (self.key_changes.lock()).unwrap_or_else(PoisonError::into_inner);
-        all.remove(&id);
+        match earlier {
+            Some(nonce) => all.insert(id, nonce),
+            None => all.remove(&id),
+        };
     }
 
     /// The nonce of `id`'s last key change, used by now or not.

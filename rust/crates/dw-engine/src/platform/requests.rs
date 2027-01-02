@@ -1012,7 +1012,7 @@ pub(super) async fn enable_keys(
     })?;
     let keys: Vec<IdentityPublicKey> = keys.into_values().collect();
     let nonces = &session.withdrawal_nonces;
-    nonces.key_change_signed(identity, nonce);
+    let earlier = nonces.key_change_signed(identity, nonce);
     let written = leased(
         &lease,
         net.add_keys(&current, master_key_id, keys.clone(), nonce, &signer),
@@ -1023,7 +1023,7 @@ pub(super) async fn enable_keys(
     drop(lease);
     if let Err(e) = written {
         if refused_unsent(&e) {
-            nonces.key_change_unsent(identity);
+            nonces.key_change_unsent(identity, earlier);
         }
         // Whether it landed despite that: Platform's word on the keys.
         let (after, _) = match read_together(net, wallet, &pair).await {
