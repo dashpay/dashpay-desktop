@@ -3101,6 +3101,7 @@ const SCENARIOS = {
   /** Nobody can tell what became of an earlier withdrawal, or of an earlier transfer. */
   "dashpay-withdraw-earlier-unknown": (t) => withCredits(base(t), { nextWithdraw: "earlierWithdrawal" }),
   "dashpay-withdraw-earlier-move-unknown": (t) => withCredits(base(t), { nextWithdraw: "earlierMove" }),
+  "dashpay-withdraw-other-change": (t) => withCredits(base(t), { nextWithdraw: "otherChange" }),
   /** Votes on "alice", "wonder" and "hatter" (its end not read), the primary username picked over an earlier vote's temporary one. */
   "dashpay-contests": (t) => {
     const w = severalContests(base(t));

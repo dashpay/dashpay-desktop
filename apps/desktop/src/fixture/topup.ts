@@ -40,7 +40,7 @@ export interface CreditsWorld {
   /** What the next `withdraw` comes to: Platform's answer, an unanswered broadcast whose document
    * is not found (`unknown`), or one whose document is (`landed`); `lostLanded`: unanswered and not
    * found, then it executes before the next withdrawal, which reads it back and is refused (D24). */
-  nextWithdraw: "applied" | "unknown" | "landed" | "lostLanded" | "earlierWithdrawal" | "earlierMove";
+  nextWithdraw: "applied" | "unknown" | "landed" | "lostLanded" | "earlierWithdrawal" | "earlierMove" | "otherChange";
   /** `lostLanded`'s withdrawal, executing unseen, and what it takes. */
   lost: { doc: Withdrawal; total: bigint } | null;
 }
@@ -405,6 +405,11 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
         const code = c.nextWithdraw === "earlierMove" ? "credits.earlier_unknown" : "credits.earlier_withdrawal_unknown";
         c.nextWithdraw = "applied";
         throw fail(code, "an earlier withdrawal may have gone through");
+      }
+      // Another change of the identity may still arrive: an app's approval, or its disconnect.
+      if (c.nextWithdraw === "otherChange") {
+        c.nextWithdraw = "applied";
+        throw fail("credits.move_pending", "another change is pending", { kind: "artifact", artifact: identity });
       }
       if (g?.grant.purpose.kind !== "platformOp") throw fail("platform.grant_invalid", "grant invalid");
       if (BigInt(g.grant.purpose.maxCredits) < total)
