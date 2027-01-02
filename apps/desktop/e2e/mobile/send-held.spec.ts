@@ -1,6 +1,6 @@
 import { sendFromDash } from "../helpers";
 import { LANGS } from "../languageFit";
-import { HELD, setCore, shot } from "../sendHeld";
+import { HELD, placesOf, pressAsHeldChanges, setCore, shot, takesPresses } from "../sendHeld";
 import { expect, test, type Page } from "./base";
 import { PAYEE } from "../wallet";
 import { horizontalOverflow, openPhone, settle } from "./phone";
@@ -74,3 +74,57 @@ for (const [width, height, scale] of [[360, 740, "1"], [360, 780, "1.3"]] as con
       if (["de", "ru"].includes(lang)) await shot(page, `${info.project.name}-${width}-${scale}-${lang}`);
     }
   });
+
+const notice = (page: Page) => page.getByTestId("pay-amount-notice");
+for (const lang of ["en", "de", "ru"])
+  test(`the keypad, the amount and Review stay where they are as the held part comes or goes, and as an amount gets too much (${lang})`, async ({ page }, info) => {
+    await open(page, info.project.name, `&lang=${lang}`);
+    const stay = ["pay-amount", "pay-max", "pay-from-fold", "pay-continue", "amount-key-5"];
+    const at = async () => {
+      await settle(page);
+      const places = await placesOf(page, stay);
+      // From takes a second line in a longer language: its top is what stays.
+      return { ...places, "pay-from-fold": places["pay-from-fold"]?.[0] };
+    };
+    for (const from of ["any", "dash"]) {
+      await page.getByTestId("pay-amount").fill("");
+      if (from === "dash") await sendFromDash(page);
+      await page.getByTestId("pay-amount").tap();
+      await page.getByTestId("amount-keypad").waitFor();
+      await setCore(page, { withheld: 0 });
+      const before = await at();
+      expect(Object.values(before)).not.toContain(null);
+      await setCore(page, { withheld: 74_999_774 });
+      expect(await at(), `${from}: it comes`).toEqual(before);
+      for (const key of ["9", "9"]) await page.getByTestId(`amount-key-${key}`).tap();
+      await expect(notice(page)).toContainText("7499");
+      expect(await at(), `${from}: too much`).toEqual(before);
+      await setCore(page, { withheld: 0 });
+      await expect(page.locator(".pay-form")).not.toContainText("7499");
+      expect(await at(), `${from}: it goes`).toEqual(before);
+    }
+  });
+
+test("Use any balance takes no press while the held part's sentence moves it, and the keypad still does", async ({ page }, info) => {
+  await open(page, info.project.name);
+  await sendFromDash(page);
+  await type(page, "99");
+  await expect(notice(page)).toContainText("7499");
+  const press = await pressAsHeldChanges(page, "pay-from-use-any", 0);
+  expect(press.moved, "it moves with the sentence over it").toBeLessThan(-2);
+  expect(press.reached).not.toContain("pay-from-use-any");
+  await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "core");
+  await takesPresses(page, "pay-from-use-any");
+});
+
+test("on Transfer what the held part moves takes no press just then", async ({ page }, info) => {
+  await openPhone(page, "pending-unproven", "light", "", info.project.name.startsWith("android") ? "android" : "ios");
+  await page.getByTestId("shortcut-transfer").tap();
+  await expect(page.getByTestId("transfer-from-gap")).toContainText("held");
+  await settle(page);
+  const press = await pressAsHeldChanges(page, "transfer-max", 0);
+  // The iPhone's sheet grows upwards, so that Max stays: its press counts.
+  if (Math.abs(press.moved) < 2) expect(press.reached).toEqual(["transfer-max"]);
+  else expect(press.reached).toEqual([]);
+  await takesPresses(page, "transfer-max");
+});

@@ -62,6 +62,7 @@ import { amountLineOf, draftSpec, FormField, PayFooter, payFormKey, useAvailable
 import { defaultSource, type SourceChoice } from "./defaultSource";
 import { chosenReason, coreRowDuffs, fromErrorText, fromRows, liveSources, plainOffer, shieldedMostKind, sourceLabel, type FromRow, type PaySource } from "./fromBalance";
 import { useCoreGap, useCoreHeld } from "../../payments/coreGap";
+import { MovedGuard } from "../../components/movedGuard";
 import { useCoinJoinFree } from "../../components/CoinJoinFree";
 import { addressProblem, confirmedOf, DEFAULT_ADVANCED, DEFAULT_TARGET_BLOCKS, isContact, multiRecipientPay, outpointOf, pendingLine, recipientOf, reviewBlockedReason, type Advanced, type PayForm } from "./model";
 import { editRecipient, parseRecipientInput, type RecipientEntry, type FoundHit, type AddressRecipient } from "./recipient";
@@ -1825,6 +1826,7 @@ export function Pay({
   return (
     <div ref={pageKeep}>
       <NotKept when={sheets.inFlight || shieldedSending || platformSendMayLand(walletId)} />
+      <MovedGuard said={heldCore} />
       <form ref={form} className="pay-form pay-panel card-l1" data-testid={contact === null ? "pay-address-form" : "pay-contact-form"} aria-label={t("pay.recipient.form")} onPointerDown={(e) => (setScanReview(false), changesAt(e))} onKeyDown={changesByKey} onInput={changes} onSubmit={(e) => {
         e.preventDefault();
         if (sheets.held || lookingAgain || waitsForShielded || asksBalance) return;

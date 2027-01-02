@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
 import { fixtureUrl, FUNCTIONAL_THEMES, sendFromDash, trackPageErrors } from "./helpers";
 import { dashWalletHolds } from "./sendFunds";
-import { HELD, setCore, shot } from "./sendHeld";
+import { HELD, placesOf, pressAsHeldChanges, setCore, shot, takesPresses } from "./sendHeld";
 import { PAYEE } from "./wallet";
 
 // Part of the Dash wallet is held until its payment confirms: Send names it where it names what is pending, with
@@ -118,4 +118,43 @@ test("Transfer and a top-up name it under the Dash wallet", async ({ page }) => 
   await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "profile" }));
   await page.getByTestId("profile-top-up").click();
   await expect(page.getByTestId("topup-source-core")).toContainText("0.50 tDASH held");
+});
+
+// A block can settle or hold an amount at any moment: nothing under the pointer moves, or it takes no press just then.
+const SEND = ["pay-amount", "pay-max", "pay-from", "pay-more-options-toggle", "pay-continue"];
+for (const lang of ["en", "de", "ru"])
+  test(`on Send nothing moves as the held part comes or goes, or as an amount gets too much (${lang})`, async ({ page }) => {
+    await openSend(page, `&lang=${lang}`);
+    for (const from of ["any", "dash"]) {
+      if (from === "dash") {
+        await page.getByTestId("pay-amount").fill("");
+        await sendFromDash(page);
+      }
+      await setCore(page, { withheld: 0 });
+      await expect(line(page)).not.toContainText("7499");
+      const before = await placesOf(page, SEND);
+      expect(Object.values(before)).not.toContain(null);
+      await setCore(page, { withheld: 74_999_774 });
+      await expect(line(page)).toContainText("7499");
+      expect(await placesOf(page, SEND), `${from}: it comes`).toEqual(before);
+      await page.getByTestId("pay-amount").fill("999");
+      await expect(page.locator(".pay-footer")).toContainText("7499");
+      expect(await placesOf(page, SEND), `${from}: too much`).toEqual(before);
+      await setCore(page, { withheld: 0 });
+      await expect(page.locator(".pay-footer")).not.toContainText("7499");
+      expect(await placesOf(page, SEND), `${from}: it goes`).toEqual(before);
+    }
+  });
+
+test("on Transfer a button that the held part moves takes no press just then, and then it does", async ({ page }) => {
+  await page.goto(fixtureUrl("pending-unproven", "light"));
+  await page.getByTestId("hero").waitFor();
+  await page.getByTestId("shortcut-transfer").click();
+  await expect(page.getByTestId("transfer-from-gap")).toContainText("held");
+  for (const withheld of [0, 74_999_774]) {
+    const press = await pressAsHeldChanges(page, "transfer-max", withheld);
+    expect(Math.abs(press.moved), "Max moves with From's caption").toBeGreaterThan(2);
+    expect(press.reached).toEqual([]);
+    await takesPresses(page, "transfer-max");
+  }
 });
