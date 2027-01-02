@@ -2870,9 +2870,11 @@ fn a_try_that_was_not_sent_leaves_the_earlier_one_remembered() {
 /// A transfer approved in DashPay Sign that can still be sent keeps its nonce:
 /// while it holds the one the update would take, enabling is refused with
 /// nothing signed and the grant unused, never signed past it. A kept key change
-/// on the same revision shares its nonce, so only one of the two can execute.
-/// Requests at other nonces, of other identities or used up are in nobody's way.
-/// Mutants: leave either out; sign past the transfer; share with any key change.
+/// on the same revision shares its nonce, so only one of the two can execute; at a
+/// later nonce it is waited for too, as both would be charged. Other requests at
+/// other nonces, of other identities or used up are in nobody's way. Mutants: leave
+/// either out; sign past the transfer; share with any key change; sign before the
+/// later key change.
 #[test]
 fn enabling_keys_waits_for_a_kept_sign_request_at_its_nonce() {
     use super::super::app_sign::HeldNonce;
@@ -2902,8 +2904,12 @@ fn enabling_keys_waits_for_a_kept_sign_request_at_its_nonce() {
         pending
     );
 
-    let elsewhere = [kept(2, 4, None), kept(3, 6, None), kept(4, 7, Some(1))];
+    let elsewhere = [kept(2, 4, None), kept(3, 6, None), kept(4, 7, Some(2))];
     assert_eq!(enable_beside(&elsewhere), Ok(vec![5]));
+    assert_eq!(enable_beside(&[kept(2, 6, Some(1))]), pending);
+    assert_eq!(enable_beside(&[kept(2, 4, Some(1))]), Ok(vec![5]), "used");
+    let both = [kept(2, 5, Some(1)), kept(3, 6, Some(1))];
+    assert_eq!(enable_beside(&both), Ok(vec![5]), "charged already");
     assert_eq!(enable_beside(&[kept(2, 5, Some(1))]), Ok(vec![5]));
     // Another device's write left the kept change's nonce free below its own.
     let left = taken(4, 6);
