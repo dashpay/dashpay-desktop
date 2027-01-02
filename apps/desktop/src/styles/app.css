@@ -7768,6 +7768,15 @@ select.verbatim,
   min-width: 0;
 }
 
+.settings-remove-accounts li > :first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.settings-remove-accounts li > :last-child {
+  flex: none;
+}
+
 .settings-wallet-head {
   display: flex;
   align-items: center;
