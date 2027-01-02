@@ -481,7 +481,7 @@ impl NetworkSession {
         // A shielded call of the wallet in flight ends first and none
         // starts until the removal is done, as for Close Wallet: none
         // stores a spend after the check below.
-        let _shielded = crate::platform::shielded_pool::wallet_lock(&this, id)
+        let _shielded = crate::platform::shielded_pool::wallet_lock(this, id)
             .lock_owned()
             .await;
         // Q86 Q-PURGE C2: a wallet holding a shielded spend whose result
@@ -489,7 +489,7 @@ impl NetworkSession {
         // spend's record and its notes' hold; refused before anything of
         // it changes, and checked again below.
         let held =
-            crate::platform::shielded_pool::removal_hold(&this, &live.manager, &live.appdb, id);
+            crate::platform::shielded_pool::removal_hold(this, &live.manager, &live.appdb, id);
         if let Some(hold) = held.await {
             return Err(EngineError::ShieldedSpendHeld(hold));
         }
@@ -519,12 +519,12 @@ impl NetworkSession {
         // Again before the seed goes, now that its leases drained: a hold
         // that came up meanwhile keeps the seed. The leases come back.
         let held =
-            crate::platform::shielded_pool::removal_hold(&this, &live.manager, &live.appdb, id);
+            crate::platform::shielded_pool::removal_hold(this, &live.manager, &live.appdb, id);
         if let Some(hold) = held.await {
             this.spawn_ensure_background();
             return Err(EngineError::ShieldedSpendHeld(hold));
         }
-        crate::platform::preserve_consumed_proofs(&this, id).await?;
+        crate::platform::preserve_consumed_proofs(this, id).await?;
         let dir = this.data_dir().to_path_buf();
         if let Err(e) = tokio::task::spawn_blocking(move || {
             dw_store_upgrade::retire_snapshot_for_wallet_removal(&dir, &id.0)
@@ -562,7 +562,7 @@ impl NetworkSession {
             .unwrap_or_else(|p| p.into_inner())
             .as_ref()
             .is_none_or(|list| list.contains(&id));
-        let startup = this.startup_list_after_removal(&live, id);
+        let startup = this.startup_list_after_removal(live, id);
         for next in startup.iter().flatten() {
             if live.store.is_unloaded(&next.0)
                 && let Err(error) = this.mark_closed(*next).await
@@ -599,7 +599,7 @@ impl NetworkSession {
         })
         .await;
         if matches!(deleted, Ok(Ok(()))) {
-            crate::platform::forget_earlier_payments(&this, id);
+            crate::platform::forget_earlier_payments(this, id);
         }
         if let Some(mut list) = startup {
             // A listed wallet still in the store stays listed, beside
@@ -609,7 +609,7 @@ impl NetworkSession {
                 list.insert(id);
             }
             if !matches!(deleted, Ok(Ok(()))) {
-                this.store_startup_list(&live, &list).await;
+                this.store_startup_list(live, &list).await;
             }
             *this.startup_list.lock().unwrap_or_else(|p| p.into_inner()) = Some(list);
         }
