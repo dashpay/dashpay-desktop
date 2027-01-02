@@ -69,7 +69,9 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::types::{Credential, GrantPurpose, SeedDerivation, VaultConfig, WalletId};
+    use crate::types::{
+        Credential, GrantKind, GrantPurpose, SeedDerivation, VaultConfig, WalletId,
+    };
     use crate::{KdfParams, KdfPolicy, MemoryOsStore, Vault, VaultError};
 
     const ABANDON: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -198,5 +200,46 @@ mod tests {
             v.account_secret(&[7; 32], 1),
             Err(VaultError::Locked)
         ));
+    }
+
+    /// The grant to remove a wallet takes its accounts' keys, and no other
+    /// wallet's.
+    #[test]
+    fn a_wallets_wipe_grant_covers_its_accounts_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = vault(dir.path());
+        let wallet = mnemonic::derive_secret(ABANDON.as_bytes(), b"", false).unwrap();
+        let id = id_of(&wallet);
+        v.store_wallet_secret(&id, &wallet).unwrap();
+        let secret = v.account_secret(&id, 2).unwrap();
+        let account = v.account_ids(&id).unwrap()[1];
+        assert_eq!(account, id_of(&secret));
+        v.store_wallet_secret(&account, &secret).unwrap();
+        let stranger = mnemonic::derive_secret(ABANDON.as_bytes(), b"x", false).unwrap();
+        let other = id_of(&stranger);
+        v.store_wallet_secret(&other, &stranger).unwrap();
+
+        v.lock();
+        let grant = v
+            .authorize(
+                GrantPurpose::Wipe,
+                Some(&id),
+                Credential::Passphrase(b"old"),
+            )
+            .unwrap();
+        let token = v
+            .redeem_grant(&grant.id, GrantKind::Wipe, Some(&id))
+            .unwrap();
+        for refused in [
+            v.wipe_account_secret(&other, &token),
+            v.wipe_account_secret(&id, &token),
+            v.wipe_wallet_secret(&account, &token),
+        ] {
+            assert!(matches!(refused, Err(VaultError::GrantPurposeMismatch)));
+        }
+        assert!(v.wipe_account_secret(&account, &token).unwrap());
+        assert!(!v.has_wallet_secret(&account));
+        assert!(v.has_wallet_secret(&other));
+        assert!(v.wipe_wallet_secret(&id, &token).unwrap());
     }
 }

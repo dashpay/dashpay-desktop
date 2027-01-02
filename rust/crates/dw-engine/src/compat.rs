@@ -707,6 +707,7 @@ impl NetworkSession {
                             locks,
                             coinjoin_salt: wallet.coinjoin_salt,
                             rows: None,
+                            account: None,
                         },
                     })
                 })
@@ -1028,6 +1029,8 @@ pub(crate) struct ImportedState {
     /// notes, local contacts, settings, its salt and coin locks), perhaps
     /// none; `None` for any other import.
     pub(crate) rows: Option<Vec<dw_appdb::TableRows>>,
+    /// The wallet this one was derived from as an account.
+    pub(crate) account: Option<crate::accounts::AccountOf>,
 }
 
 /// What `import_wallet_dat` carries out of the blocking read.
@@ -1119,6 +1122,9 @@ impl NetworkSession {
         state: &ImportedState,
         registered: bool,
     ) -> Result<Option<dw_appdb::PriorRows>, EngineError> {
+        if let Some(of) = state.account {
+            self.store_account_of(id, of).await?;
+        }
         let mut settings = Vec::new();
         if let Some((external, internal)) = state.issued {
             settings.push((ISSUED_SETTING, format!("{external},{internal}")));

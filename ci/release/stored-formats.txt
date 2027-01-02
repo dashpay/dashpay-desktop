@@ -54,6 +54,9 @@ rust/crates/dw-walletconnect/src/persistence.rs STORE_VERSION
 - rust/crates/dw-engine/src/contact_coverage.rs VERSION
 # A record with another version reads as unverified until it is fetched again
 - rust/crates/dw-engine/src/platform/reverify.rs DIGEST_VERSION
+# Which wallet is an account of which (settings of app.sqlite, this device only). An older app doesn't read it and shows an
+# account as a wallet of its own; a newer one reads it again
+- rust/crates/dw-engine/src/accounts.rs ACCOUNT_OF_VERSION
 # Not listed below, as they have no version and no type: the marks of payments to Shielded addresses, beside the settings of
 # app.sqlite (earlier_payment.rs: marked:, sending:, used:, tell:), and those of abandoned payments in the settings
 # (abandoned_payment.rs: abandoned-ask:). An older app doesn't read one that it doesn't know, and leaves it. A newer one reads

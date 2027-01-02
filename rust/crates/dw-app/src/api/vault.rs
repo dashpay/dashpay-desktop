@@ -38,6 +38,22 @@ use crate::state::{AppState, parse_wallet_id};
 
 pub(crate) const EXCLUDED: &[(&str, &str)] = &[
     (
+        "NetworkSession::add_account",
+        "dwcli only, until the app has its screens (docs/design/ACCOUNTS.md)",
+    ),
+    (
+        "Vault::account_secret",
+        "internal: `NetworkSession::add_account` derives an account's seed with it; no seed reaches the host",
+    ),
+    (
+        "Vault::account_ids",
+        "internal: the engine finds a wallet's accounts among the wallets here with it",
+    ),
+    (
+        "Vault::wipe_account_secret",
+        "internal: `NetworkSession::remove_wallet` takes a wallet's accounts along with it",
+    ),
+    (
         "Vault::signing_window_open",
         "internal: `quick_unlock_policy` reports it; the host does not call it",
     ),

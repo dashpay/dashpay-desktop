@@ -20,6 +20,9 @@
 // pinned nightly, that overflow took dw-engine's rustc past 11 GB.
 #![recursion_limit = "256"]
 
+pub mod accounts;
+#[cfg(test)]
+mod accounts_tests;
 pub mod backup;
 #[cfg(test)]
 mod blocking_io_tests;
@@ -127,6 +130,7 @@ mod wallet_read;
 mod wallets;
 mod withhold;
 
+pub use accounts::{ACCOUNT_GAP, AccountOf};
 pub use backup::{BackupFailure, BackupInfo, BackupPolicy, OpensWith};
 pub use coinjoin::CoinJoinFailure;
 pub use coins::{CoinFence, CoinFilter, CoinInfo, DUST_PROTECTION_MAX};

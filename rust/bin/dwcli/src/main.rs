@@ -178,6 +178,16 @@ enum Command {
         #[arg(long)]
         bip39_passphrase_file: Option<PathBuf>,
     },
+    /// Add the next account of a wallet: a wallet of its own whose keys
+    /// derive from that wallet's recovery phrase (docs/design/ACCOUNTS.md).
+    AddAccount {
+        /// The wallet, not one of its accounts.
+        #[arg(long)]
+        wallet: String,
+        /// Display name.
+        #[arg(long)]
+        name: Option<String>,
+    },
     /// List wallets with names and balances (duffs; `catching_up=true` until
     /// the scan reaches the birth block, `unknown` before the wallet is read).
     List,
@@ -668,6 +678,13 @@ fn run_command(
                         lookahead,
                     },
                 ))
+                .map(|id| println!("wallet_id {id}"))
+        }
+        Command::AddAccount { wallet, name } => {
+            unlock_if_needed(&engine, &session, passphrase.as_ref())?;
+            wallet
+                .parse()
+                .and_then(|id| engine.block_on(session.add_account(id, name)))
                 .map(|id| println!("wallet_id {id}"))
         }
         Command::List => print_wallets(&session),

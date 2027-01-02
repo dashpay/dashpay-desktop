@@ -495,6 +495,7 @@ impl From<WalletInfo> for WalletSummary {
             watch_only,
             trezor,
             has_mnemonic,
+            account: _,
             legacy_issued,
             raised_lookahead,
             hd,

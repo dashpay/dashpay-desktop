@@ -1189,9 +1189,13 @@ impl NetworkSession {
             // lock.
             let secret = tokio::task::spawn_blocking(make_secret).await??;
             let held = this.wallet_lifecycle.hold().await;
-            this.import_secret_locked(&held, checked, secret, auto_backup, origin, state)
-                .await
-                .map(|added| added.wallet_id)
+            let added = this
+                .import_secret_locked(&held, checked, secret, auto_backup, origin, state)
+                .await?;
+            if origin != Origin::CreatedHere {
+                this.link_accounts(&held, added.wallet_id).await;
+            }
+            Ok(added.wallet_id)
         })
         .await
     }
@@ -1484,7 +1488,10 @@ impl NetworkSession {
         }
 
         let lookahead = lookahead.unwrap_or(CORE_COMPAT_LOOKAHEAD);
-        let default_name = self.next_default_name();
+        let default_name = match state.account {
+            Some(of) => crate::accounts::default_name(of.index),
+            None => self.next_default_name(),
+        };
         // Before SPV can match a batch with the pools it publishes: the
         // lookahead it is to scan with and the marker, put back if nothing is
         // registered.

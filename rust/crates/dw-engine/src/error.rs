@@ -69,6 +69,20 @@ pub enum EngineError {
     /// A wallet with the same id is already registered on this network.
     #[error("wallet already exists: {0}")]
     WalletAlreadyExists(String),
+    /// The wallet can't have accounts: it is one, or its recovery phrase
+    /// isn't here (watch-only, hardware, raw seed).
+    #[error("this wallet cannot have accounts")]
+    NoAccounts,
+    /// Every account number a restore would look at holds an account that
+    /// was never used ([`crate::accounts::ACCOUNT_GAP`]).
+    #[error("the wallet's last accounts are still empty")]
+    EmptyAccounts,
+    /// The wallet has as many accounts as it can.
+    #[error("the wallet has all its accounts")]
+    AccountLimit,
+    /// The call needs this account of the wallet open.
+    #[error("account {0} is closed")]
+    AccountClosed(String),
     #[error("wallet error: {0}")]
     Wallet(String),
     #[error("platform sdk error: {0}")]
@@ -252,6 +266,10 @@ impl EngineError {
             EngineError::WalletNotFound(_) => "wallet_not_found",
             EngineError::InvalidMnemonic(_) => "invalid_mnemonic",
             EngineError::WalletAlreadyExists(_) => "wallet_already_exists",
+            EngineError::NoAccounts => "no_accounts",
+            EngineError::EmptyAccounts => "empty_accounts",
+            EngineError::AccountLimit => "account_limit",
+            EngineError::AccountClosed(_) => "account_closed",
             EngineError::Wallet(_) => "wallet",
             EngineError::Sdk(_) => "sdk",
             EngineError::InsufficientCredits { .. } => "insufficient_credits",

@@ -1318,6 +1318,7 @@ impl NetworkSession {
                 this.record_rewind(&live.manager, wallet_id, checkpoint)
                     .await?;
             }
+            this.note_birth_edited(wallet_id).await?;
             let synced = this.store_birth_height(wallet_id, height).await?;
             this.refresh_wallet_state(&live.manager, wallet_id).await;
             if checkpoint < synced {

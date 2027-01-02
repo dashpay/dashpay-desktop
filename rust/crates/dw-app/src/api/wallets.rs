@@ -410,6 +410,7 @@ pub struct WalletLoadStatus {
 impl From<WalletLoadState> for WalletLoadStatus {
     fn from(w: WalletLoadState) -> Self {
         let WalletLoadState {
+            account: _,
             wallet_id,
             name,
             custom_name,
@@ -1133,6 +1134,7 @@ mod tests {
     #[test]
     fn load_states_map_to_hex_ids() {
         let s = WalletLoadStatus::from(WalletLoadState {
+            account: None,
             wallet_id: dw_engine::WalletId([0x22; 32]),
             name: "W".into(),
             custom_name: Some("W".into()),
