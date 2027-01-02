@@ -465,6 +465,7 @@ impl NetworkSession {
     pub(crate) async fn reconcile_duplicate_coins(&self, id: WalletId) {
         self.drop_duplicate_coins(id).await;
         if let (Ok(_op), Ok(manager)) = (self.try_enter(), self.manager()) {
+            self.take_returned_coins(id).await;
             self.drop_dead(&manager, id, None).await;
         }
     }

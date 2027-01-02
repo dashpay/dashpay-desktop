@@ -40,6 +40,8 @@ pub(crate) struct WalletStore {
     /// Each wallet's filter checkpoint as `load` last read it.
     loaded_at: std::sync::Mutex<HashMap<RawWalletId, u32>>,
     sweep_committed: std::sync::OnceLock<Box<SweepCommitted>>,
+    core_committed: std::sync::OnceLock<Box<CoreCommitted>>,
+    cut: std::sync::OnceLock<Box<Cut>>,
     /// See [`Self::spend_writes`].
     spend_writes: std::sync::atomic::AtomicU64,
     /// The records a fork replaced the block of (#1219).
@@ -62,6 +64,10 @@ pub(crate) struct WalletStore {
 }
 
 type SweepCommitted = dyn Fn(WalletId, &[dashcore::OutPoint]) + Send + Sync;
+
+type CoreCommitted = dyn Fn(WalletId) + Send + Sync;
+
+type Cut = dyn Fn(WalletId, u32, u32) + Send + Sync;
 
 #[cfg(test)]
 pub(crate) type StoreHold = (StoreFailure, Arc<(std::sync::Barrier, std::sync::Barrier)>);
@@ -102,6 +108,8 @@ impl WalletStore {
             replay: std::sync::OnceLock::new(),
             loaded_at: Default::default(),
             sweep_committed: Default::default(),
+            core_committed: Default::default(),
+            cut: Default::default(),
             spend_writes: Default::default(),
             #[cfg(test)]
             fail_store: Default::default(),
@@ -129,6 +137,18 @@ impl WalletStore {
         committed: impl Fn(WalletId, &[dashcore::OutPoint]) + Send + Sync + 'static,
     ) {
         let _ = self.sweep_committed.set(Box::new(committed));
+    }
+
+    /// Sets what is told of each change to a wallet's coins or heights once it is stored
+    /// (once).
+    pub(crate) fn notify_core(&self, committed: impl Fn(WalletId) + Send + Sync + 'static) {
+        let _ = self.core_committed.set(Box::new(committed));
+    }
+
+    /// Sets what is told of each height above which a wallet's blocks were replaced, with the
+    /// highest one stored before, before that is stored (once).
+    pub(crate) fn notify_cut(&self, cut: impl Fn(WalletId, u32, u32) + Send + Sync + 'static) {
+        let _ = self.cut.set(Box::new(cut));
     }
 
     pub(crate) fn is_unloaded(&self, id: &RawWalletId) -> bool {
@@ -410,6 +430,10 @@ impl PlatformWalletPersistence for WalletStore {
         // after the sweep is saved still has the note, and a note written
         // for a sweep that then fails names a parent the store still holds.
         self.note_claim_sweeps(wallet_id, &changeset)?;
+        if let (Some(fork), Some(cut)) = (fork, self.cut.get()) {
+            let read = replay().and_then(|r| r.highest_commit(WalletId(wallet_id)));
+            cut(WalletId(wallet_id), fork, read.max(height).unwrap_or(fork));
+        }
         if let Err(e) = self.inner.store(wallet_id, changeset) {
             if core && let Some(replay) = replay() {
                 replay.note_store_failed(WalletId(wallet_id));
@@ -446,6 +470,9 @@ impl PlatformWalletPersistence for WalletStore {
         }
         if core {
             self.tap.core_changed(WalletId(wallet_id));
+            if let Some(notify) = self.core_committed.get() {
+                notify(WalletId(wallet_id));
+            }
         }
         if let Some(classified) = classified {
             #[cfg(test)]

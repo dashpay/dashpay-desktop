@@ -1223,7 +1223,7 @@ fn a_contacts_payment_in_a_replaced_block_holds_nothing() {
 const TAKEN_BACK_ROOT: &str = "DWD_TAKEN_BACK_ROOT";
 
 /// An engine and its session on what [`engine_wallet`] left in `root`.
-fn opened_again(root: &std::path::Path) -> (Engine, Arc<NetworkSession>) {
+pub(super) fn opened_again(root: &std::path::Path) -> (Engine, Arc<NetworkSession>) {
     use dw_vault::{KdfParams, KdfPolicy, MemoryOsStore, VaultConfig};
     let engine = Engine::new(
         crate::EngineConfig {

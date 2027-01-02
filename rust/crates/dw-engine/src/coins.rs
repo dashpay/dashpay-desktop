@@ -750,6 +750,9 @@ pub(crate) struct CoinFences {
     /// fence held.
     #[cfg(test)]
     pub(crate) pause_prepare: std::sync::Mutex<Option<Arc<TestPause>>>,
+    /// See [`Self::approval_pause_point`].
+    #[cfg(test)]
+    pub(crate) pause_approval: std::sync::Mutex<Option<Arc<TestPause>>>,
     /// Tests: holds the next PSBT broadcast after its peer wait, before it
     /// takes the coin fences.
     #[cfg(test)]
@@ -937,6 +940,12 @@ impl CoinFences {
     pub(crate) async fn prepare_pause_point(&self) {
         #[cfg(test)]
         pause_at(&self.pause_prepare).await;
+    }
+
+    /// Tests: the pause point of a payment that has its coins, and has not used its approval.
+    pub(crate) async fn approval_pause_point(&self) {
+        #[cfg(test)]
+        pause_at(&self.pause_approval).await;
     }
 
     /// Tests: the pause point of a PSBT broadcast past its peer wait.
@@ -1480,7 +1489,7 @@ impl NetworkSession {
         let core = &info.core_wallet;
         (self.hub).apply_balance_read(id, core);
         let released = self.hub.settle_rescan_holds(id, Some(core.synced_height()));
-        self.forget_released_holds(id, released).await;
+        self.released_holds(id, core, released).await;
         drop(wm);
     }
 

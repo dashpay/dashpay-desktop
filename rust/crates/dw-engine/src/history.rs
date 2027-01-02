@@ -1950,6 +1950,8 @@ pub(crate) struct WalletHistory {
     pub put_back_unread: bool,
     /// A load filled the history: until then it may lack any record.
     pub loaded: bool,
+    /// The wallet was added in this session: the history has all of it without a load.
+    pub(crate) added_here: bool,
     /// The coins an unmined transaction spent at this session's first
     /// load: the session may have missed a lock on them, so no drop's hold
     /// on them is released ([`crate::tx_actions`] `release_proved_holds`).
@@ -2275,6 +2277,110 @@ impl WalletHistory {
             .filter(|(t, e)| *t != txid && e.network_has())
             .filter(|(t, e)| e.context.block_info().is_some() || !self.fork_unverified.contains(*t))
             .any(|(_, e)| (e.tx.input.iter()).any(|i| coins.contains(&i.previous_output)))
+    }
+
+    /// The heights of the blocks with another payment of a coin that a payment out of a block
+    /// spends.
+    pub(crate) fn rival_blocks(&self) -> BTreeSet<u32> {
+        let mut open: HashMap<OutPoint, BTreeSet<Txid>> = HashMap::new();
+        for (txid, e) in self.open_payments() {
+            for input in &e.tx.input {
+                let by = open.entry(input.previous_output).or_default();
+                by.insert(*txid);
+            }
+        }
+        let mut heights = rival_heights(&self.txs);
+        // A payment's own block stays noted here once it is in it.
+        heights.extend(
+            (self.block_spends.iter())
+                .filter(|(coin, spend)| {
+                    (open.get(coin)).is_some_and(|by| by.iter().any(|t| *t != spend.spender_txid))
+                })
+                .map(|(_, spend)| spend.height),
+        );
+        heights
+    }
+
+    fn open_payments(&self) -> impl Iterator<Item = (&Txid, &TxEntry)> {
+        (self.txs.iter()).filter(|(_, e)| e.context.block_info().is_none())
+    }
+
+    /// The payments out of a block that can't go through any more: another payment of one of
+    /// their coins is in a block that `is_final`, or they spend what such a payment made.
+    pub(crate) fn lost_for_good(
+        &self,
+        is_final: impl Fn(u32, &dashcore::BlockHash) -> bool,
+    ) -> BTreeSet<Txid> {
+        let in_a_final_block = |(_, e): &(&Txid, &TxEntry)| {
+            (e.context.block_info()).is_some_and(|b| is_final(b.height(), &b.block_hash()))
+        };
+        let mut taken: HashMap<OutPoint, BTreeSet<Txid>> = HashMap::new();
+        for (txid, e) in self.txs.iter().filter(in_a_final_block) {
+            for input in &e.tx.input {
+                taken
+                    .entry(input.previous_output)
+                    .or_default()
+                    .insert(*txid);
+            }
+        }
+        for (coin, spend) in &self.block_spends {
+            if is_final(spend.height, &spend.block_hash) {
+                taken.entry(*coin).or_default().insert(spend.spender_txid);
+            }
+        }
+        let open: Vec<(&Txid, &TxEntry)> = self.open_payments().collect();
+        let mut lost: BTreeSet<Txid> = (open.iter())
+            .filter(|(txid, e)| {
+                (e.tx.input.iter()).any(|i| {
+                    (taken.get(&i.previous_output))
+                        .is_some_and(|by| by.iter().any(|other| other != *txid))
+                })
+            })
+            .map(|(txid, _)| **txid)
+            .collect();
+        loop {
+            let more: Vec<Txid> = (open.iter())
+                .filter(|(txid, e)| !lost.contains(*txid) && !instant_locked(e))
+                .filter(|(_, e)| {
+                    (e.tx.input.iter()).any(|i| lost.contains(&i.previous_output.txid))
+                })
+                .map(|(txid, _)| **txid)
+                .collect();
+            if more.is_empty() {
+                return lost;
+            }
+            lost.extend(more);
+        }
+    }
+
+    /// The amounts of those of `coins` that a payment listed here spends.
+    pub(crate) fn amounts_of(&self, coins: &BTreeSet<OutPoint>) -> BTreeMap<OutPoint, u64> {
+        (self.txs.values())
+            .flat_map(|e| {
+                (e.own_inputs.iter()).filter_map(|(n, (amount, _))| {
+                    Some((e.tx.input.get(*n as usize)?.previous_output, *amount))
+                })
+            })
+            .filter(|(coin, _)| coins.contains(coin))
+            .collect()
+    }
+
+    /// The coins that `txid` and those of the `lost` payments built on it spend.
+    pub(crate) fn coins_of_lost(&self, txid: Txid, lost: &BTreeSet<Txid>) -> BTreeSet<OutPoint> {
+        let (mut coins, mut seen, mut todo) = (BTreeSet::new(), BTreeSet::new(), vec![txid]);
+        while let Some(txid) = todo.pop() {
+            if !seen.insert(txid) {
+                continue;
+            }
+            let inputs = (self.txs.get(&txid).into_iter()).flat_map(|e| &e.tx.input);
+            coins.extend(inputs.map(|i| i.previous_output));
+            todo.extend((lost.iter()).filter(|t| {
+                (self.txs.get(*t))
+                    .is_some_and(|e| e.tx.input.iter().any(|i| i.previous_output.txid == txid))
+            }));
+        }
+        coins.retain(|coin| !seen.contains(&coin.txid));
+        coins
     }
 
     /// Whether [`Self::mined_by_spends`] put the payment `txid` in its block.

@@ -83,6 +83,7 @@ mod restore;
 mod restore_order_tests;
 #[cfg(test)]
 mod restore_tests;
+mod returned_coins;
 mod scanned_before;
 mod scanned_block;
 mod seller_posts;
