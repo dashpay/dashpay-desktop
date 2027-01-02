@@ -795,6 +795,8 @@ export interface Backend {
   creditsTopUpFromPlatformQuote(walletId: string, identity: string, amount: WithdrawAmount): Promise<TopUpFromPlatformQuote>;
   /** Tops up `identity` from the Platform addresses under the quote's `platformOp` grant. */
   creditsTopUpFromPlatform(walletId: string, identity: string, amount: WithdrawAmount, feeInput: PlatformAddressRow | null, grant: string): Promise<TopUpFromPlatformOutcome>;
+  /** The page has the answer with `receipt`: a withdrawal, or a transfer to an own Platform address, that went through. */
+  creditsWithdrawalReceived(walletId: string, receipt: string): Promise<null>;
   /** The identity's withdrawals on Platform, newest first. */
   creditsWithdrawals(walletId: string, identity: string): Promise<Withdrawal[]>;
   addressBook(walletId: string, purpose: AddressPurposeName | null): Promise<AddressBookEntry[]>;

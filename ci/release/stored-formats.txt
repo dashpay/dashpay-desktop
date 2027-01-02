@@ -41,6 +41,7 @@ rust/crates/dw-engine/src/scanned_before.rs VERSION
 rust/crates/dw-engine/src/scanned_block.rs VERSION
 rust/crates/dw-engine/src/platform/registration_rows.rs FUNDING_VERSION
 rust/crates/dw-engine/src/platform/registration_rows.rs PROFILE_VERSION
+rust/crates/dw-engine/src/platform/unconfirmed.rs UNCONFIRMED_VERSION
 rust/crates/dw-engine/src/masternodes/aggregate.rs SHARED_PAYLOAD_VERSION
 rust/crates/dw-protx/src/shared/mod.rs CURRENT_VERSION
 rust/crates/dw-protx/src/shared/envelope.rs SIGS_VERSION
@@ -114,6 +115,8 @@ rust/crates/dw-engine/src/platform/shielded_kept.rs type:PrivateDetails
 rust/crates/dw-engine/src/platform/shielded_kept.rs type:Stored
 rust/crates/dw-engine/src/platform/shielded_move.rs RECORD_V
 rust/crates/dw-engine/src/platform/shielded_move.rs type:MoveRecord
+rust/crates/dw-engine/src/platform/unconfirmed.rs type:StoredRow
+rust/crates/dw-engine/src/platform/unconfirmed.rs type:StoredWrite
 rust/crates/dw-engine/src/platform/shielded_pool.rs type:DispatchActivity
 rust/crates/dw-engine/src/send/route.rs type:RouteRecord
 rust/crates/dw-engine/src/store_repair.rs type:DropRecord

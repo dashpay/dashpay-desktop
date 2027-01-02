@@ -8,12 +8,13 @@ use serde::{Deserialize, Serialize};
 
 use super::credit_transfer;
 use super::dashpay::DashPay;
-use super::errors::CreditsError;
+use super::errors::{CreditsError, PlatformError};
 use super::flows::{DispatchState, GrantRequest};
 use super::grant_terms::PlatformPayment;
 use super::platform_addresses::{PlatformActivityState, PlatformAddressRow};
 use super::platform_moves;
 use super::topup;
+use super::unconfirmed::{self, Receipt, Undelivered};
 use super::withdrawal::{self, SdkWithdrawals};
 
 /// Why one of the wallet's coins is held: it stays, or refuses a Core Max.
@@ -568,14 +569,15 @@ impl DashPay {
     }
 
     /// Withdraws `amount` of `identity`'s credits to `to`, a P2PKH or P2SH
-    /// address of the network (`withdrawal.rs`).
+    /// address of the network (`withdrawal.rs`). The caller says once the
+    /// answer is out ([`Undelivered::delivered`]).
     pub async fn withdraw(
         &self,
         identity: String,
         to: String,
         amount: WithdrawAmount,
         grant: String,
-    ) -> Result<WithdrawOutcome, CreditsError> {
+    ) -> Result<Undelivered<WithdrawOutcome>, CreditsError> {
         self.session.refuse_platform_funds(self.wallet_id)?;
         let wallet_id = self.wallet_id;
         self.on_wallet(move |session, manager, wallet| async move {
@@ -597,6 +599,17 @@ impl DashPay {
         .await
     }
 
+    /// The answer with `receipt` ([`Undelivered::with_receipt`]) is delivered: the record
+    /// that this withdrawal or transfer went through is deleted. Any other record stays,
+    /// an open one and another write's, and a second time nothing happens.
+    pub async fn withdrawal_delivered(&self, receipt: String) -> Result<(), CreditsError> {
+        let receipt = Receipt::read(&receipt)?;
+        let (session, wallet_id) = (Arc::clone(&self.session), self.wallet_id);
+        let gone = async move { unconfirmed::delivered(&session, wallet_id, receipt).await };
+        let ran = self.session.run_on_engine(gone).await;
+        Ok(ran.map_err(PlatformError::from)??)
+    }
+
     /// What moving `amount` of `identity`'s credits to the wallet's own
     /// Platform address takes, with the refusals of
     /// [`Self::withdraw_to_platform`] short of the nonce and the grant.
@@ -614,14 +627,15 @@ impl DashPay {
     }
 
     /// Moves `amount` of `identity`'s credits to `to`, one of the wallet's
-    /// own Platform addresses (`credit_transfer.rs`).
+    /// own Platform addresses (`credit_transfer.rs`). The caller says once the
+    /// answer is out ([`Undelivered::delivered`]).
     pub async fn withdraw_to_platform(
         &self,
         identity: String,
         to: String,
         amount: WithdrawAmount,
         grant: String,
-    ) -> Result<WithdrawToPlatformOutcome, CreditsError> {
+    ) -> Result<Undelivered<WithdrawToPlatformOutcome>, CreditsError> {
         self.session.refuse_platform_funds(self.wallet_id)?;
         let wallet_id = self.wallet_id;
         self.on_wallet(move |session, manager, wallet| async move {

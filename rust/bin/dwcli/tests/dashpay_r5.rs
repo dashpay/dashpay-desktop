@@ -139,3 +139,72 @@ fn a_healthy_engine_shuts_down_within_the_deadline() {
     assert!(stderr(&out).contains("SessionClosed"), "{}", stderr(&out));
     assert!(elapsed < bound, "{elapsed:?}");
 }
+
+/// Both streams of `dwcli args` as one, in the order they were written, and its exit
+/// status; stdout is `/dev/full` with `full`.
+#[cfg(unix)]
+fn together(dir: &Path, args: &str, fault: &str, full: bool) -> (Vec<String>, Option<i32>) {
+    let both = if full { ">/dev/full" } else { "2>&1" };
+    let script = format!(
+        r#"exec "$0" --datadir "$1/data" --dapi http://127.0.0.1:1 --passphrase-file "$1/pass" \
+           --verbose-events --shutdown-timeout 2 {args} {both}"#
+    );
+    let out = Command::new("sh")
+        .args(["-c", &script, env!("CARGO_BIN_EXE_dwcli")])
+        .arg(dir)
+        .env("TOKIO_WORKER_THREADS", "2")
+        .env("DWCLI_FAULT_INJECT", fault)
+        .output()
+        .unwrap();
+    let said = if full { &out.stderr } else { &out.stdout };
+    let said = String::from_utf8_lossy(said);
+    let told = |l: &&str| {
+        ["{", "dwcli: told", "error: "]
+            .iter()
+            .any(|p| l.starts_with(p))
+            || l.contains("SessionClosed")
+    };
+    let said = said.lines().filter(told).map(String::from).collect();
+    (said, out.status.code())
+}
+
+/// A withdrawal that went through is answered before the engine shuts down, which is
+/// told once the line is out; the line of any other command comes after the shutdown.
+/// Where the engine then misses its deadline, or that of being told, the exit status
+/// stays the answer's: a script must not take it for not sent. With a broken stdout
+/// nothing is told. Mutants: exit with 1; answer after the shutdown; tell it always.
+#[cfg(unix)]
+#[test]
+fn a_withdrawal_is_answered_before_the_shutdown() {
+    const WITHDRAW: &str =
+        "identity withdraw --credits 1000000000 --to yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf";
+    const LINE: &str = r#"{"ok":true,"result":{"outcome":{}}}"#;
+    let dir = dw_testutil::private_tempdir();
+    vault(dir.path());
+    let dir = dir.path();
+
+    let (said, status) = together(dir, WITHDRAW, "withdrawn", false);
+    assert_eq!(status, Some(0), "{said:?}");
+    assert_eq!(said[..2], [LINE, "dwcli: told"], "{said:?}");
+    assert!(said[2].contains("SessionClosed"), "{said:?}");
+    assert_eq!(said.len(), 3, "{said:?}");
+
+    let (said, status) = together(dir, WITHDRAW, "withdrawn-stall", false);
+    assert_eq!(status, Some(0), "{said:?}");
+    assert_eq!(said[0], LINE);
+    assert!(said[1].contains("missed its 2s deadline"), "{said:?}");
+    assert_eq!(said.len(), 2, "{said:?}");
+
+    #[cfg(target_os = "linux")]
+    {
+        let (said, _) = together(dir, WITHDRAW, "withdrawn", true);
+        assert!(!said.iter().any(|l| l == "dwcli: told"), "{said:?}");
+    }
+
+    let (said, status) = together(dir, "dashpay status", "", false);
+    assert_eq!(status, Some(0), "{said:?}");
+    assert!(said[0].contains("SessionClosed"), "{said:?}");
+    assert!(said[1].starts_with(r#"{"ok":true"#), "{said:?}");
+    let (said, status) = together(dir, "dashpay status", "stall", false);
+    assert_eq!(status, Some(1), "{said:?}");
+}

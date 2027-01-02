@@ -81,7 +81,8 @@ struct Cli {
     #[arg(long)]
     passphrase_file: Option<PathBuf>,
     /// Seconds stopping SPV and shutting the engine down may each take;
-    /// past it dwcli exits with status 1 without them (DEC-110).
+    /// past it dwcli exits with status 1 without them (DEC-110), or with 0 once
+    /// it has answered that a withdrawal went through.
     #[arg(
         long,
         env = "DWCLI_SHUTDOWN_TIMEOUT",
@@ -787,13 +788,20 @@ fn run_command(
         }
         Command::DashPay(cmd) => {
             // Unlocks itself, so a failed unlock is a JSON error too, and
-            // prints its JSON line once the engine is shut down. A panic on
+            // prints its JSON line once the engine is shut down, a withdrawal's
+            // before that: the engine forgets it once it is told. A panic on
             // this thread is answered too, and the engine still ends through
             // `teardown`, never by unwinding on this thread.
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 dashpay::run(&engine, &session, passphrase.as_ref(), cmd)
             }))
             .unwrap_or_else(|_| Err(dashpay::panic_error("dwcli", "the command")));
+            let early = dashpay::reports_early();
+            if early {
+                // DEC-106, as below.
+                drop(passphrase.take());
+                dashpay::report_early(&result);
+            }
             return match teardown::shut_down(engine, &session, dashpay::probe_fault()) {
                 Ok(done) => {
                     // DEC-106: wiped before the last line, whose write may
@@ -801,7 +809,13 @@ fn run_command(
                     drop(passphrase);
                     dashpay::report(result, done.map_err(|e| format!("shutdown: {e}")))
                 }
-                Err(why) => abandon(passphrase, &why, || dashpay::report_abandoned(&result)),
+                Err(why) => {
+                    // What went through and is answered must not read as not sent.
+                    let status = i32::from(!early || result.is_err());
+                    abandon(passphrase, &why, status, || {
+                        dashpay::report_abandoned(&result);
+                    })
+                }
             };
         }
     };
@@ -835,7 +849,7 @@ fn finish_json(
             drop(passphrase);
             masternodes::report(result, stopped && done.is_ok())
         }
-        Err(why) => abandon(passphrase, &why, || {
+        Err(why) => abandon(passphrase, &why, 1, || {
             let _ = masternodes::report(result, false);
         }),
     }
@@ -852,22 +866,27 @@ fn finish(
 ) -> Result<(), String> {
     match teardown::shut_down(engine, session, false) {
         Ok(done) => done.map_err(|e| e.to_string()).and(result),
-        Err(why) => abandon(passphrase, &why, || {}),
+        Err(why) => abandon(passphrase, &why, 1, || {}),
     }
 }
 
-/// Exits with status 1 without the rest of the engine's shutdown, which may
+/// Exits with `status` without the rest of the engine's shutdown, which may
 /// never finish (DEC-110). `exit` runs no destructor, so the passphrase is
 /// wiped first, before `last_lines` (a DashPay or `mn` command's), whose
 /// write may block.
-fn abandon(mut passphrase: Option<Zeroizing<Vec<u8>>>, why: &str, last_lines: impl FnOnce()) -> ! {
+fn abandon(
+    mut passphrase: Option<Zeroizing<Vec<u8>>>,
+    why: &str,
+    status: i32,
+    last_lines: impl FnOnce(),
+) -> ! {
     if let Some(p) = passphrase.as_mut() {
         p.zeroize();
     }
     dashpay::report_wiped(passphrase.as_ref());
     eprintln!("error: {why}; exiting without the engine's shutdown");
     last_lines();
-    std::process::exit(1)
+    std::process::exit(status)
 }
 
 /// The stack the command line runs on: the engine's worker size

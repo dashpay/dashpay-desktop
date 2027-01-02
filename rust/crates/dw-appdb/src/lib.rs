@@ -449,11 +449,26 @@ fn unfinished(set: &Mutex<HashSet<String>>) -> MutexGuard<'_, HashSet<String>> {
     set.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// The keys, in [`local_scope`], of an identity's withdrawals and transfers whose
+/// outcome is not known. Only they tell the next one that an earlier one may still
+/// execute, and no backup holds them: a restore over what is left of the wallet
+/// keeps them. A removal deletes them.
+pub const UNCONFIRMED_PREFIX: &str = "platform_identity/unconfirmed/";
+
 /// Deletes every row of `wallet_id`: the tables [`WALLET_TABLES`] and its
 /// two settings scopes. Whom its sends paid ([`SHIELDED_PAYEE_PREFIX`]) stays,
 /// sealed, with its dispatch marks: versions up to 1.0.2 kept that in its
 /// `local:` scope.
 fn delete_wallet_rows(tx: &rusqlite::Transaction<'_>, wallet_id: &str) -> rusqlite::Result<()> {
+    delete_wallet_rows_but(tx, wallet_id, None)
+}
+
+/// [`delete_wallet_rows`] without the `local:` keys under `kept`.
+fn delete_wallet_rows_but(
+    tx: &rusqlite::Transaction<'_>,
+    wallet_id: &str,
+    kept: Option<&str>,
+) -> rusqlite::Result<()> {
     tx.execute(
         "UPDATE OR IGNORE settings_kv SET scope = ?1 WHERE scope = ?2 AND key GLOB ?3 || '*'",
         params![
@@ -469,8 +484,9 @@ fn delete_wallet_rows(tx: &rusqlite::Transaction<'_>, wallet_id: &str) -> rusqli
         )?;
     }
     tx.execute(
-        "DELETE FROM settings_kv WHERE scope IN (?1, ?2)",
-        params![wallet_id, local_scope(wallet_id)],
+        "DELETE FROM settings_kv
+         WHERE scope = ?1 OR (scope = ?2 AND (?3 IS NULL OR key NOT GLOB ?3 || '*'))",
+        params![wallet_id, local_scope(wallet_id), kept],
     )?;
     Ok(())
 }
@@ -1371,7 +1387,7 @@ impl AppDb {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if let Some(BackupRows { replace: true, .. }) = backup {
-            delete_wallet_rows(&tx, wallet_id)?;
+            delete_wallet_rows_but(&tx, wallet_id, Some(UNCONFIRMED_PREFIX))?;
             proposals::restore_kept(&tx, wallet_id)?;
         }
         let mut prior = PriorRows {

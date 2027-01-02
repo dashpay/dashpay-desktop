@@ -2264,6 +2264,8 @@
   "errors.contact.scan_expired": "انتهت صلاحية هذا الرمز. اطلب رمزًا جديدًا.",
   "errors.contact.scan_unverified": "تعذّر التحقق من هذا الرمز. اطلب رمزًا جديدًا.",
   "errors.contact.self": "هذا أنت.",
+  "errors.credits.earlier_unknown": "لم يُرسل أي شيء الآن. ربما اكتملت عملية سحب أو تحويل سابقة. تحقق من أرصدتك، ثم حاول مجددًا.",
+  "errors.credits.earlier_withdrawal_unknown": "لم يُرسل أي شيء الآن. ربما اكتملت عملية سحب سابقة. تحقق من عمليات السحب في «ملفي الشخصي»، ثم حاول مجددًا.",
   "errors.credits.fund_pending": "لا تزال عملية نقل سابقة إلى Platform قيد الانتظار.",
   "errors.credits.move_pending": "لا يزال تحويل Platform آخر قيد التأكيد.",
   "errors.credits.out_of_range": "لا تقبل Platform هذا المبلغ.",

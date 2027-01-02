@@ -244,20 +244,15 @@ impl NetworkSession {
             self.request_rebroadcast_rebuild();
         }
         // The stop can take as long as a hand-off waits for its answer.
-        let stopped = Instant::now() + SEND_WAIT;
-        let mut limit = None;
-        while runs()? == run || self.hub.tracker().snapshot().connected_peers == 0 {
+        let limit = Instant::now() + SEND_WAIT;
+        while runs()? == run {
             self.require_open()?;
-            let now = Instant::now();
-            if runs()? != run {
-                limit.get_or_insert(now + PEER_WAIT);
-            }
-            if now >= limit.unwrap_or(stopped) {
+            if Instant::now() >= limit {
                 return Err(SendFailure::NoPeers.into());
             }
             tokio::time::sleep(LOOK).await;
         }
-        Ok(())
+        self.has_a_peer().await
     }
 
     /// Waits for a peer of the SPV client that runs, which can be new.
