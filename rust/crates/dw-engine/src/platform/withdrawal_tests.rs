@@ -1485,3 +1485,5 @@ fn recent_withdrawals_of_a_wallet_gone_from_the_manager_do_not_panic() {
 #[cfg(unix)]
 #[path = "withdrawal_tests/kill9.rs"]
 mod kill9;
+#[path = "withdrawal_tests/nonces.rs"]
+mod nonces;

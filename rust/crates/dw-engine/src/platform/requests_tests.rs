@@ -159,8 +159,8 @@ pub(crate) struct FakeRequests {
     /// They answer the identity as it was before that write.
     lags_once_written: AtomicBool,
     /// A key upgrade stays in flight until [`FakeRequests::land_late`].
-    late: AtomicBool,
-    in_flight: Mutex<Vec<KeyChange>>,
+    pub(crate) late: AtomicBool,
+    pub(crate) in_flight: Mutex<Vec<KeyChange>>,
     /// How many key upgrades Platform charged for, refused ones included.
     charged: AtomicU32,
     /// Exact nonces passed to `add_keys`.
@@ -171,7 +171,7 @@ pub(crate) struct FakeRequests {
 
 /// A key upgrade as sent: its identity, nonce, the revision it was built on and
 /// the keys.
-type KeyChange = (Identifier, u64, u64, Vec<IdentityPublicKey>);
+pub(crate) type KeyChange = (Identifier, u64, u64, Vec<IdentityPublicKey>);
 
 /// Drive's nonce state once `k` is taken at `state`: the newest, and above it
 /// a bit for each older one still missing.
@@ -196,7 +196,7 @@ impl FakeRequests {
     /// Platform's answer to a key upgrade, as Drive decides it: a nonce it does
     /// not take costs nothing; another revision than its own is refused with
     /// the nonce used and a fee charged. Whether it executed.
-    fn land(&self, (id, nonce, revision, keys): KeyChange) -> bool {
+    pub(crate) fn land(&self, (id, nonce, revision, keys): KeyChange) -> bool {
         let mut nonces = self.nonces.lock().unwrap();
         let (state, height) = nonces.entry(id).or_insert((0, 1));
         if !super::super::withdrawal::takes(*state, nonce, id) {
@@ -784,7 +784,7 @@ impl Fixture {
         platform.get_mut(&id(ME)).unwrap().set_revision(revision);
     }
 
-    fn enable_keys(&self, grant: &str) -> Result<(), ContactError> {
+    pub(crate) fn enable_keys(&self, grant: &str) -> Result<(), ContactError> {
         let (wallet_id, grant) = (self.wallet, grant.to_owned());
         self.call(move |net, s, w| async move {
             enable_keys(&*net, &s, &w, wallet_id, id(ME), grant).await
@@ -2924,10 +2924,10 @@ fn a_failed_update_with_its_keys_there_leaves_its_nonce() {
 }
 
 /// Enabling keys beside a Disconnect of the same identity: refused while it
-/// may still execute; past the nonce of one that can only use its nonce up,
-/// on a read as recent as the one that showed that.
+/// may still execute; at the nonce of one that can only use its nonce up, as
+/// only one of the two can, on a read as recent as the one that showed that.
 #[test]
-fn enabling_keys_never_takes_a_disconnects_nonce() {
+fn enabling_keys_beside_a_disconnect() {
     use super::super::app_connect::{ConnectRecord, put_record};
     let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
     let record = |pending, conflict| {
@@ -2968,5 +2968,5 @@ fn enabling_keys_never_takes_a_disconnects_nonce() {
 
     f.net.nonces.lock().unwrap().insert(id(ME), (4, 10));
     f.enable_keys(&grant).unwrap();
-    assert_eq!(signed(), [6]);
+    assert_eq!(signed(), [5]);
 }
