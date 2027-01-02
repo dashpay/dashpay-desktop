@@ -314,6 +314,7 @@ describe("the withdraw sheet (DP6-02)", () => {
     expect(withdrawErrorText(appError("credits.earlier_withdrawal_unknown"), credits)).toBe(
       "Nothing was sent now. An earlier withdrawal may have gone through. Check your withdrawals in My profile, then try again.",
     );
+    expect(withdrawErrorText(appError("credits.move_pending"), credits)).toBe("Another change hasn't finished yet. Wait for it, then try again.");
     expect(withdrawErrorText(appError("credits.earlier_unknown"), credits)).toBe(
       "Nothing was sent now. An earlier withdrawal or transfer may have gone through. Check your balances, then try again.",
     );

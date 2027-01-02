@@ -174,6 +174,7 @@ impl Sim {
     fn wait(&mut self) {
         let f = &self.w.f;
         age(&f.s, f.wallet, 10 * 60);
+        f.s.withdrawal_nonces.age_key_changes(10 * 60);
         for mut record in f.engine.block_on(records(&f.s, f.wallet)).unwrap() {
             if let Some(pending) = &mut record.pending_disconnect {
                 pending.signed_at = pending.signed_at.saturating_sub(10 * 60);

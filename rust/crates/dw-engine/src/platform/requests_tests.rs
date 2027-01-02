@@ -460,12 +460,11 @@ impl RequestNet for FakeRequests {
             self.down.store(true, Ordering::SeqCst);
         }
         if !landed {
-            return Err(PlatformError::Internal {
+            return Err(UpdateFailed::PossiblySent(PlatformError::Internal {
                 detail: "refused by Platform".into(),
-            }
-            .into());
+            }));
         }
-        Ok(answer?)
+        answer.map_err(UpdateFailed::PossiblySent)
     }
 
     /// As platform-wallet: the details saved with the contact first, the

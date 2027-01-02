@@ -207,6 +207,7 @@ test("IOS-070 D24: a withdrawal after an unconfirmed one that went through is re
 for (const [scenario, text] of [
   ["dashpay-withdraw-earlier-unknown", "Nothing was sent now. An earlier withdrawal may have gone through. Check your withdrawals in My profile, then try again."],
   ["dashpay-withdraw-earlier-move-unknown", "Nothing was sent now. An earlier withdrawal or transfer may have gone through. Check your balances, then try again."],
+  ["dashpay-withdraw-other-change", "Another change hasn't finished yet. Wait for it, then try again."],
 ] as const)
   test(`IOS-070 D27: ${scenario} is refused once, and the next try goes on`, async ({ page }) => {
     const errors = await openProfile(page, scenario);
