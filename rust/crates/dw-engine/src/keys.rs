@@ -1482,7 +1482,7 @@ impl NetworkSession {
                 self.platform.signal(PlatformSignal::WalletAdded(wallet_id));
                 // E0-04 §8.6 (review L-4): as `load_wallet`.
                 self.leases.wallet_opened(wallet_id);
-                self.schedule_automatic_backup(wallet_id);
+                self.schedule_automatic_backup(wallet_id, false);
             }
             return Ok(Added {
                 wallet_id,
@@ -1669,7 +1669,7 @@ impl NetworkSession {
             // E0-04 §8.6 (review L-4): its funding statuses read and
             // its tracked rows resumed, as `load_wallet` does.
             self.leases.wallet_opened(wallet_id);
-            self.schedule_automatic_backup(wallet_id);
+            self.schedule_automatic_backup(wallet_id, false);
         }
         Ok(Added {
             wallet_id,
