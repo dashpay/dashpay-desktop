@@ -287,7 +287,7 @@
   "app.link.failed": "Не вдалося відкрити посилання: {error}",
   "app.link.integration": "Посилання бірж не підтримуються",
   "app.link.notALink": "DashPay Desktop не може відкрити це посилання",
-  "app.link.notSaved": "Не вдалося зберегти це запрошення. Відкрийте посилання знову, коли DashPay Desktop запуститься.",
+  "app.link.notSaved": "Не вдалося зберегти це запрошення. Відкрийте посилання знову, коли ваш гаманець буде готовий.",
   "app.link.payment.doubleSlash": "Це посилання на оплату починається з dash:// — посилання Dash починаються лише з dash:",
   "app.link.payment.invalidAddress": "Адреса в цьому посиланні на оплату недійсна в цій мережі",
   "app.link.payment.invalidAmount": "Сума в цьому посиланні на оплату недійсна",

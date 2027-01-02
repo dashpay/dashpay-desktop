@@ -287,7 +287,7 @@
   "app.link.failed": "リンクを開けませんでした：{error}",
   "app.link.integration": "取引所のリンクには対応していません",
   "app.link.notALink": "DashPay Desktopで開けるリンクではありません",
-  "app.link.notSaved": "この招待状は保存できませんでした。DashPay Desktopが起動してから、もう一度リンクを開いてください。",
+  "app.link.notSaved": "この招待状は保存できませんでした。ウォレットの準備ができたら、もう一度リンクを開いてください。",
   "app.link.payment.doubleSlash": "この支払いリンクはdash://で始まっています。Dashのリンクはdash:だけで始まります",
   "app.link.payment.invalidAddress": "この支払いリンクのアドレスは、このネットワークでは無効です",
   "app.link.payment.invalidAmount": "この支払いリンクの金額は無効です",

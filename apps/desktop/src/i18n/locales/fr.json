@@ -287,7 +287,7 @@
   "app.link.failed": "Impossible d’ouvrir le lien : {error}",
   "app.link.integration": "Les liens de plateformes d’échange ne sont pas pris en charge",
   "app.link.notALink": "DashPay Desktop ne peut pas ouvrir ce lien",
-  "app.link.notSaved": "Impossible d’enregistrer cette invitation. Ouvrez à nouveau le lien une fois DashPay Desktop démarré.",
+  "app.link.notSaved": "Impossible d’enregistrer cette invitation. Rouvrez le lien une fois votre portefeuille prêt.",
   "app.link.payment.doubleSlash": "Ce lien de paiement commence par dash://. Un lien Dash commence par dash: seulement",
   "app.link.payment.invalidAddress": "L’adresse de ce lien de paiement n’est pas valide sur ce réseau",
   "app.link.payment.invalidAmount": "Le montant de ce lien de paiement n’est pas valide",

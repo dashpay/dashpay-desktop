@@ -287,7 +287,7 @@
   "app.link.failed": "Não foi possível abrir o link: {error}",
   "app.link.integration": "Links de corretoras não são aceitos",
   "app.link.notALink": "Este não é um link que o DashPay Desktop possa abrir",
-  "app.link.notSaved": "Não foi possível salvar este convite. Abra o link novamente quando o DashPay Desktop tiver iniciado.",
+  "app.link.notSaved": "Não foi possível salvar este convite. Abra o link novamente quando sua carteira estiver pronta.",
   "app.link.payment.doubleSlash": "Este link de pagamento começa com dash:// — links Dash começam só com dash:",
   "app.link.payment.invalidAddress": "O endereço neste link de pagamento não é válido nesta rede",
   "app.link.payment.invalidAmount": "O valor neste link de pagamento não é válido",

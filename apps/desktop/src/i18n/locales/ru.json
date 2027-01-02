@@ -287,7 +287,7 @@
   "app.link.failed": "Не удалось открыть ссылку: {error}",
   "app.link.integration": "Ссылки бирж не поддерживаются",
   "app.link.notALink": "DashPay Desktop не может открыть эту ссылку",
-  "app.link.notSaved": "Не удалось сохранить это приглашение. Откройте ссылку снова после запуска DashPay Desktop.",
+  "app.link.notSaved": "Не удалось сохранить это приглашение. Откройте ссылку снова, когда кошелёк будет готов.",
   "app.link.payment.doubleSlash": "Эта платёжная ссылка начинается с dash://, а ссылки Dash начинаются просто с dash:",
   "app.link.payment.invalidAddress": "Адрес в этой платёжной ссылке недействителен в этой сети",
   "app.link.payment.invalidAmount": "Сумма в этой платёжной ссылке недопустима",

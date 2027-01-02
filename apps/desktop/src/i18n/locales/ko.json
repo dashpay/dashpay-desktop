@@ -287,7 +287,7 @@
   "app.link.failed": "링크를 열 수 없습니다: {error}",
   "app.link.integration": "거래소 링크는 지원되지 않습니다",
   "app.link.notALink": "DashPay Desktop에서 열 수 있는 링크가 아닙니다",
-  "app.link.notSaved": "이 초대장을 저장할 수 없습니다. DashPay Desktop이 시작된 후 링크를 다시 여세요.",
+  "app.link.notSaved": "이 초대장을 저장할 수 없습니다. 지갑이 준비되면 링크를 다시 여세요.",
   "app.link.payment.doubleSlash": "이 결제 링크는 dash://로 시작합니다. Dash 링크는 dash:만으로 시작합니다",
   "app.link.payment.invalidAddress": "이 결제 링크의 주소는 이 네트워크에서 유효하지 않습니다",
   "app.link.payment.invalidAmount": "이 결제 링크의 금액이 올바르지 않습니다",
