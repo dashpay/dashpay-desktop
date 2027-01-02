@@ -379,6 +379,14 @@ export function tabbable(el: HTMLElement): boolean {
   return el.checkVisibility ? el.checkVisibility({ checkVisibilityCSS: true }) : el.getClientRects().length > 0;
 }
 
+/** In a low window the actions that end a sheet are pinned over its body, which says so by its scroll padding (app.css):
+ * what Tab reached is brought out from behind them. The browser leaves it there, as it counts it as in view. */
+function aboveActions(body: HTMLElement | null) {
+  const at = document.activeElement;
+  if (!body || !at || !body.contains(at) || !parseFloat(getComputedStyle(body).scrollPaddingBottom)) return;
+  if (!at.closest(".sheet-actions")) at.scrollIntoView({ block: "nearest" });
+}
+
 /** Where focus starts in `panel`: a finished result's marked action, else `data-autofocus`, else the
  * first control. A disabled field takes no focus: the first control that can does, else the dialog
  * itself, so a screen reader says its title (a payment being sent has nothing to press). */
@@ -763,6 +771,7 @@ export function Sheet({
     const own = (e.target as Element).closest('[aria-modal="true"]') === panel.current;
     // A sheet opened from inside this one handles its own Tab: React bubbles it here through the portal.
     if (e.key !== "Tab" || e.defaultPrevented || !panel.current || !own) return;
+    requestAnimationFrame(() => aboveActions(body.current));
     const items = [...panel.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(tabbable);
     const active = document.activeElement;
     const at = items.indexOf(active as HTMLElement);
