@@ -161,8 +161,8 @@ export const pressWithoutFinger = (page: Page, id: string, withheld: number) =>
     };
   }, { id, withheld });
 
-/** Opens Send with `id`, and for `ms` from then on a finger presses every control there is, in every frame. Returns how many
- * presses there were, and the controls that did not get theirs. */
+/** Opens Send with `id`, and a finger presses every control there is, frame by frame: for `ms`, and for 20 frames with the
+ * form there however long they take. Returns in how many of those it pressed, and the controls that did not get theirs. */
 export const pressesAsSendOpens = (page: Page, id: string, ms: number) =>
   page.evaluate(async ({ id, ms }) => {
     const hold = (e: Event) => {
@@ -170,10 +170,12 @@ export const pressesAsSendOpens = (page: Page, id: string, ms: number) =>
       e.stopImmediatePropagation();
     };
     const lost = new Set<string>();
-    let presses = 0;
+    let frames = 0;
     document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!.click();
-    for (const start = performance.now(); performance.now() - start < ms; await new Promise(requestAnimationFrame)) {
-      for (const el of document.querySelectorAll<HTMLElement>(".pay-form button")) {
+    for (const start = performance.now(); performance.now() - start < ms || (frames < 20 && performance.now() - start < 20_000); await new Promise(requestAnimationFrame)) {
+      const controls = document.querySelectorAll<HTMLElement>(".pay-form button");
+      if (controls.length > 0) frames++;
+      for (const el of controls) {
         let reached = false;
         const heard = (e: Event) => {
           reached = true;
@@ -187,11 +189,10 @@ export const pressesAsSendOpens = (page: Page, id: string, ms: number) =>
         el.dispatchEvent(new MouseEvent("click", { ...init, detail: 1 }));
         for (const type of ["pointerdown", "pointerup"]) el.removeEventListener(type, hold, true);
         el.removeEventListener("click", heard, true);
-        presses++;
         if (!reached) lost.add(el.dataset.testid ?? el.textContent ?? "");
       }
     }
-    return { presses, lost: [...lost] };
+    return { frames, lost: [...lost] };
   }, { id, ms });
 
 /** What is held becomes `withheld`, which grows From's row on a phone. A finger comes down just then where Options began,

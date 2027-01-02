@@ -226,8 +226,8 @@ test("no tap is lost while Send opens", async ({ page }, info) => {
   await openPhone(page, "pending-unproven", "light", "", info.project.name.startsWith("android") ? "android" : "ios");
   await page.getByTestId("tab-money").tap();
   await page.getByTestId("money-send").waitFor();
-  const { presses, lost } = await pressesAsSendOpens(page, "money-send", 1_500);
-  expect(presses).toBeGreaterThan(50);
+  const { frames, lost } = await pressesAsSendOpens(page, "money-send", 1_500);
+  expect(frames).toBeGreaterThanOrEqual(20);
   expect(lost).toEqual([]);
 });
 

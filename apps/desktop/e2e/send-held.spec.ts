@@ -246,8 +246,8 @@ test("the first press while Send opens counts", async ({ page }) => {
 test("no press is lost while Send opens", async ({ page }) => {
   await page.goto(fixtureUrl("pending-unproven", "light"));
   await page.getByTestId("sidebar-pay").waitFor();
-  const { presses, lost } = await pressesAsSendOpens(page, "sidebar-pay", 1_500);
-  expect(presses).toBeGreaterThan(50);
+  const { frames, lost } = await pressesAsSendOpens(page, "sidebar-pay", 1_500);
+  expect(frames).toBeGreaterThanOrEqual(20);
   expect(lost).toEqual([]);
 });
 
