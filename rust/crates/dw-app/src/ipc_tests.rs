@@ -3018,6 +3018,22 @@ fn a_grant_is_issued_for_the_payment_it_names() {
     demo.err("authorize", with(&Value::Null), "invalid_argument");
     let set = json!({ "purposes": [purpose], "walletId": null, "credential": device });
     demo.err("authorize_set", set, "invalid_argument");
+
+    // So is a payment to oneself, and more payments at once than can be kept apart.
+    let myself = json!({
+        "kind": "contact", "identity": me, "contact": me, "credits": "900", "source": "platform",
+    });
+    demo.err("authorize", authorize(myself), "invalid_argument");
+    let most = dw_engine::platform::PlatformPayment::MOST;
+    for (count, refusal) in [
+        (most, "app.device_unlock_not_protected"),
+        (most + 1, "invalid_argument"),
+    ] {
+        let set = json!({
+            "purposes": vec![&purpose; count], "walletId": wallet, "credential": device,
+        });
+        demo.err("authorize_set", set, refusal);
+    }
 }
 
 /// After a refused switch: the window, its session, its drafts and the

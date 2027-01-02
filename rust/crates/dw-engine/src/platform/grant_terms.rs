@@ -6,7 +6,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use super::errors::{IdentityError, PlatformError};
+use super::errors::PlatformError;
 use super::flows::FlowKind;
 use super::payment_locks::Pair;
 use super::payments::PaymentSource;
@@ -29,6 +29,10 @@ enum Terms {
 }
 
 impl PlatformPayment {
+    /// How many grants can be issued for a payment at once: each more revokes the
+    /// oldest.
+    pub const MOST: usize = 256;
+
     /// `contact_pay` of `credits` by `identity` to `contact` from `source`.
     pub fn contact(
         identity: &str,
@@ -38,7 +42,9 @@ impl PlatformPayment {
     ) -> Result<Self, PlatformError> {
         let pair = (parse_identity(identity)?, parse_identity(contact)?);
         if pair.0 == pair.1 {
-            return Err(PlatformError::Identity(IdentityError::NotFound));
+            return Err(PlatformError::InvalidArgument {
+                detail: "a payment to oneself".into(),
+            });
         }
         Ok(Self::to_contact(pair, credits, source))
     }
@@ -49,6 +55,13 @@ impl PlatformPayment {
             credits,
             source,
         })
+    }
+
+    /// The balance that pays.
+    fn source(&self) -> PaymentSource {
+        match self.0 {
+            Terms::Contact { source, .. } => source,
+        }
     }
 
     /// The flow that makes the payment.
@@ -66,11 +79,9 @@ struct Bound {
     payment: PlatformPayment,
 }
 
-/// The newest [`KEPT`] grants issued for a payment; an older one is revoked.
+/// The newest [`PlatformPayment::MOST`] grants issued for a payment; an older one is revoked.
 #[derive(Default)]
 pub(crate) struct GrantTerms(Mutex<Vec<Bound>>);
-
-const KEPT: usize = 256;
 
 impl GrantTerms {
     fn bound(&self) -> std::sync::MutexGuard<'_, Vec<Bound>> {
@@ -86,7 +97,7 @@ impl GrantTerms {
             wallet,
             payment,
         });
-        (all.len() > KEPT).then(|| all.remove(0).grant)
+        (all.len() > PlatformPayment::MOST).then(|| all.remove(0).grant)
     }
 
     /// `platform.grant_invalid` unless `grant` was issued for `payment` of
@@ -104,10 +115,16 @@ impl GrantTerms {
         Err(PlatformError::GrantInvalid)
     }
 
-    /// Whether each of `grants` was issued for a payment of `wallet`.
-    pub(crate) fn all_named(&self, wallet: WalletId, grants: &[String]) -> bool {
+    /// Whether each of `grants` was issued for a payment of `wallet` from `source`.
+    pub(crate) fn all_pay_from(
+        &self,
+        wallet: WalletId,
+        source: PaymentSource,
+        grants: &[String],
+    ) -> bool {
         let bound = self.bound();
-        (grants.iter()).all(|g| bound.iter().any(|b| b.grant == *g && b.wallet == wallet))
+        let pays = |b: &Bound| b.wallet == wallet && b.payment.source() == source;
+        (grants.iter()).all(|g| bound.iter().any(|b| b.grant == *g && pays(b)))
     }
 
     /// Whether `flow` may redeem `grants`: none was issued for a payment another

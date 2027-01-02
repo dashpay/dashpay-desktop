@@ -94,7 +94,7 @@ impl Fixture {
         self.approve_from(grant, to, credits, PaymentSource::Platform);
     }
 
-    fn approve_from(&self, grant: &str, to: u8, credits: u64, source: PaymentSource) {
+    pub(super) fn approve_from(&self, grant: &str, to: u8, credits: u64, source: PaymentSource) {
         let payment = PlatformPayment::contact(&b58(ME), &b58(to), credits, source).unwrap();
         (self.session).bind_platform_grant(self.wallet, grant, payment);
     }
@@ -801,12 +801,14 @@ fn a_payout_takes_only_the_grant_issued_for_it() {
 fn a_shielded_flow_lease_fails_closed_at_the_platform_signer() {
     let f = fixture(false);
     let (net, _) = f.funded(DASH);
+    let grant = f.op_grant(4 * debit());
+    f.approve_from(&grant, BOB, PAY, PaymentSource::Shielded);
     let lease = f
         .engine
         .block_on(f.session.begin_flow(
             f.wallet,
             FlowKind::ContactPayFromBalance,
-            vec![f.op_grant(4 * debit())],
+            vec![grant],
             Some(PaymentSource::Shielded),
         ))
         .unwrap();

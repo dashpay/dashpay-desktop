@@ -2069,6 +2069,9 @@ async fn authorize_specs(
             _ => Ok(None),
         })
         .collect::<Result<Vec<_>, _>>()?;
+    if pays.iter().flatten().count() > PlatformPayment::MOST {
+        return Err(AppError::invalid_argument("too many payments at once"));
+    }
     let credential = credential
         .resolve(state, &session, &purposes, words.as_ref())
         .await?;

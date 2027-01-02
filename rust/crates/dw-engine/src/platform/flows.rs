@@ -356,12 +356,13 @@ impl NetworkSession {
                 return Err(PlatformError::GrantInvalid);
             }
             (FlowKind::AcceptAndPay, None | Some(PaymentSource::Core)) => {}
-            (FlowKind::ContactPayFromBalance, Some(PaymentSource::Shielded)) => {}
-            (FlowKind::ContactPayFromBalance, Some(PaymentSource::Platform))
-                if super::contact_payout::refuse_on_mainnet(self).is_ok() =>
+            (FlowKind::ContactPayFromBalance, Some(source))
+                if source == PaymentSource::Shielded
+                    || (source == PaymentSource::Platform
+                        && super::contact_payout::refuse_on_mainnet(self).is_ok()) =>
             {
                 self.check_funds_gate(wallet_id, flow)?;
-                if !self.platform.grant_terms.all_named(wallet_id, &grants) {
+                if !(self.platform.grant_terms).all_pay_from(wallet_id, source, &grants) {
                     return Err(PlatformError::GrantInvalid);
                 }
             }
