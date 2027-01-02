@@ -2066,6 +2066,13 @@ impl NetworkSession {
                     .store(generation + 1, Ordering::Release);
                 if let Err(error) = session.rebuild_spv(&manager).await {
                     session.rebroadcast_replay.store(0, Ordering::Release);
+                    // The same run may be asked about again.
+                    if let Ok(live) = session.live() {
+                        live.rebroadcast_rebuild.send_if_modified(|requested| {
+                            *requested = 0;
+                            false
+                        });
+                    }
                     session.sink.emit(EngineEvent::Notice {
                         network: Some(session.network.clone()),
                         code: NoticeCode::SpvError,
@@ -2079,6 +2086,10 @@ impl NetworkSession {
     }
 
     async fn rebuild_spv(&self, manager: &Manager) -> Result<(), EngineError> {
+        #[cfg(test)]
+        if self.hand_over.rebuild_fails.swap(false, Ordering::SeqCst) {
+            return Err(crate::send::SendFailure::NoPeers.into());
+        }
         if let Err(error) = self.stop_spv_inner(manager).await {
             tracing::debug!(%error, "joining SPV teardown before restarting");
             manager.spv().stop().await?;
