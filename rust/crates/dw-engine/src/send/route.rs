@@ -498,6 +498,8 @@ impl RouteAutoRuntime {
 /// A step 2 handed to the network.
 struct Handed {
     of: AutoKey,
+    /// When the hand-off began ([`crate::platform::abandoned_payment::Answers::now`]).
+    since: u64,
     /// The network took it, also after the hand-off ended without an answer.
     accepted: bool,
     heard: Arc<tokio::sync::Notify>,
@@ -2125,6 +2127,7 @@ impl NetworkSession {
         self.route_auto.refused.lock().unwrap().remove(&key);
         let handed = Handed {
             of: key.clone(),
+            since: self.hub.answers.now(),
             accepted: false,
             heard: Arc::default(),
         };
@@ -2200,7 +2203,9 @@ impl NetworkSession {
             self.route_store_answer(wallet, id, &id_of, answer, By::HandOff)
                 .await;
             if answer == Answer::Taken {
-                self.note_answered(txid, vec![wallet]).await;
+                let came = (self.route_auto.handed.lock().unwrap().get(&txid)).map(|h| h.since);
+                self.note_answered(txid, vec![wallet], came.unwrap_or(0))
+                    .await;
             }
         }
         // Accepted while that was stored; from the drop on, a late acceptance
@@ -2235,14 +2240,14 @@ impl NetworkSession {
 
     pub(crate) fn attach_accepted(self: &Arc<Self>) {
         let (weak, rt) = (Arc::downgrade(self), self.rt.clone());
-        self.hub.attach_accepted(Box::new(move |txid| {
+        self.hub.attach_accepted(Box::new(move |txid, came| {
             let weak = weak.clone();
             rt.spawn(async move {
                 if let Some(session) = weak.upgrade() {
                     if let Ok(manager) = session.manager() {
                         let wallets = manager.wallet_ids().await.into_iter();
                         let wallets = wallets.map(WalletId).collect();
-                        session.note_answered(txid, wallets).await;
+                        session.note_answered(txid, wallets, came).await;
                     }
                     session.route_accepted(txid).await;
                 }

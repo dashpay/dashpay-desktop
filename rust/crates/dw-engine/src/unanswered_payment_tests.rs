@@ -67,12 +67,29 @@ impl Wallet {
     }
 
     /// A peer that `tx` was not sent to announces it.
-    fn answers(&self, tx: &Transaction) {
+    fn announced(&self, tx: &Transaction) {
         let answer = dash_spv::SyncEvent::TransactionBroadcastResult {
             txid: tx.txid(),
             result: dash_spv::BroadcastResult::Accepted { relayed_by: 1 },
         };
         dash_spv::EventHandler::on_sync_event(&*self.session().hub, &answer);
+    }
+
+    /// The same, and `meanwhile` runs between that and its note.
+    fn announced_while(&self, tx: &Transaction, meanwhile: impl FnOnce()) {
+        let held = Arc::new(crate::coins::TestPause::default());
+        *self.session().hub.pause_answer.lock().unwrap() = Some(Arc::clone(&held));
+        self.announced(tx);
+        assert!(held.wait_reached(std::time::Duration::from_secs(20)));
+        meanwhile();
+        held.release.notify_one();
+        eventually("it is through", || {
+            held.done.load(std::sync::atomic::Ordering::SeqCst)
+        });
+    }
+
+    fn answers(&self, tx: &Transaction) {
+        self.announced(tx);
         eventually("the answer is kept", || {
             let kept = self.setting(&answered_key(tx.txid()));
             kept.is_some_and(|kept| kept.starts_with('1'))
@@ -406,6 +423,106 @@ fn an_answer_before_the_sync_follows_still_counts() {
     }
 }
 
+/// An answer that came before the block was replaced is no answer since, however late the
+/// app gets to it. It asks until the next one, or until the payment is in a block.
+#[test]
+fn an_answer_noted_after_a_replaced_block_counts_from_when_it_came() {
+    for change in [true, false] {
+        for answered in [true, false] {
+            let when = format!("change {change}, answered {answered}");
+            let wallet = Wallet::new();
+            let first = wallet.mined_after_a_start(change);
+            wallet.announced_while(&first, || {
+                wallet.replaces_the_last_block();
+                wallet.taken_back(&first, false, &when);
+            });
+            wallet.assert_asked_now(&[&first], &format!("{when}: it came before"));
+            wallet.start();
+            wallet.stands(&first, false, false, &when);
+            wallet.assert_asked_now(&[&first], &format!("{when}: after a start"));
+            if answered {
+                wallet.announced_while(&first, || ());
+            } else {
+                wallet.in_the_next_block(&first);
+                wallet.scan();
+            }
+            wallet.stands(&first, !answered, answered, &when);
+            wallet.assert_asked_now(&[], &format!("{when}: over"));
+            wallet.saves_headers();
+            wallet.start();
+            wallet.stands(&first, !answered, answered, &when);
+            wallet.assert_asked_now(&[], &format!("{when}: over, after a start"));
+        }
+    }
+}
+
+/// An answer ends before its note, which then is none, or after it: never in between.
+#[test]
+fn no_answer_ends_while_it_is_noted() {
+    use crate::platform::abandoned_payment::Answers;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let (answers, over) = (
+        Arc::new(Answers::default()),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (txid, other) = (
+        Txid::from_byte_array([1; 32]),
+        Txid::from_byte_array([2; 32]),
+    );
+    let came = answers.now();
+    let ending = answers.unless_ended(txid, came, || {
+        let (ends, done) = (Arc::clone(&answers), Arc::clone(&over));
+        let ending = std::thread::spawn(move || {
+            ends.end([txid].into_iter());
+            done.store(true, SeqCst);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!over.load(SeqCst), "it waits");
+        ending
+    });
+    ending.expect("nothing ended before").join().unwrap();
+    assert!(over.load(SeqCst));
+    assert!(answers.unless_ended(txid, came, || ()).is_none());
+    assert!(
+        answers.unless_ended(other, came, || ()).is_some(),
+        "only its own"
+    );
+    assert!(
+        answers.unless_ended(txid, answers.now(), || ()).is_some(),
+        "since"
+    );
+}
+
+/// Where it can't be stored that an answer is over, the payment stays in its block until it
+/// can.
+#[test]
+fn a_replaced_block_is_looked_at_again_where_the_end_of_an_answer_is_not_stored() {
+    let wallet = Wallet::new();
+    let first = wallet.mined_after_a_start(false);
+    wallet.saves_headers();
+    wallet.start();
+    wallet.scan();
+    wallet.stands(&first, true, true, "started");
+    let session = wallet.session();
+    let db = || rusqlite::Connection::open(session.data_dir().join(dw_appdb::APP_DB_FILE)).unwrap();
+    let refused = "CREATE TRIGGER refused BEFORE INSERT ON settings_kv
+         WHEN substr(NEW.key, 1, 9) = 'answered:'
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;";
+    db().execute_batch(refused).unwrap();
+    let chain = [(
+        wallet.tip.get(),
+        dashcore::BlockHash::from_byte_array([0xff; 32]),
+    )];
+    super::super::own_spend_disk_tests::header_chain(&session, &chain);
+    let settle = || wallet.engine.block_on(session.settle_fork_marks(wallet.id));
+    settle();
+    wallet.stands(&first, true, true, "not stored");
+    db().execute_batch("DROP TRIGGER refused").unwrap();
+    settle();
+    wallet.stands(&first, false, false, "stored");
+    wallet.assert_asked_now(&[&first], "stored");
+}
+
 /// The headers show it, and then the sync follows and finds the payment in another block:
 /// nothing is asked any more, with no answer and nothing done, also after a start.
 #[test]
@@ -489,8 +606,10 @@ fn another_look_at_an_earlier_replaced_block_asks_at_most_once_more() {
     );
     let looks_at = |block| {
         let (session, id, txid) = (wallet.session(), wallet.id, first.txid());
+        let answers = Arc::clone(&session.hub.answers);
         let over = session.appdb_op(move |db| {
-            crate::platform::abandoned_payment::answers_over(db, id, [(txid, block)], false)
+            use crate::platform::abandoned_payment::answers_over;
+            answers_over(db, &answers, id, [(txid, block)], false)
         });
         for (key, value) in wallet.engine.block_on(over).unwrap() {
             wallet.set(key, value.as_deref());
@@ -894,7 +1013,8 @@ fn an_answer_is_noted_for_each_wallet_by_itself() {
     );
     db().execute_batch(&trigger).unwrap();
     let of = vec![others[0], wallet.id, others[1]];
-    wallet.engine.block_on(session.note_answered(txid, of));
+    let noted = session.note_answered(txid, of, session.hub.answers.now());
+    wallet.engine.block_on(noted);
     let noted = |id: WalletId| {
         let live = session.live().unwrap();
         let kept = live.appdb.setting(&id.to_string(), &answered_key(txid));

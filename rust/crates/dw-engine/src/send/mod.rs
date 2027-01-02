@@ -2984,6 +2984,7 @@ impl TxDraft {
             return Err(e);
         }
         drop(paying);
+        let came = self.session.hub.answers.now();
         let (mut outcome, mut next) = match &prepared.lease {
             Some((lease, artifact)) => {
                 self.fenced(
@@ -3026,7 +3027,8 @@ impl TxDraft {
         if next == Phase::Sent
             && let Ok(txid) = prepared.summary.txid.parse()
         {
-            self.session.note_answered(txid, vec![self.wallet_id]).await;
+            let payers = vec![self.wallet_id];
+            self.session.note_answered(txid, payers, came).await;
         }
         if next == Phase::Sent
             && let Some(asks) = &prepared.asks

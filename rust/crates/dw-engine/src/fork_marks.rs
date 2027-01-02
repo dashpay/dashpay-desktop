@@ -345,6 +345,12 @@ impl ForkMarker {
         }
     }
 
+    /// The session's, or none's once that is over.
+    pub(crate) fn answers(&self) -> std::sync::Arc<crate::platform::abandoned_payment::Answers> {
+        let hub = self.hub.upgrade();
+        hub.map_or_else(Default::default, |hub| std::sync::Arc::clone(&hub.answers))
+    }
+
     fn appdb(&self) -> Result<std::sync::Arc<AppDb>, String> {
         self.appdb
             .upgrade()
@@ -382,7 +388,8 @@ impl ForkMarker {
                 |t: &Txid, b: &BlockHash| marked.get(t).is_some_and(|m| m.block == Some(*b));
             let anew = marks.iter().filter(|(txid, block)| !known(txid, block));
             let anew = anew.chain(&spent).map(|(txid, block)| (*txid, *block));
-            crate::platform::abandoned_payment::answers_over(&appdb, WalletId(wallet), anew, true)
+            let (id, answers) = (WalletId(wallet), self.answers());
+            crate::platform::abandoned_payment::answers_over(&appdb, &answers, id, anew, true)
         })()
         .map_err(|e| format!("reading what was answered above a fork: {e}"))?;
         if marks.is_empty() && over.is_empty() {

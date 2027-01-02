@@ -716,7 +716,7 @@ pub(crate) struct SessionHub {
     /// Runs on each SPV peers 0 -> >0 transition: the recorded sweep
     /// chunks are sent again (`coinjoin`); unset in hub-only tests.
     peers_up: OnceLock<Box<dyn Fn() + Send + Sync>>,
-    accepted: OnceLock<Box<dyn Fn(Txid) + Send + Sync>>,
+    accepted: OnceLock<Box<dyn Fn(Txid, u64) + Send + Sync>>,
     look_again: Mutex<HashSet<(WalletId, u32)>>,
     /// The wallets whose balances a funding's temporary locks lower
     /// ([`Self::hold_balance`]).
@@ -1089,6 +1089,7 @@ pub(crate) struct SessionHub {
     /// detection and again under the write lock
     /// (`NetworkSession::drop_dead_unmined`).
     truncations: std::sync::atomic::AtomicU64,
+    pub(crate) answers: Arc<crate::platform::abandoned_payment::Answers>,
     /// Each wallet's block-spend observations as the last fork check read
     /// them from key-wallet ([`Self::detect_truncation`]). Only a fork
     /// takes one away above key-wallet's finality boundary.
@@ -1511,6 +1512,7 @@ impl SessionHub {
             truncating: Mutex::new(()),
             rescan_cancels: std::sync::atomic::AtomicU64::new(0),
             truncations: std::sync::atomic::AtomicU64::new(0),
+            answers: Arc::default(),
             observed_spends: Mutex::new(HashMap::new()),
             unloaded: Mutex::new(HashSet::new()),
             abandon_batches: Mutex::new(HashMap::new()),
@@ -2046,7 +2048,7 @@ impl SessionHub {
 
     /// Sets what hears of each transaction of this wallet's the network took
     /// (once).
-    pub(crate) fn attach_accepted(&self, run: Box<dyn Fn(Txid) + Send + Sync>) {
+    pub(crate) fn attach_accepted(&self, run: Box<dyn Fn(Txid, u64) + Send + Sync>) {
         let _ = self.accepted.set(run);
     }
 
@@ -4417,6 +4419,8 @@ impl EventHandler for SessionHub {
     /// wallet as well: a payment to no loaded wallet's address raises no
     /// wallet event (#828).
     fn on_sync_event(&self, event: &SyncEvent) {
+        // Here, not where the answer is noted: a block of the payment can be replaced until then.
+        let came = self.answers.now();
         if let SyncEvent::InstantLockReceived {
             instant_lock,
             validated: true,
@@ -4435,7 +4439,7 @@ impl EventHandler for SessionHub {
         } = event
             && let Some(run) = self.accepted.get()
         {
-            run(*txid);
+            run(*txid, came);
         }
     }
 

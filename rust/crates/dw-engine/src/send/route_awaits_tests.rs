@@ -38,7 +38,8 @@ impl Fixture {
     }
 
     fn gets_an_answer(&self, txid: Txid) {
-        let noted = self.session.note_answered(txid, vec![self.wallet]);
+        let came = self.session.hub.answers.now();
+        let noted = (self.session).note_answered(txid, vec![self.wallet], came);
         self.engine.block_on(noted);
     }
 

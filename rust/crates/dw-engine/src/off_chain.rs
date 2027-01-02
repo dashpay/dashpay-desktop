@@ -703,8 +703,9 @@ impl Closed<'_> {
         })
         .await?
         .map_err(|e| EngineError::Storage(format!("what spent the coins there: {e}")))?;
+        let answers = self.forks.answers();
         let over = move |db: &AppDb| {
-            let over = answers_over(db, wallet, spent, false)?;
+            let over = answers_over(db, &answers, wallet, spent, false)?;
             db.set_settings_durable(&wallet.to_string(), &as_settings(&over))
         };
         appdb_job(Arc::clone(self.appdb), over).await?;
@@ -739,7 +740,8 @@ impl Closed<'_> {
         let scope = wallet.to_string();
         let local = local_scope(&scope);
         let replaced = records.clone();
-        let over = move |db: &AppDb| answers_over(db, wallet, replaced, false);
+        let answers = self.forks.answers();
+        let over = move |db: &AppDb| answers_over(db, &answers, wallet, replaced, false);
         let over = appdb_job(Arc::clone(self.appdb), over).await?;
         let mut more: Vec<_> = (crate::fork_marks::writes(&records, &locked).into_iter())
             .chain(over)
@@ -1067,8 +1069,9 @@ impl NetworkSession {
         };
         let (mut records, mut locked, spent) = (tokio::task::spawn_blocking(read).await?)
             .map_err(|e| EngineError::Storage(format!("the records of replaced blocks: {e}")))?;
+        let answers = Arc::clone(&self.hub.answers);
         let over = move |db: &AppDb| {
-            let over = answers_over(db, wallet, spent, false)?;
+            let over = answers_over(db, &answers, wallet, spent, false)?;
             if !over.is_empty() {
                 db.set_settings_durable(&wallet.to_string(), &as_settings(&over))?;
             }
@@ -1092,8 +1095,9 @@ impl NetworkSession {
         locked.extend(known.iter().filter(|(_, m)| m.locked).map(|(t, _)| *t));
         let mut marks = crate::fork_marks::writes(&records, &locked);
         let (forks, replaced) = (Arc::clone(&live.store.forks), records.clone());
+        let answers = Arc::clone(&self.hub.answers);
         let write = move |db: &AppDb| {
-            marks.extend(answers_over(db, wallet, replaced, false)?);
+            marks.extend(answers_over(db, &answers, wallet, replaced, false)?);
             forks.mark(db, wallet.0, &marks, txids.into_iter())
         };
         appdb_job(Arc::clone(&live.appdb), write).await?;

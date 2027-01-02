@@ -22,7 +22,8 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use dashcore::{Address, BlockHash, OutPoint, ScriptBuf, Transaction, Txid};
 use dpp::address_funds::OrchardAddress;
@@ -129,15 +130,59 @@ pub(crate) fn step_key(txid: Txid) -> String {
     format!("{STEP_PREFIX}{txid}")
 }
 
+/// When the answers to payments ended in this session ([`answers_over`]), however a replaced
+/// block was noticed. Kept until it is over, also while a wallet is closed: one entry for each
+/// payment that was in such a block.
+#[derive(Default)]
+pub(crate) struct Answers {
+    /// How often any did.
+    times: AtomicU64,
+    of: Mutex<HashMap<Txid, u64>>,
+}
+
+impl Answers {
+    fn ended(&self) -> MutexGuard<'_, HashMap<Txid, u64>> {
+        self.of.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The moment an answer comes, for [`Self::unless_ended`]. Waits for nothing.
+    pub(crate) fn now(&self) -> u64 {
+        self.times.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn end(&self, txids: impl Iterator<Item = Txid>) {
+        let mut ended = self.ended();
+        let now = self.times.fetch_add(1, Ordering::SeqCst) + 1;
+        ended.extend(txids.map(|txid| (txid, now)));
+    }
+
+    /// Runs `note` unless the answer to `txid` that came at `came` ended since, and lets
+    /// none end meanwhile: one that ends after it finds what it stored.
+    pub(crate) fn unless_ended<T>(
+        &self,
+        txid: Txid,
+        came: u64,
+        note: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let ended = self.ended();
+        let over = ended.get(&txid).is_some_and(|at| *at > came);
+        (!over).then(note)
+    }
+}
+
 /// The settings that end the answers to those of `replaced` that `wallet` sent, each with the
 /// block the network replaced. One that came since counts, when that block is looked at
-/// another time, unless the payment was in it `again`.
+/// another time, unless the payment was in it `again`. An answer that came before and is not
+/// noted yet won't be (`answers`).
 pub(crate) fn answers_over(
     db: &dw_appdb::AppDb,
+    answers: &Answers,
     wallet: WalletId,
     replaced: impl IntoIterator<Item = (Txid, BlockHash)>,
     again: bool,
 ) -> dw_appdb::Result<Vec<(String, Option<String>)>> {
+    let replaced: Vec<_> = replaced.into_iter().collect();
+    answers.end(replaced.iter().map(|(txid, _)| *txid));
     let scope = wallet.to_string();
     let mut over = Vec::new();
     for (txid, block) in replaced {
@@ -964,12 +1009,14 @@ impl NetworkSession {
     /// The network took `txid`, as dash-spv tells: a peer that it was not handed to
     /// in this run has it, or it was locked or mined. Kept with its sent mark, so
     /// that the next payment to the same recipient doesn't ask about it, also after
-    /// a start. `wallets`: those that sent it.
-    pub(crate) async fn note_answered(&self, txid: Txid, wallets: Vec<WalletId>) {
+    /// a start. `wallets`: those that sent it. `came`: when that was ([`Answers::now`]),
+    /// or earlier. Where a block of the payment was replaced since, it says nothing.
+    pub(crate) async fn note_answered(&self, txid: Txid, wallets: Vec<WalletId>, came: u64) {
         #[cfg(test)]
-        crate::coins::pause_at(&self.hub.pause_answer).await;
+        let held = crate::coins::pause_at(&self.hub.pause_answer).await;
         for wallet in wallets {
-            let noted = self.appdb_op(move |db| {
+            let answers = Arc::clone(&self.hub.answers);
+            let note = move |db: &dw_appdb::AppDb| {
                 let (scope, key) = (wallet.to_string(), answered_key(txid));
                 let kept = db.setting_lossy(&scope, &key)?;
                 let note = kept.as_deref().and_then(Note::read);
@@ -989,6 +1036,9 @@ impl NetworkSession {
                     db.set_setting(&scope, &key, Some(&value))?;
                 }
                 Ok(is_new)
+            };
+            let noted = self.appdb_op(move |db| {
+                (answers.unless_ended(txid, came, || note(db))).unwrap_or(Ok(false))
             });
             match noted.await {
                 Ok(true) => self.hub.pump.mark_history(wallet, Some(&[txid])),
@@ -997,6 +1047,10 @@ impl NetworkSession {
                     tracing::warn!(%wallet, %txid, %error, "that the network took a payment could not be stored");
                 }
             }
+        }
+        #[cfg(test)]
+        if let Some(held) = held {
+            held.done.store(true, std::sync::atomic::Ordering::SeqCst);
         }
     }
 

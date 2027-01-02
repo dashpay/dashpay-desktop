@@ -2104,7 +2104,6 @@ impl NetworkSession {
     /// there. Returns whether any changed.
     pub(crate) async fn settle_fork_marks(&self, wallet: WalletId) -> bool {
         let mut changed: Vec<Txid> = Vec::new();
-        let mut out: Vec<(Txid, dashcore::BlockHash)> = Vec::new();
         let (held, marks) = loop {
             // Before the history and the headers: a mark written from here on stays.
             let marks = (self.live()).map(|live| live.store.forks.seen(wallet.0));
@@ -2127,6 +2126,24 @@ impl NetworkSession {
                     replaced.push(block);
                 }
             }
+            // Stored before the history lets go of the block: where that fails, the next look
+            // finds it again.
+            if !replaced.is_empty() {
+                let out: Vec<_> = replaced.iter().map(|b| (b.0, b.2)).collect();
+                let answers = Arc::clone(&self.hub.answers);
+                let over = move |db: &AppDb| {
+                    use crate::platform::abandoned_payment::answers_over;
+                    let over = answers_over(db, &answers, wallet, out, false)?;
+                    db.set_settings_durable(
+                        &wallet.to_string(),
+                        &crate::tx_actions::as_settings(&over),
+                    )
+                };
+                if let Err(error) = self.appdb_op(over).await {
+                    tracing::warn!(%wallet, %error, "that the answer to a payment is over could not be stored");
+                    replaced.clear();
+                }
+            }
             let demoted = self.on_the_stored_chain(demoted).await;
             let spent = self.on_the_stored_chain(spent).await;
             let settled = (self.hub.history).with_wallet(wallet, |h| {
@@ -2139,7 +2156,6 @@ impl NetworkSession {
                     h.out_of_its_spent_block(&block.0);
                 }
                 changed.extend(replaced.iter().map(|b| b.0));
-                out.extend(replaced.iter().map(|b| (b.0, b.2)));
                 // Another block can have it: looked at again.
                 if !replaced.is_empty() {
                     return false;
@@ -2161,16 +2177,6 @@ impl NetworkSession {
         };
         if changed.is_empty() {
             return false;
-        }
-        if !out.is_empty() {
-            let over = move |db: &AppDb| {
-                use crate::platform::abandoned_payment::answers_over;
-                let over = answers_over(db, wallet, out, false)?;
-                db.set_settings_durable(&wallet.to_string(), &crate::tx_actions::as_settings(&over))
-            };
-            if let Err(error) = self.appdb_op(over).await {
-                tracing::warn!(%wallet, %error, "that the answer to a payment is over could not be stored");
-            }
         }
         self.hub.pump.mark_history(wallet, Some(&changed));
         if let (Ok(marks), Ok(live)) = (marks, self.live()) {

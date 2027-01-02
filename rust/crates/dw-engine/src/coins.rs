@@ -775,7 +775,7 @@ pub(crate) struct CoinFences {
 pub(crate) struct TestPause {
     pub(crate) reached: std::sync::atomic::AtomicBool,
     pub(crate) release: tokio::sync::Notify,
-    /// Set by [`Self::hold_then`] once the held work has run.
+    /// Set once the held work has run: by [`Self::hold_then`], and by what says so.
     pub(crate) done: std::sync::atomic::AtomicBool,
     gate: std::sync::Mutex<()>,
     signal: std::sync::Condvar,
@@ -986,12 +986,13 @@ where
 }
 
 #[cfg(test)]
-pub(crate) async fn pause_at(slot: &std::sync::Mutex<Option<Arc<TestPause>>>) {
-    let pause = slot.lock().unwrap_or_else(|p| p.into_inner()).take();
-    if let Some(pause) = pause {
-        pause.mark_reached();
-        pause.release.notified().await;
-    }
+pub(crate) async fn pause_at(
+    slot: &std::sync::Mutex<Option<Arc<TestPause>>>,
+) -> Option<Arc<TestPause>> {
+    let pause = slot.lock().unwrap_or_else(|p| p.into_inner()).take()?;
+    pause.mark_reached();
+    pause.release.notified().await;
+    Some(pause)
 }
 
 /// UTXO list filter (contract `UtxoFilter`).
