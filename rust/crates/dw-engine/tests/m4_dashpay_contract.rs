@@ -211,6 +211,7 @@ const IMPLEMENTED: &[&str] = &[
     "DashPay.shielded_most",
     "DashPay.shielded_move",
     "DashPay.shielded_move_finish",
+    "DashPay.cancel_move_check",
     "DashPay.shielded_move_dismiss",
     "DashPay.stop_purchase_moves",
     "DashPay.shielded_moves",
@@ -1992,7 +1993,9 @@ fn every_unimplemented_call_returns_not_implemented_with_its_name() {
             dp.platform_shield_quote(WithdrawAmount::All)
                 .await
                 .map(drop),
-            dp.platform_shield(WithdrawAmount::All, s()).await.map(drop),
+            dp.platform_shield(WithdrawAmount::All, s(), None)
+                .await
+                .map(drop),
         ] {
             assert_eq!(refused.unwrap_err().code(), "wallet_not_found");
         }
@@ -2047,6 +2050,7 @@ fn every_unimplemented_call_returns_not_implemented_with_its_name() {
             .await
             .map(drop),
             dp.shielded_move_finish(s(), s(), None).await.map(drop),
+            dp.cancel_move_check(1).map(drop),
             dp.shielded_move_dismiss(s()).await.map(drop),
             dp.stop_purchase_moves(s(), s()).await,
             dp.shielded_moves().await.map(drop),

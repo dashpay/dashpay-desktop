@@ -20,7 +20,7 @@ test.describe("Transfer to Shielded while the wallet's Core sync runs", () => {
     await page.getByTestId("hero-amount").waitFor();
     await openTransfer(page, "coreToShielded");
     await expect(page.getByTestId("transfer-unavailable")).toHaveText(SYNCING);
-    await expect(page.getByTestId("transfer-amount")).toBeDisabled();
+    await expect(page.getByTestId("transfer-amount")).toBeEnabled();
     for (const id of ["transfer-max", "transfer-continue"]) expect(await reasonOf(page, id)).toContain(SYNCING);
     await expect(page.getByTestId("shielded-quote-total")).toHaveCount(0);
   });

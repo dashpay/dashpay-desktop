@@ -23,6 +23,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `DashPay::avatar` | dw-engine/src/platform/profile.rs | `dashpay_avatar` |
 | `DashPay::avatar_upload_available` | dw-engine/src/platform/profile.rs | `dashpay_avatar_upload_available` |
 | `DashPay::cancel_add_token` | dw-engine/src/platform/tokens.rs | `token_add_cancel` |
+| `DashPay::cancel_move_check` | dw-engine/src/platform/shielded.rs | `cancel_move_check` |
 | `DashPay::check_payee` | dw-engine/src/platform/shielded.rs | `check_payee` |
 | `DashPay::contact` | dw-engine/src/platform/contacts.rs | `dashpay_contact` |
 | `DashPay::contact_activity` | dw-engine/src/platform/payments.rs | `contact_activity` |
