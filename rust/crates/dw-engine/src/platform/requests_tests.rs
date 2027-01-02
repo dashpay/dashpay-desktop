@@ -2614,6 +2614,28 @@ fn enabling_keys_builds_on_the_newest_revision_known() {
     assert_eq!(*g.net.add_keys_revisions.lock().unwrap(), [2]);
 }
 
+/// A newer revision once seen stays known for the whole call: older answers that
+/// agree with each other, and with the wallet's own copy, are not signed on.
+/// Nothing is signed until the newer one is read again. Mutant: judge each try
+/// by its own reads.
+#[test]
+fn enabling_keys_never_goes_back_behind_a_revision_it_has_seen() {
+    let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
+    let mut newer = f.net.platform_copy(id(ME)).unwrap();
+    newer.set_revision(1);
+    f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
+    *f.net.identity_heights.lock().unwrap() = VecDeque::from([10, 9, 9, 9]);
+    *f.net.lagging.lock().unwrap() = VecDeque::from([newer]);
+    let grant = f.grant(KEY_UPDATE_CREDITS);
+    assert_eq!(Fixture::code(f.enable_keys(&grant)), "platform.unavailable");
+    assert!(f.net.add_keys_revisions.lock().unwrap().is_empty());
+    assert!(f.unused(&grant));
+
+    f.platform_revision(1);
+    f.enable_keys(&grant).unwrap();
+    assert_eq!(*f.net.add_keys_revisions.lock().unwrap(), [1]);
+}
+
 /// The nonce and the revision are of one state: an identity read later than
 /// the nonce counts only if the nonce is still the same after it. Mutant: take
 /// any identity read at the nonce's height or above.
