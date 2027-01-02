@@ -4,11 +4,11 @@ import { fixtureUrl } from "./helpers";
 
 // A list of values stays with its trigger: a scroll that leaves the trigger in view (a long
 // locale's taller sheet, an option brought into view) keeps it open; keys bring the value they
-// reach into view. Governance ▸ Create proposal's payment count at the window's minimum size, where
+// reach into view. Governance ▸ Create proposal's payment count in the lowest window zooming leaves (#3409), where
 // its sheet scrolls and its list is capped.
 
 async function openCount(page: Page) {
-  await page.setViewportSize({ width: 920, height: 600 });
+  await page.setViewportSize({ width: 920, height: 450 });
   await page.clock.setFixedTime(FIXTURE_NOW);
   await page.goto(fixtureUrl("governance", "light"));
   await page.getByTestId("sidebar-masternodes").click();

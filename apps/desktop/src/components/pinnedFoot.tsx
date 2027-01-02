@@ -166,3 +166,64 @@ export function PinnedFoot({ wanted, opens, children }: { wanted?: boolean; open
   // The same element pinned or not: the focus stays when `wanted` is known only after the sheet has opened.
   return here ? <div ref={foot} className="sheet-foot">{children}</div> : <>{children}</>;
 }
+
+/** What a focused field draws around itself, in px. */
+const FOCUS_RING = 4;
+
+/** Brings `part` of a form out from behind `row`, its buttons that stay in view. The browser leaves it there, as it counts
+ * it as in view. */
+function showAbove(row: HTMLElement, part: Element | undefined) {
+  const body = row.closest(".sheet-body");
+  if (!part || !body?.contains(part) || row.contains(part) || getComputedStyle(row).position !== "sticky") return;
+  const under = part.getBoundingClientRect().bottom + FOCUS_RING - row.getBoundingClientRect().top;
+  if (under > 0) body.scrollTop += Math.ceil(under);
+}
+
+/** The buttons of a form step that only goes on to its review (Cancel and Continue), in view in a low window while the
+ * form scrolls behind them (`.is-staying`, app.css). Never a step that approves or sends: its button would stand ready
+ * beside warnings nobody has scrolled to. What takes the focus, a field that a choice brings and a problem that comes
+ * up are brought out from behind them. */
+export function StayingActions({ className, children }: { className?: string; children: ReactNode }) {
+  const row = useRef<HTMLDivElement>(null);
+  const said = useRef("");
+  const fields = useRef<Set<Element> | null>(null);
+  const staying = usePinsFeet();
+  useLayoutEffect(() => {
+    const el = row.current;
+    const form = el?.parentElement;
+    if (!staying || !el || !form) return;
+    const problems = [...form.querySelectorAll<HTMLElement>(":scope > .form-problem")].filter((p) => p.textContent);
+    const now = problems.map((p) => p.textContent).join("\n");
+    const there = new Set(form.querySelectorAll("input, textarea, select"));
+    const before = fields.current;
+    if (before) showAbove(el, [...there].findLast((field) => !before.has(field)));
+    if (now !== said.current) showAbove(el, problems.at(-1));
+    said.current = now;
+    fields.current = there;
+  });
+  useLayoutEffect(() => {
+    const el = row.current;
+    const body = el?.closest<HTMLElement>(".sheet-body");
+    if (!staying || !el || !body) return;
+    const focused = ({ target }: FocusEvent) => void requestAnimationFrame(() => target instanceof Element && showAbove(el, target));
+    body.addEventListener("focusin", focused);
+    // A window made lower pins the buttons over what was in view: the field in use, else what the form says is wrong.
+    const resized = () => {
+      const form = el.parentElement!;
+      const at = document.activeElement;
+      const problem = [...form.querySelectorAll(":scope > .form-problem")].findLast((p) => p.textContent);
+      showAbove(el, at && form.contains(at) && !el.contains(at) ? at : problem);
+    };
+    const size = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(resized);
+    size?.observe(body);
+    return () => {
+      body.removeEventListener("focusin", focused);
+      size?.disconnect();
+    };
+  }, [staying]);
+  return (
+    <div ref={row} className={`sheet-actions${staying ? " is-staying" : ""}${className ? ` ${className}` : ""}`}>
+      {children}
+    </div>
+  );
+}

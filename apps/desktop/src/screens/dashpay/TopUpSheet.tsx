@@ -18,6 +18,7 @@ import { navigate, useUi } from "../../app/ui";
 import { AmountInput } from "../../components/AmountInput";
 import { DashButton, drawsGlyph, Glyph } from "../../components/basics";
 import { reviewDuffs, takenDuffs } from "../../components/ReviewSummary";
+import { StayingActions } from "../../components/pinnedFoot";
 import { Sheet } from "../../components/sheet";
 import { creditBalance, estimateText } from "../../dashpay/profile";
 import { useCostTable, usePendingTopUps, useTopUpQuote } from "../../dashpay/profileQueries";
@@ -271,12 +272,12 @@ function AmountStep({ flow, walletId, costs, network, amount, discreet }: { flow
         </label>
       )}
       {problemLine}
-      <div className="sheet-actions">
+      <StayingActions>
         <DashButton variant="tintedGray" size="large" type="button" data-dismiss data-testid="topup-cancel" onClick={() => flow.close()}>
           {TOPUP_COPY.amount.cancel}
         </DashButton>
         {next}
-      </div>
+      </StayingActions>
     </form>
   );
 }

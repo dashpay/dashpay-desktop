@@ -15,6 +15,7 @@ import { DashButton } from "../../components/basics";
 import { confirmedFees, payoutFeeCredits, ReviewSummary } from "../../components/ReviewSummary";
 import { usePhoneAmount } from "../../components/phoneAmount";
 import { TransferOutcome } from "../../components/TransferOutcome";
+import { StayingActions } from "../../components/pinnedFoot";
 import { Sheet } from "../../components/sheet";
 import { creditBalance } from "../../dashpay/profile";
 import {
@@ -129,14 +130,14 @@ function FormStep({ flow, walletId, identity, costs, network }: { flow: Withdraw
       <p className="form-problem" id={`${id}-to-problem`} role="alert" data-testid="withdraw-to-problem">
         {toProblem}
       </p>
-      <div className="sheet-actions">
+      <StayingActions>
         <DashButton variant="tintedGray" size="large" type="button" data-testid="withdraw-cancel" data-dismiss onClick={() => flow.close()}>
           {C.form.cancel}
         </DashButton>
         <DashButton variant="filledBlue" size="large" type="submit" data-testid="withdraw-next" disabled={!ready}>
           {C.form.next}
         </DashButton>
-      </div>
+      </StayingActions>
     </form>
   );
 }

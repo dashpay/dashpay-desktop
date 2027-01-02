@@ -3678,7 +3678,9 @@ select.verbatim,
 }
 
 :where(:root:not([data-layout="compact"])) .sheet-body {
-  padding: var(--dw-space-l) var(--dw-layout-page-padding-h) var(--dw-layout-page-padding-h);
+  /* The room under a sheet's last part, which a pinned foot covers. */
+  --sheet-end: var(--dw-layout-page-padding-h);
+  padding: var(--dw-space-l) var(--dw-layout-page-padding-h) var(--sheet-end);
   overflow: auto;
 }
 
@@ -5608,8 +5610,8 @@ select.verbatim,
   flex-direction: column;
   flex-shrink: 0;
   gap: var(--dw-space-l);
-  margin: calc(-1 * var(--dw-space-l)) calc(-1 * var(--dw-layout-page-padding-h)) calc(-1 * var(--dw-layout-page-padding-h));
-  padding: var(--dw-space-l) var(--dw-layout-page-padding-h) var(--dw-layout-page-padding-h);
+  margin: calc(-1 * var(--dw-space-l)) calc(-1 * var(--dw-layout-page-padding-h)) calc(-1 * var(--sheet-end));
+  padding: var(--dw-space-l) var(--dw-layout-page-padding-h) var(--sheet-end);
 }
 
 /* Not pinned, its parts are the sheet's own. */
@@ -5638,7 +5640,7 @@ select.verbatim,
 /* What follows it (a list of earlier withdrawals) keeps its own place, the form's gap below: at the end of the review
    it stands right below the sheet's edge. */
 .mg-sheet-body .pinned-foot:not(:last-child) {
-  bottom: calc(var(--dw-layout-form-field-gap) - var(--dw-layout-page-padding-h));
+  bottom: calc(var(--dw-layout-form-field-gap) - var(--sheet-end));
   margin-bottom: 0;
   padding-bottom: 0;
 }
@@ -5647,12 +5649,12 @@ select.verbatim,
   box-shadow: 0 -1px 0 var(--dw-role-separator), 0 var(--dw-layout-form-field-gap) 0 var(--dw-role-card);
 }
 
-/* Not in a window so low that it would leave the rest no room. */
-@media (min-height: 480px) {
+/* Not in a window so low that it would leave the rest no room. The smallest the app is made for is 450. */
+@media (min-height: 440px) {
   .pinned-foot {
     position: sticky;
     /* From inside the sheet's padding, which it covers. */
-    bottom: calc(-1 * var(--dw-layout-page-padding-h));
+    bottom: calc(-1 * var(--sheet-end));
     z-index: var(--z-raised);
   }
 
@@ -5666,6 +5668,137 @@ select.verbatim,
   .sheet-body[data-above] {
     -webkit-mask-image: linear-gradient(transparent, black var(--dw-space-xxxl));
     mask-image: linear-gradient(transparent, black var(--dw-space-xxxl));
+  }
+}
+
+/* A low window on a computer (the smallest, or one zoomed in): a sheet stands closer to the window's edges and its
+   parts closer together, so that an ordinary payment is in view whole, from its amount to its buttons. No text gets
+   smaller and no button lower. Each step starts where the looser one no longer holds that payment. */
+@media (max-height: 680px) {
+  :root:not([data-layout="compact"], [data-os="ios"], [data-os="android"]) {
+    .sheet-scrim {
+      padding-block: var(--dw-space-m);
+      padding-inline: calc(var(--dw-space-m) + var(--shell-content-left)) var(--dw-space-m);
+    }
+
+    .sheet-header {
+      min-height: 48px;
+    }
+
+    .sheet-body {
+      gap: var(--dw-space-sm);
+      --sheet-end: var(--dw-space-m);
+      padding-block: var(--dw-space-sm) var(--sheet-end);
+    }
+
+    .sheet .mg-sheet-footer:not(.mg-sheet-footer-sticky) {
+      padding-block: var(--dw-space-s) 0;
+    }
+
+    /* A form step's buttons stay in view, the form scrolls behind them (components/pinnedFoot.tsx StayingActions). */
+    .sheet-actions.is-staying {
+      position: sticky;
+      bottom: calc(-1 * var(--sheet-end));
+      z-index: var(--z-raised);
+      margin-block: calc(-1 * var(--dw-space-sm)) calc(-1 * var(--sheet-end));
+      padding-block: var(--dw-space-sm) var(--sheet-end);
+      background: linear-gradient(transparent, var(--dw-role-card) var(--dw-space-sm));
+    }
+
+    .confirm {
+      gap: var(--dw-space-s);
+    }
+
+    .confirm > .pinned-foot,
+    .sheet-body > .sheet-credential.pinned-foot {
+      gap: var(--dw-space-s);
+      margin-top: calc(-1 * var(--dw-space-s));
+      padding-top: var(--dw-space-s);
+    }
+  }
+}
+
+@media (max-height: 580px) {
+  :root:not([data-layout="compact"], [data-os="ios"], [data-os="android"]) {
+    .sheet-scrim {
+      padding-block: var(--dw-space-xs);
+    }
+
+    .sheet-header {
+      min-height: 44px;
+    }
+
+    .sheet-body {
+      --sheet-end: var(--dw-space-s);
+      padding-top: var(--dw-space-xs);
+    }
+
+    .confirm {
+      gap: var(--dw-space-xs);
+    }
+
+    [data-testid="transfer-body"] .topup-form {
+      gap: var(--dw-space-xxs);
+    }
+
+    /* A code to scan is whole on the screen: as large as what stands above it leaves room for, 176 px at least. */
+    .receive-columns > .receive-card :is(.qr, .qr-placeholder) {
+      max-width: max(176px, 100vh - 268px);
+      max-height: max(176px, 100vh - 268px);
+    }
+
+    .page-receive .top-intro {
+      padding-block: var(--dw-space-s) var(--dw-space-sm);
+    }
+
+    .page-receive .receive-selector {
+      margin-bottom: var(--dw-space-sm);
+    }
+
+    .receive-columns > .receive-card {
+      gap: var(--dw-space-s);
+      padding-top: var(--dw-space-m);
+    }
+
+    .confirm > .detail-list > .detail-row,
+    .topup-quote > .detail-row {
+      padding-block: var(--dw-space-xxs);
+    }
+
+    .confirm > .pinned-foot {
+      gap: var(--dw-space-xs);
+      margin-top: calc(-1 * var(--dw-space-xs));
+      padding-top: var(--dw-space-xs);
+    }
+
+    /* A review's passphrase step has its two buttons side by side, as the review had its own. */
+    .sheet-credential.pinned-foot > .grant-in-place:has(> .secret-form) {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: var(--dw-space-s) var(--dw-space-m);
+
+      > * {
+        grid-column: 1 / -1;
+      }
+
+      > .secret-form {
+        display: contents;
+
+        > * {
+          grid-column: 1 / -1;
+        }
+
+        > .dash-button[type="submit"] {
+          order: 2;
+          grid-column: 2;
+        }
+      }
+
+      > .sheet-actions:last-child {
+        order: 1;
+        grid-column: 1;
+      }
+    }
   }
 }
 
@@ -12150,9 +12283,9 @@ details[open]:not(.row-menu) > summary::before,
 
 /* Down to the sheet's edge: nothing shows below it. A tablet draws the PIN step there. */
 :root:not([data-layout="compact"], [data-os="ios"], [data-os="android"]) .sheet .mg-sheet-footer-sticky {
-  bottom: calc(-1 * var(--dw-layout-page-padding-h));
-  margin-bottom: calc(-1 * var(--dw-layout-page-padding-h));
-  padding-bottom: calc(2 * var(--dw-layout-page-padding-h));
+  bottom: calc(-1 * var(--sheet-end));
+  margin-bottom: calc(-1 * var(--sheet-end));
+  padding-bottom: calc(var(--sheet-end) + var(--dw-layout-page-padding-h));
 }
 
 /* The passphrase, with the step's messages, rides in the sticky footer, on its own row above the

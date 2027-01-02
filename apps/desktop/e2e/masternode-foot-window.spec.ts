@@ -26,12 +26,12 @@ const ALL: MasternodeSheet[] = [
 ];
 const named = (name: string) => ALL.find((s) => s.name === name)!;
 
-// On these one of the parts used to stand below the edge.
+// On these one of the parts used to stand below the edge. They are longer than the lowest window zooming leaves (#3409).
 const LONG = ["a username vote", "a key change", "Create a proposal", "a rewards withdrawal", "a shared masternode's Dissolve", "a shared masternode's key change", "a shared session's maintenance approval", "all withdrawals"];
 
-async function open(page: Page, sheet: MasternodeSheet, extra = "") {
+async function open(page: Page, sheet: MasternodeSheet, extra = "", height = 600) {
   await page.clock.setFixedTime(FIXTURE_NOW);
-  await page.setViewportSize({ width: 920, height: 600 });
+  await page.setViewportSize({ width: 920, height });
   await page.goto(fixtureUrl(sheet.scenario, "light", extra));
   await page.getByTestId("toolbar").waitFor();
   const target = await sheet.go(page);
@@ -62,13 +62,13 @@ const foot = (body: ReturnType<Page["locator"]>) =>
     };
   });
 
-for (const sheet of ALL)
-  test(`${sheet.name}: the passphrase and the buttons stand in view from the top, and stay as the passphrase is typed`, async ({ page }) => {
-    const { body, field } = await open(page, sheet);
+for (const { sheet, height } of ALL.flatMap((sheet) => [600, ...(LONG.includes(sheet.name) ? [450] : [])].map((height) => ({ sheet, height }))))
+  test(`${sheet.name}, ${height} high: the passphrase and the buttons stand in view from the top, and stay as the passphrase is typed`, async ({ page }) => {
+    const { body, field } = await open(page, sheet, "", height);
     await expect(field).toBeVisible();
     await body.evaluate((b) => void (b.scrollTop = 0));
     const top = await foot(body);
-    if (LONG.includes(sheet.name)) expect(top.left, "longer than its window").toBeGreaterThan(10);
+    if (height === 450) expect(top.left, "longer than its window").toBeGreaterThan(10);
     expect(top.places.length, "the passphrase and a button").toBeGreaterThan(1);
     expect(top.missed, "at its top").toEqual([]);
     // The registration's wizard keeps its own footer.

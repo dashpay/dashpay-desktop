@@ -19,6 +19,7 @@ import { Chip, DashButton, drawsGlyph, Glyph, Icon, VisuallyHidden } from "../co
 import { FiatLine, useFiat } from "../fiat/rates";
 import { phoneFee, phoneFeeAtMost } from "./pay/form";
 import { SheetErrorBoundary } from "../components/ErrorBoundary";
+import { StayingActions } from "../components/pinnedFoot";
 import { Sheet } from "../components/sheet";
 import { useDismiss, useMeasure } from "../components/sheetPopover";
 import { fieldAmount, useDisplay } from "../format/display";
@@ -1004,14 +1005,14 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
       {pools.rescanHold && isCoreRoute(route) && <RescanHoldAction before={() => t.close()} />}
       {route === "coreToPlatform" && mixing && mixing.state !== "idle" && <div className="card-actions"><DashButton variant="tintedBlue" size="small" data-testid="transfer-pause-mixing" disabled={pause.busy} onClick={() => void pause.run("stop")}>{tr("transfer.pauseMixing")}</DashButton></div>}
       {pause.problem && <p className="form-problem" role="alert">{pause.problem}</p>}
-      <div className="sheet-actions transfer-amount-actions">
+      <StayingActions className="transfer-amount-actions">
         <DashButton variant="tintedGray" size="large" type="button" data-testid="transfer-cancel" onClick={() => t.close()}>
           {T.cancel}
         </DashButton>
         <DashButton variant="filledBlue" size="large" type="submit" data-testid="transfer-continue" disabled={!ready} why={continueWhy} whyId={why ? `${id}-why` : problem ? `${id}-fee` : undefined}>
           {T.continue}
         </DashButton>
-      </div>
+      </StayingActions>
     </form>
   );
 }
@@ -1125,14 +1126,14 @@ function WholeBalanceForm({ t, pools, why, network, walletId }: { t: TransferMod
         {sentBack && refusal && " "}
         {blocked ? "" : (refusal ?? (sentBack ? "" : q ? moveFeeLine(q) : T.quoting))}
       </p>
-      <div className="sheet-actions">
+      <StayingActions>
         <DashButton variant="tintedGray" size="large" type="button" data-testid="transfer-cancel" onClick={() => t.close()}>
           {T.cancel}
         </DashButton>
         <DashButton variant="filledBlue" size="large" type="submit" data-testid="transfer-continue" disabled={!ready} why={why ?? refusal ?? T.quoting} whyId={why ? `${id}-why` : refusal ? `${id}-fee` : undefined}>
           {p?.mainnet?.held ? FROM_PLATFORM_COPY.held.action : T.continue}
         </DashButton>
-      </div>
+      </StayingActions>
     </form>
   );
 }
@@ -1359,10 +1360,10 @@ function MixedTransfer({ t, pools, walletId, status, keyless }: { t: TransferMod
   return (
     <>
       <p className="sheet-text" data-testid={reason ? "transfer-unavailable" : undefined}>{reason ?? tr("transfer.mixedIntro")}</p>
-      <div className="sheet-actions">
+      <StayingActions>
         <DashButton variant="tintedGray" size="large" data-testid="transfer-cancel" onClick={() => t.close()}>{T.cancel}</DashButton>
         <DashButton variant="filledBlue" size="large" data-testid="transfer-continue" disabled={reason !== null} onClick={proceed}>{T.continue}</DashButton>
-      </div>
+      </StayingActions>
     </>
   );
 }
