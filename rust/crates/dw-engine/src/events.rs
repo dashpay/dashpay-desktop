@@ -2784,6 +2784,7 @@ impl SessionHub {
         lock(&self.shielded_unmarked).remove(id);
         lock(&self.platform_addresses).remove(id);
         lock(&self.platform_credits).remove(id);
+        self.auto_checks.forget(id);
         lock(&self.shielded_synced).remove(id);
         lock(&self.shielded_failed).remove(id);
     }
@@ -5163,6 +5164,10 @@ mod tests {
         assert!(unused(address));
         holds(Some(9));
         assert!(!unused(address));
+
+        hub.auto_checks.of(W, address).note(at, SpentRead::Unspent);
+        hub.forget_shielded_passes(&W);
+        assert!(!unused(address), "a wallet closed or loaded again");
     }
 
     /// A wallet's Platform addresses are synced once its own pass succeeded

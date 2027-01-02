@@ -1826,7 +1826,8 @@ fn a_shield_another_device_makes_leaves_the_list_once_it_is_used() {
 
 /// A restored lock that stays unused is asked about again and again, each
 /// wait twice the last and at most [`auto::RECHECK_AFTER`], and can be
-/// finished in between. One with no proved answer stays Checking.
+/// finished in between. Once the proof is old and Platform gives no proved
+/// answer, it reads Checking.
 #[test]
 fn an_unused_restored_shield_is_asked_about_until_it_is_finished() {
     let fx = Fixture::new(0);
@@ -1854,6 +1855,7 @@ fn an_unused_restored_shield_is_asked_about_until_it_is_finished() {
     }
     assert_eq!(wait, auto::RECHECK_AFTER);
 
+    age(&fx, Duration::from_secs(60));
     (lib.spent_reads.lock().unwrap()).insert(at, SpentRead::Unread);
     assert_eq!(check_all(&fx, &lib), [(at, SpentRead::Unread)]);
     assert_eq!(
@@ -1870,6 +1872,55 @@ fn an_unused_restored_shield_is_asked_about_until_it_is_finished() {
     assert_eq!(finish(&fx, &lib, at).0.unwrap(), LockFinish::Applied);
     assert_eq!(*lib.applied.lock().unwrap(), [at]);
     assert!(listed(&fx, &lib).unwrap().is_empty());
+}
+
+/// Platform does not answer after it proved a restored lock unused: the lock
+/// stays Ready until eleven minutes after the proof, asked about less and
+/// less often, and then reads Checking, which a pass of its own tells. A
+/// balance that moves ends it at once.
+#[test]
+fn an_unused_shield_stays_ready_while_platform_is_silent() {
+    for moves in [false, true] {
+        let fx = Fixture::new(0);
+        let lib = Arc::new(FakeShielded {
+            locks: vec![lock(2, LockStatus::InstantSendLocked)],
+            ..FakeShielded::default()
+        });
+        let at = restored(2, &lib, SpentRead::Unspent);
+        assert_eq!(check_all(&fx, &lib), [(at, SpentRead::Unspent)]);
+        (lib.spent_reads.lock().unwrap()).insert(at, SpentRead::Unread);
+        let checks = fx.s.hub.auto_checks.of(fx.wallet, LockKindId::Shielded);
+        let (ready, checking) = (UnfinishedState::Ready, UnfinishedState::Checking);
+        let reads = |state, why: &str| {
+            assert_eq!(
+                state_of(&fx, &lib),
+                [(LockOrigin::Restored, state)],
+                "{why}"
+            );
+        };
+
+        for wait in [30, 60, 120, 240] {
+            age(&fx, Duration::from_secs(wait));
+            assert_eq!(check_all(&fx, &lib), [(at, SpentRead::Unread)], "{wait}");
+            reads(ready, "no answer takes nothing back");
+            assert!(due(&fx, &lib).is_empty());
+        }
+        if moves {
+            (fx.s.hub.auto_checks).balance_moved(fx.wallet, LockKindId::Shielded);
+            reads(checking, "it may be what came");
+            assert_eq!(due(&fx, &lib), [at], "asked about at once");
+            continue;
+        }
+        let left = checks.next_wakeup();
+        assert!(
+            left <= Duration::from_secs(210) && left > Duration::from_secs(150),
+            "a pass comes when the proof is too old: {left:?}"
+        );
+        age(&fx, Duration::from_secs(200));
+        reads(ready, "650 seconds after the proof");
+        age(&fx, Duration::from_secs(10));
+        reads(checking, "660 seconds after the proof");
+    }
 }
 
 /// The other device uses its lock right after Platform said it is unused:

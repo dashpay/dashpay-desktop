@@ -654,9 +654,10 @@ pub(crate) trait LockKind: Send + Sync {
     /// Platform's proved state of the restored lock at `outpoint`, read
     /// with no lease and no signature, and what the kind keeps of it: a
     /// used-up lock as [`Mark::Used`] (it leaves the lists), a remainder as
-    /// [`Mark::Remaining`]. The background check's read
-    /// ([`super::unfinished_auto`]); [`SpentRead::Unread`] (nothing kept) by
-    /// default.
+    /// [`Mark::Remaining`]. The finish paths' read, called under
+    /// [`Self::wallet_lock`], which [`Self::keep`] needs; the background
+    /// check ([`super::unfinished_auto`]) calls the two apart, the read with
+    /// no lock. [`SpentRead::Unread`] (nothing kept) by default.
     fn check(&self, outpoint: OutPoint) -> impl Future<Output = SpentRead> + Send {
         async move { self.keep(outpoint, self.read(outpoint).await).await }
     }
