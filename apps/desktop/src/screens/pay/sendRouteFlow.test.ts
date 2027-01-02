@@ -32,7 +32,7 @@ const refused = (reason: string) => appError("send.route_refused", { kind: "reas
 describe("a refusal of the figures", () => {
   it("is one of the total or the Dash wallet's coins; not of the network, the sync, another payment or another balance", () => {
     const changed = (reason: string) => appError("send.route_refused", { kind: "reason", reason });
-    const codes = ["platform.grant_invalid", "platform.grant_exceeded", "send.grant_invalid", "send.grant_exceeded", "shielded.coins_changed", "shielded.funding_insufficient", "shielded.coins_locked", "shielded.too_many_inputs"] as const;
+    const codes = ["platform.grant_invalid", "platform.grant_exceeded", "send.grant_invalid", "send.grant_exceeded", "shielded.coins_changed", "shielded.funding_insufficient", "shielded.coins_locked", "shielded.too_many_inputs", "shielded.earlier_step"] as const;
     for (const e of [...codes.map((c) => appError(c)), changed("changed")]) expect(refusesFigures(e), e.code).toBe(true);
     const others = ["platform.unavailable", "platform.timeout", "platform.feature_off", "platform.broadcast_unknown", "platform.lease_revoked", "platform.sync_not_ready", "shielded.not_synced", "shielded.shield_pending", "shielded.move_running", "shielded.spend_pending", "platform.insufficient_credits", "shielded.insufficient_funds", "shielded.too_many_notes", "vault.locked", "internal"] as const;
     for (const e of [...others.map((c) => appError(c)), changed("open"), new Error("lost"), null, undefined]) expect(refusesFigures(e), JSON.stringify(e)).toBe(false);
@@ -307,6 +307,21 @@ describe("SendRouteFlow", () => {
       await flow.start({ source: "core", recipient: "tdash1z...", amountDuffs: 1000, totalDuffs: 2000, paymentPlan: "ab".repeat(32), grant: { maxDuffs: 2000, maxCredits: "0" }, coins: chosen });
       expect(shieldPayment).toHaveBeenCalledWith("wallet", "tdash1z...", 1000, "grant-1", chosen, null, []);
     }
+  });
+
+  it("is not sent where an earlier step into Shielded refused it, and may have been where its own result is unknown", async () => {
+    const quote = { source: "core", recipient: "tdash1z...", amountDuffs: 1000, totalDuffs: 2000, paymentPlan: "ab".repeat(32), grant: { maxDuffs: 2000, maxCredits: "0" }, coins: null } as const;
+    const paid = async (e: unknown) => {
+      const { api } = fakeVault({ encrypted: false });
+      const flow = new SendRouteFlow({ ...api, shieldPayment: vi.fn().mockRejectedValue(e) } as unknown as SendRouteApi, "wallet");
+      return [await flow.start(quote), flow.error?.error ?? null];
+    };
+    for (const sending of [false, true]) {
+      const earlier = appError("shielded.earlier_step", { kind: "earlierStep", artifact: "shield/0/funding", sending });
+      expect(await paid(earlier)).toEqual([null, earlier]);
+    }
+    for (const code of ["platform.broadcast_unknown", "platform.will_be_sent"] as const)
+      expect(await paid(appError(code, { kind: "artifact", artifact: "shield/pay-1/funding" }))).toEqual(["unknown", null]);
   });
 
   it("does not offer a second payment when a Core to Shielded reply is lost", async () => {
