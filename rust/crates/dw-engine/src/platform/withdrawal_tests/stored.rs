@@ -415,6 +415,42 @@ fn an_older_version_leaves_the_row_as_it_is() {
     }
 }
 
+/// A restore from a backup over what is left of a wallet that is not in the list any
+/// more keeps what was signed: asked again, the withdrawal signs at the same nonce,
+/// and one of the two executes. Mutant: delete all of the wallet's rows.
+#[test]
+fn a_restore_over_the_wallets_rows_keeps_what_was_signed() {
+    let w = World::new(10 * DASH);
+    w.net.answer(Answer::Pending);
+    w.ask().unwrap_err();
+    let rows = w.rows();
+    let wallet = w.f.wallet.to_string();
+    let local = dw_appdb::local_scope(&wallet);
+    let db = w.f.s.live().unwrap().appdb;
+    for scope in [&wallet, &local] {
+        db.set_setting(scope, "left", Some("behind")).unwrap();
+    }
+    let backup = dw_appdb::BackupRows {
+        tables: &[],
+        replace: true,
+    };
+    let keep_new = |_: &str, _: &str, new: &str| new.to_owned();
+    db.write_settings_and_locks(&wallet, &[], &keep_new, &[], 9, Some(backup))
+        .unwrap();
+    for scope in [&wallet, &local] {
+        assert_eq!(db.setting(scope, "left").unwrap(), None);
+    }
+    assert_eq!(w.rows(), rows);
+
+    restart(&w);
+    w.net.other_write(nonce_of(&w.net.sent()[0]) + 1);
+    w.ask().unwrap_err();
+    let sent = w.net.sent();
+    assert_eq!(nonce_of(&sent[1]), nonce_of(&sent[0]));
+    w.net.execute_pending();
+    assert_eq!(w.net.landed(), 1);
+}
+
 /// The rows go with the wallet, and another wallet's stay.
 #[test]
 fn a_removed_wallet_leaves_no_row() {
