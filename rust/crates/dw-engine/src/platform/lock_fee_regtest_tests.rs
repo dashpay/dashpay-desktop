@@ -251,6 +251,10 @@ impl App {
         eventually("SPV runs", || {
             app.session.spv_state().unwrap() == SpvState::Running
         });
+        // Without it nothing can be sent, and what it scanned before is known at once.
+        eventually("it finds the node", || {
+            app.session.hub.tracker().snapshot().connected_peers > 0
+        });
         app.scanned(node);
         app
     }
@@ -295,7 +299,7 @@ impl App {
         let (session, wallet) = (Arc::clone(&self.session), self.wallet);
         let known = self.locks();
         let before = self.total();
-        let task = self.session.rt.spawn(async move {
+        let mut task = self.session.rt.spawn(async move {
             let pw = PwLib {
                 wallet: session.wallet(&wallet).await.unwrap(),
                 sdk: session.manager().unwrap().sdk_arc(),
@@ -313,12 +317,15 @@ impl App {
                 .unwrap();
             let funded = pw.fund_capped(KEY.funding_type, duffs, &permit).await;
             permit.finish(funded.is_ok());
-            funded
+            funded.map(drop)
         });
         let mut made = None;
         eventually("the lock is broadcast", || {
+            let over = task.is_finished();
             made = (self.locks().into_iter()).find(|l| known.iter().all(|k| k.txid() != l.txid()));
-            assert!(made.is_some() || !task.is_finished(), "no lock was made");
+            if over && made.is_none() {
+                panic!("no lock was made: {:?}", self.engine.block_on(&mut task));
+            }
             made.is_some()
         });
         let made = made.unwrap();
