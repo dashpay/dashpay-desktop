@@ -7787,6 +7787,8 @@ select.verbatim,
   font-size: var(--dw-type-headline-size);
   font-weight: var(--dw-type-headline-weight);
   line-height: var(--dw-type-headline-line);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .settings-wallet-actions {
