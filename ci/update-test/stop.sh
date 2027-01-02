@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # github.com is GitHub's again: ends the server of start.sh and takes back the hosts entry and the trusted certificate. Does
-# nothing where start.sh did nothing, and goes on past a part that fails or that waits for somebody: macOS can ask for a
-# password before it changes what it trusts, and nobody is there to type one.
+# nothing where start.sh did nothing, and goes on past a part that fails or that waits for somebody who isn't there.
 #
 #   ci/update-test/stop.sh
 set -uo pipefail
@@ -20,7 +19,7 @@ $sudo tee /etc/hosts < "$work/hosts" > /dev/null
 if [[ $(uname) == Darwin ]]; then
   within dscacheutil -flushcache
   within killall -HUP mDNSResponder
-  [[ ! -e "$work/ca.crt" ]] || within security remove-trusted-cert -d "$work/ca.crt"
+  # Without `security remove-trusted-cert`, which waits for an answer on a runner. Nobody has the authority's key any more.
   within security delete-certificate -c "DashPay Desktop update test on this machine" /Library/Keychains/System.keychain
 else
   $sudo rm -f /usr/local/share/ca-certificates/update-test.crt
