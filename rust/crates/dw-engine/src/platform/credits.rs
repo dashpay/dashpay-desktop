@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::credit_transfer;
 use super::dashpay::DashPay;
-use super::errors::CreditsError;
+use super::errors::{CreditsError, PlatformError};
 use super::flows::{DispatchState, GrantRequest};
 use super::grant_terms::PlatformPayment;
 use super::platform_addresses::{PlatformActivityState, PlatformAddressRow};
