@@ -288,7 +288,7 @@ impl NetworkSession {
         });
         // Only one that the restore's search gets to from index 0.
         let found = self.identity_summaries(id).unwrap_or_default();
-        Ok(mined || crate::platform::any_restorable(found.iter().map(|i| i.index)))
+        Ok(mined || crate::platform::takeover::any_restorable(found.iter().map(|i| i.index)))
     }
 
     /// Whether all that [`Self::permanently_used`] goes by was read for
