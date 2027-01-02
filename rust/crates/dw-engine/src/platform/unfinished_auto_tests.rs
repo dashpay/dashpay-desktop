@@ -285,6 +285,31 @@ fn a_connection_that_comes_and_goes_asks_every_two_minutes_at_most() {
     assert_eq!(asked, 5, "in ten minutes");
 }
 
+/// Platform is back, but the reads of one lock still get no answer: its
+/// repeats put off the other lock's read, until they are further apart.
+#[test]
+fn a_lock_that_gets_no_answer_holds_another_back_for_six_minutes_at_most() {
+    let (autos, checks) = checks();
+    let other = OutPoint::new(Txid::from_byte_array([5; 32]), 1);
+    checks.note_restored(other, Unread, Unread, checks.asks());
+    answer(&checks, Unspent);
+    autos.passed(W, KIND, false);
+    let asked = (1..=20).find(|half_minutes| {
+        checks.age(MINUTE / 2);
+        if checks.first_due(&[at(), other]) == Some(at()) {
+            answer(&checks, Unread);
+        }
+        if half_minutes % 2 == 0 {
+            autos.passed(W, KIND, true);
+        }
+        checks
+            .first_due(&[at(), other])
+            .is_some_and(|due| due == other)
+            || checks.lock().again.contains(&other)
+    });
+    assert_eq!(asked.map(|n| n * 30), Some(360), "seconds");
+}
+
 #[test]
 fn a_pass_that_never_failed_asks_nothing_early() {
     let (autos, checks) = checks();
