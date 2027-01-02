@@ -2327,7 +2327,9 @@ fn a_fee_one_duff_past_the_review_pays_nothing() {
         );
         assert_eq!(lib.w().funds, 0);
         let step = flow::funding_step(draft);
-        assert_eq!(f.session.leases.funding_status(f.wallet, &step), None);
+        let leases = &f.session.leases;
+        assert!(f.engine.block_on(leases.refresh_funding(f.wallet)));
+        assert_eq!(leases.funding_status(f.wallet, &step), None);
 
         lib.w().fee = Some(30_001);
         resume(&f, &lib, draft, Some(approve(&quote().grant)));
