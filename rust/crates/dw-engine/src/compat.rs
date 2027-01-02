@@ -1486,16 +1486,23 @@ pub(crate) fn publish_new_private(dest: &Path, bytes: &[u8], tag: &str) -> std::
     publish_staged(&staging_path(dest, tag)?, dest, bytes)
 }
 
-/// Checks that the file at `path` reads back as `want`.
+/// Checks that the file at `path` reads back as `want`. What is read may be keys
+/// in the clear, so it is read in parts, into memory that is wiped.
 fn holds(path: &Path, want: &[u8]) -> std::io::Result<()> {
-    let mut found = Vec::with_capacity(want.len());
-    std::io::Read::read_to_end(&mut dw_fs::open_regular_read(path)?, &mut found)?;
-    if found == want {
-        return Ok(());
+    let differs = || std::io::Error::other("a file does not hold what was written to it");
+    let mut file = dw_fs::open_regular_read(path)?;
+    let mut part = Zeroizing::new([0u8; 8192]);
+    let mut rest = want;
+    loop {
+        let n = match std::io::Read::read(&mut file, &mut part[..]) {
+            Ok(0) if rest.is_empty() => return Ok(()),
+            Ok(0) => return Err(differs()),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        rest = rest.strip_prefix(&part[..n]).ok_or_else(differs)?;
     }
-    Err(std::io::Error::other(
-        "a file does not hold what was written to it",
-    ))
 }
 
 /// The staging file of `dest` (`tag`) with `bytes`, for [`publish_written`].
@@ -2612,10 +2619,16 @@ mod tests {
     fn a_staging_file_that_reads_back_wrong_goes() {
         let dir = dw_testutil::private_tempdir();
         let staging = staging_path(&dir.path().join("out.dwbackup"), "t").unwrap();
-        for _ in 0..3 {
-            write_new_private_io(&staging, b"written").unwrap();
-            staged_holds(&staging, b"written").unwrap();
-            assert!(staged_holds(&staging, b"another").is_err());
+        // Of several parts, and cut, longer and changed near its end.
+        let written: Vec<u8> = (0..20_000u32).map(|n| n as u8).collect();
+        let mut longer = written.clone();
+        longer.push(0);
+        let mut changed = written.clone();
+        changed[19_000] ^= 1;
+        for wrong in [&written[..19_999], &longer, &changed, b""] {
+            write_new_private_io(&staging, &written).unwrap();
+            staged_holds(&staging, &written).unwrap();
+            assert!(staged_holds(&staging, wrong).is_err());
             assert!(names(dir.path()).is_empty());
         }
     }
