@@ -1,7 +1,8 @@
 //! The withdrawals and transfers of an identity whose outcome is not known
 //! (BL-335): stored before they are sent, so that a restart does not forget
-//! them. One row per identity nonce in the wallet's local settings, which no
-//! backup holds and which go with the wallet. A row has no key and no signature.
+//! them. One row per identity nonce in the wallet's local settings. No backup holds
+//! them, a restore from one keeps them, and they go with the wallet. A row has no key
+//! and no signature.
 //!
 //! [`store`] writes a row durably and reads it back before anything is sent. A
 //! row that can't be read still says its nonce: it counts as a write whose
@@ -19,7 +20,7 @@ use super::withdrawal::{Effect, Signed};
 use crate::events::unix_now;
 use crate::{NetworkSession, WalletId};
 
-const PREFIX: &str = "platform_identity/unconfirmed/";
+const PREFIX: &str = dw_appdb::UNCONFIRMED_PREFIX;
 
 /// The version of [`StoredRow`].
 const UNCONFIRMED_VERSION: u8 = 1;
