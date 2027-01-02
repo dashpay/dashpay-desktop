@@ -4230,7 +4230,9 @@ fn no_name_below_the_highest_of_the_minute_is_used() {
         assert!(matches!(&listed[..], [_]), "{listed:?}");
         assert!(listed[0].path.ends_with(&names[lands]), "{listed:?}");
         for name in file_names(&backups) {
-            std::fs::remove_file(backups.join(name)).unwrap();
+            if name.contains(&id.to_string()) {
+                std::fs::remove_file(backups.join(name)).unwrap();
+            }
         }
     }
 }
