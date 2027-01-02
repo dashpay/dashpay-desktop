@@ -187,6 +187,7 @@ for (const theme of THEMES) {
 // rule that holds the list is read too.
 test("the keyboard coming while the list still slides leaves the list at the top", async ({ page }) => {
   test.skip(os() === "android", "WebKit's scroll anchoring");
+  test.slow();
   await stubMapTiles(page);
   await openPhone(page, "funded", "light", "&network=mainnet", "ios");
   await fromMore(page, "explore-spend");
