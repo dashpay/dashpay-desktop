@@ -10,7 +10,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { errorMessage } from "../../api/errorText";
 import type { Bip70Ack, Bip70Open, Bip70Payment, Bip70Request, NetworkInfo, OutPoint, PaymentRequestLink } from "../../api/generated/types";
-import { useBackend, useLockStatus, usePlainSpendable, useShieldedStatus, useWallets } from "../../api/queries";
+import { useBackend, useLockStatus, usePlainSpendable, usePoolBalances, useShieldedStatus, useWallets } from "../../api/queries";
 import { WAITS_FOR_NETWORK } from "../../api/queryDefaults";
 import { closeSendDraft } from "../../api/send";
 import { openPayForm, useUi } from "../../app/ui";
@@ -19,6 +19,7 @@ import { CopyValue, DetailRow } from "../../components/detail";
 import { LoadingState } from "../../components/history";
 import { showToast } from "../../components/toast";
 import { useDisplay } from "../../format/display";
+import { useCoreGap } from "../../payments/coreGap";
 import { useCompact } from "../../app/layout";
 import { useT } from "../../i18n";
 import { FromStep } from "./PayFromBalance";
@@ -27,6 +28,7 @@ import { fundsRows, tileSays, useChosenFunds, usePayFunds, type FundsChoice } fr
 import { ConfirmSheet } from "./ConfirmSheet";
 import { draftSpec, useEstimate, usePaySheets } from "./form";
 import { confirmedOf, DEFAULT_ADVANCED, failureText as sendFailureText } from "./model";
+import { heldShort } from "./sendFunds";
 import { ackNote, expiryText, failureText, requestLive, type RequestFacts } from "./paymentRequest";
 import { ResultSheet, SendingSheet } from "./ResultSheet";
 import type { DraftApi, DraftSpec } from "./useDraft";
@@ -426,14 +428,22 @@ export function PaymentRequestPay({ link, opened: openedAs, walletId, network }:
   // reading (an estimate that runs again is no error meanwhile, so the refusal alone would ask forever).
   const { data: shielded } = useShieldedStatus(walletId, true, estimate.isError);
   const shieldedNow = shielded ? `${shielded.ready} ${shielded.balance}` : null;
-  const { isError: short, refetch: estimateAgain } = estimate;
+  const { isError: refused, refetch: estimateAgain } = estimate;
   const askedAt = useRef<string | null>(null);
   useEffect(() => {
-    if (!short || shieldedNow === null || askedAt.current === shieldedNow) return;
+    if (!refused || shieldedNow === null || askedAt.current === shieldedNow) return;
     askedAt.current = shieldedNow;
     void estimateAgain();
-  }, [short, shieldedNow, estimateAgain]);
-  const problem = general ?? (estimate.isError ? sendFailureText(estimate.error, shown.chain, shown.amountUnit) : null);
+  }, [refused, shieldedNow, estimateAgain]);
+  const platform = usePoolBalances(walletId).platform;
+  const coreGap = useCoreGap(walletId, network, own ?? null, "send");
+  const short = request !== null && funds.choice !== "shielded"
+    ? heldShort(general, {
+      asked: request.total, most: funds.available, parts: coreGap,
+      platform: funds.choice === "auto" && typeof platform === "number" && platform > 0 ? t("pay.funds.inPlatform", { amount: discreet ? shown.masked() : shown.briefWithUnit(platform) }) : null,
+    }, (d) => (discreet ? shown.masked() : shown.withUnit(d)))
+    : null;
+  const problem = short ?? general ?? (estimate.isError ? sendFailureText(estimate.error, shown.chain, shown.amountUnit) : null);
   const reviewButton = useRef<HTMLButtonElement>(null);
   // A phone's Back is its header (and the system's back): it does what the request's Back does, back to Send's form.
   useBackHandler(useCompact(), () => openPayForm(), { page: true });

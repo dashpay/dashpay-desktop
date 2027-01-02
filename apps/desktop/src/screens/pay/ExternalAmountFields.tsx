@@ -17,6 +17,7 @@ import { useT } from "../../i18n";
 import { dashStringToDuffs } from "../../dex/amount";
 import { quoteSellMax, sellLimitText, sellMaxError } from "../../dex/max";
 import { pendingShortfall } from "../../format/spendable";
+import { heldText } from "../../payments/coreGap";
 import {
   buildExternalPricing,
   duffsToAssetText,
@@ -49,6 +50,8 @@ interface ExternalAmountEntry {
   secondary: string | null;
   availableText: string | null;
   pendingText: string | null;
+  /** What Home says is held in the Dash wallet. */
+  heldText: string | null;
   maxError: string | null;
   maxDisabled: boolean;
   selectUnit: (next: ExternalUnit) => void;
@@ -94,7 +97,7 @@ export function useDenominationSwitch() {
 }
 
 export function useExternalUnits({
-  unit, shown, caption = shown, pricing, assetReady, available, pending, discreet, catalogPending, isMainnet,
+  unit, shown, caption = shown, pricing, assetReady, available, pending, held = 0, discreet, catalogPending, isMainnet,
 }: {
   unit: ExternalUnit;
   shown: Display;
@@ -104,6 +107,7 @@ export function useExternalUnits({
   assetReady: boolean;
   available: number | undefined;
   pending: number;
+  held?: number;
   discreet: boolean;
   catalogPending: boolean;
   isMainnet: boolean;
@@ -144,6 +148,7 @@ export function useExternalUnits({
   return {
     unit, activeUnitLabel, pricing, fiatReady, assetReady, fiatDisabledReason, assetDisabledReason, placeholder, availableText,
     pendingText: pending > 0 ? t("common.pendingAmount", { amount: discreet ? shown.masked() : caption.briefWithUnit(pending) }) : null,
+    heldText: heldText(held, discreet ? shown.masked : caption.briefWithUnit),
   };
 }
 
@@ -168,6 +173,7 @@ export function useExternalPayAmount({
   waits,
   address,
   pending,
+  held,
 }: {
   walletId: string;
   externalKey: string | null;
@@ -191,6 +197,7 @@ export function useExternalPayAmount({
   waits: boolean;
   address: string | null;
   pending: number;
+  held?: number;
 }): ExternalPayAmount {
   const t = useT();
   const b = useBackend();
@@ -422,7 +429,7 @@ export function useExternalPayAmount({
     };
   }
   const secondary = formatExternalSecondary(duffs, unit, shown, pricing, b.locale);
-  const units = useExternalUnits({ unit, shown, pricing, assetReady, available, pending, discreet, catalogPending, isMainnet });
+  const units = useExternalUnits({ unit, shown, pricing, assetReady, available, pending, held, discreet, catalogPending, isMainnet });
   return {
     ...units,
     fromMax,
@@ -600,6 +607,7 @@ export function ExternalAmountFields({
         <span id={`${id}-hint`} className="field-hint" data-testid={`${prefix}-external-available`}>
           {amount.availableText}
           {amount.pendingText && <> · {amount.pendingText}</>}
+          {amount.heldText && <> · {amount.heldText}</>}
         </span>
       )}
     </div>

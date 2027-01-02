@@ -19,6 +19,7 @@ import { SwitchInput } from "../../components/adaptive";
 import { fiatErrorLine, FiatSecondary, FiatToggle, useFiatEntry } from "../../fiat/entry";
 import { fieldAmount, type useDisplay } from "../../format/display";
 import { pendingShortfall } from "../../format/spendable";
+import { heldText } from "../../payments/coreGap";
 import { useT, t } from "../../i18n";
 import { askAgainMs, availableLabel, changePolicy, coinSource, DEFAULT_ADVANCED, DEFAULT_TARGET_BLOCKS, estimateRefusal, feeMode, incompleteText, isContact, mixedFeeText, outpointOf, PayFundingUnread, pendingLine, pendingRefusal, sendErrorText, withSubtractFee, type Advanced, type AmountLine, type CoinChoice, type Confirmed, type Outcome, type PayForm, type PayNotice, type PayRecipient, type Sending } from "./model";
 import type { KnownPayee, Recipient } from "../../api/generated/types";
@@ -605,6 +606,8 @@ export type AmountFieldsProps = {
   noticeId?: string;
   available: number | undefined;
   pending?: number;
+  /** What Home says is held in the Dash wallet. */
+  held?: number;
   /** The coin source `available` counts. */
   coins: CoinChoice;
   subtractFee: boolean;
@@ -623,6 +626,7 @@ export function amountFields({
   error,
   available,
   pending = 0,
+  held = 0,
   coins,
   subtractFee,
   onSubtractFee,
@@ -636,6 +640,8 @@ export function amountFields({
   const { fiat } = amount;
   const availableAmount = available === undefined ? "" : fiat.discreet ? shown.masked() : shown.brief(available);
   const said = fiat.error ?? amount.error ?? error ?? max.error;
+  const holds = heldText(held, fiat.discreet ? shown.masked : shown.briefWithUnit);
+  const info = available !== undefined && (pending > 0 || holds !== null) && !fiat.discreet && <AvailableInfo shown={shown} available={available} pending={pending} holds={holds} />;
   if (shown.phone)
     return (
       <PhoneAmountRow
@@ -660,7 +666,7 @@ export function amountFields({
                 ? t("pay.form.availableShort", { amount: availableAmount, unit: shown.name })
                 : t("pay.form.availableLine", { label: availableLabel(coins), amount: availableAmount, unit: shown.name })}
             </span>
-            {pending > 0 && !fiat.discreet && <AvailableInfo shown={shown} available={available} pending={pending} />}
+            {info}
           </span>
         )}
       </PhoneAmountRow>
@@ -682,7 +688,7 @@ export function amountFields({
                       ? t("pay.form.availableShort", { amount: availableAmount, unit: shown.name })
                       : t("pay.form.availableLine", { label: availableLabel(coins), amount: availableAmount, unit: shown.name })}
                   </span>
-                  {pending > 0 && !fiat.discreet && <AvailableInfo shown={shown} available={available} pending={pending} />}
+                  {info}
                 </span>
               ) : (
                 <>
@@ -693,6 +699,12 @@ export function amountFields({
                     <span className="pay-available-pending">
                       <span className="pay-available-dot"> · </span>
                       {t("common.pendingAmount", { amount: fiat.discreet ? shown.masked() : shown.briefWithUnit(pending) })}
+                    </span>
+                  )}
+                  {holds !== null && (
+                    <span className="pay-available-pending" data-testid="pay-available-held">
+                      <span className="pay-available-dot"> · </span>
+                      {holds}
                     </span>
                   )}
                 </>
@@ -900,8 +912,8 @@ export function PhoneAmountRow({
   );
 }
 
-/** A phone's ⓘ after the available line: the exact amount, and what is still arriving. */
-function AvailableInfo({ shown, available, pending }: { shown: Shown; available: number; pending: number }) {
+/** A phone's ⓘ after the available line: the exact amount, what is still arriving and what is held (`holds`). */
+function AvailableInfo({ shown, available, pending, holds }: { shown: Shown; available: number; pending: number; holds: string | null }) {
   const t = useT();
   return (
     <InfoTip label={t("pay.form.availableInfo.open")} title={t("pay.form.availableInfo.title")} testId="pay-available-info">
@@ -911,6 +923,11 @@ function AvailableInfo({ shown, available, pending }: { shown: Shown; available:
       {pending > 0 && (
         <p className="sheet-text" data-testid="pay-available-pending">
           {t("pay.form.availableInfo.pending", { amount: shown.briefWithUnit(pending) })}
+        </p>
+      )}
+      {holds !== null && (
+        <p className="sheet-text" data-testid="pay-available-held">
+          {[holds, t("home.core.pendingExcludedDetail")].join(t("home.core.separator"))}
         </p>
       )}
     </InfoTip>

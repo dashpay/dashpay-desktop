@@ -52,7 +52,9 @@ export function coreGap(
   },
 ): CoreGap | null {
   if (typeof home !== "number" || typeof offered !== "number" || !i.balance) return null;
-  const held = (c: Utxo) => (c.confirmations > 0 || c.instantLocked) && !(c.isCoinbase && c.confirmations < COINBASE_MATURITY) && c.excluded === null;
+  // Home's figure has no coin that is kept out of every balance or that a store restore holds: it says those as held.
+  const counted = (c: Utxo) => c.excluded === null && !c.pendingUnproven;
+  const held = (c: Utxo) => (c.confirmations > 0 || c.instantLocked) && !(c.isCoinbase && c.confirmations < COINBASE_MATURITY) && counted(c);
   let rest = home - offered;
   if (rest <= 0) return null;
   const take = (n: number) => {
@@ -67,7 +69,8 @@ export function coreGap(
   // A pointer, not a subtraction: it takes nothing from what a reserve or a lock may explain.
   const coinjoin = rest > 0 && i.coinjoin?.inHomeDash ? i.coinjoin.duffs : 0;
   // One on the CoinJoin account that mixing holds is in that figure already; any other there is said as not available.
-  const reservedCoins = sum((c) => c.reserved && !c.userLocked && !c.coinjoinDenominated && !(coinjoin > 0 && c.coinjoinAccount));
+  // The engine lists a coin that is not counted as reserved too.
+  const reservedCoins = sum((c) => c.reserved && counted(c) && !c.userLocked && !c.coinjoinDenominated && !(coinjoin > 0 && c.coinjoinAccount));
   const reserved = shows(reservedCoins) ? take(reservedCoins) : 0;
   // Locked coins Home's figure holds: settled (not pending), mature, not kept out of every balance. A masternode
   // collateral is locked too, but in the wallet's own lock bucket (`balance.locked`), outside Home's figure. Any doubt
@@ -86,7 +89,11 @@ export function coreGap(
   return confirming + coinjoin + denominated + reserved + locked + unavailable > 0 ? { confirming, coinjoin, denominated, reserved, locked, unavailable } : null;
 }
 
-export type CoreGapPart = { kind: keyof CoreGap; text: string };
+/** `held`: what Home says is held, beside its figure rather than in it (`homeCoreExcludedPending`). */
+export type CoreGapPart = { kind: keyof CoreGap | "held"; text: string };
+
+/** Whether an amount is said: one too small for its digits ("0.00") is not; a masked one (discreet) is. */
+export const showsAmount = (text: string): boolean => !/\d/.test(text) || /[1-9]/.test(text);
 
 /** The gap's parts in the fewest words, each with what it is: "0.20 pending", "2.22 in CoinJoin". */
 export function coreGapParts(gap: CoreGap | null, format: (duffs: number) => string): CoreGapPart[] {
@@ -100,11 +107,10 @@ export function coreGapParts(gap: CoreGap | null, format: (duffs: number) => str
     locked: (amount) => t("home.core.gap.locked", { amount }),
     unavailable: (amount) => t("home.core.gap.unavailable", { amount }),
   };
-  // A part too small for the amounts shown ("0.00") is not said; a masked amount (discreet) is.
   return (["confirming", "coinjoin", "denominated", "reserved", "locked", "unavailable"] as const)
     .filter((k) => gap[k] > 0)
     .map((k) => [k, format(gap[k])] as const)
-    .filter(([, s]) => !/\d/.test(s) || /[1-9]/.test(s))
+    .filter(([, s]) => showsAmount(s))
     .map(([kind, s]) => ({ kind, text: words[kind](s) }));
 }
 

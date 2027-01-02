@@ -933,6 +933,18 @@
   white-space: nowrap;
 }
 
+/* With a held part none is cut: in a longer language or at a large text size they take a second line, broken between parts. */
+[data-layout="compact"] .pay-from-value-detail.is-parts {
+  text-align: end;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+[data-layout="compact"] .pay-from-value-detail.is-parts > span {
+  display: inline-block;
+  max-width: 100%;
+}
+
 /* Who pays is never cut: two long names take a second line. */
 [data-layout="compact"] .pay-from-value-detail.is-payers {
   text-align: end;
