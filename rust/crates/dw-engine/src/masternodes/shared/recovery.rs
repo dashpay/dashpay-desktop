@@ -173,7 +173,7 @@ pub(super) enum AbandonCoins {
     /// The held coins pay no more than the fee and dust.
     TooSmall { fee: u64, available: u64 },
     /// Every held reserved coin, outpoint order, with its ownership path,
-    /// and the relay minimum of spending them all to one P2PKH output.
+    /// and the fee of spending them all to one P2PKH output.
     Usable {
         coins: Vec<(Utxo, DerivationPath)>,
         fee: u64,
