@@ -10515,16 +10515,19 @@ fn trezor_a_stopped_payment_leaves_its_coin_to_the_next_one() {
     // An earlier try of it may have reached the network.
     let (draft, payment) = signed(&[first, second]).unwrap();
     let third = abandoned(9_000);
-    let mark = |payment: &dw_psbt::PartiallySignedTransaction, to: Option<&'static str>| {
-        let key = format!("sent:{}", dw_psbt::extract(payment).unwrap().txid());
+    let mark = |payment: &dw_psbt::PartiallySignedTransaction, sent: bool| {
+        let tx = dw_psbt::extract(payment).unwrap();
+        let key = format!("sent:{}", tx.txid());
+        let coin = sent.then(|| tx.input[0].previous_output.to_string());
         let scope = device.to_string();
-        let set = (f.session).appdb_op(move |db| db.set_setting_durable(&scope, &key, to));
+        let set =
+            (f.session).appdb_op(move |db| db.set_setting_durable(&scope, &key, coin.as_deref()));
         f.engine.block_on(set).unwrap();
     };
-    mark(&payment, Some("1"));
+    mark(&payment, true);
     stops(&draft, payment.clone(), "shielded.earlier_open");
     assert_eq!(held(&payment), 1);
-    mark(&payment, None);
+    mark(&payment, false);
     f.session.spends.forget_wallet(&device);
 
     // That it is sent can't be stored: its coin goes back, unless an earlier
@@ -10544,7 +10547,7 @@ fn trezor_a_stopped_payment_leaves_its_coin_to_the_next_one() {
     let unstored = |sent_before: bool, stays: bool| {
         let (draft, payment) = signed(&[first, second, third]).unwrap();
         if sent_before {
-            mark(&payment, Some("1"));
+            mark(&payment, true);
         }
         refuse("INSERT", "NEW", refused);
         if stays {
