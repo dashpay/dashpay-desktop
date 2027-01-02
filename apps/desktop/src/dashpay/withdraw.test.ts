@@ -2,9 +2,11 @@
 // amount in credits, the form → confirm → running → done path under the quote's grant, refusals,
 // and My Profile's recent withdrawals with their status and polling.
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Backend } from "../api/backend";
 import type { Withdrawal, WithdrawOutcome } from "../api/generated/types";
-import { appError, WALLET_A } from "../onboarding/testWorld";
+import { guardWhileLocked, resetWalletGate } from "../api/lockGate";
+import { appError, WALLET_A, WALLET_B } from "../onboarding/testWorld";
 import { fakeVault } from "../tools/testApi";
 import {
   amountCanChange,
@@ -63,6 +65,7 @@ const doc = (id: string, status: Withdrawal["status"], patch: Partial<Withdrawal
   ...patch,
 });
 
+beforeEach(() => resetWalletGate(false));
 afterEach(() => resetWithdrawals());
 
 describe("the withdraw sheet (DP6-02)", () => {
@@ -131,6 +134,54 @@ describe("the withdraw sheet (DP6-02)", () => {
     await run;
     expect(api.creditsWithdrawalReceived.mock.calls).toEqual([[WALLET_A, "me/5/Wd"]]);
     expect(calls.at(-1)).toBe("done Wd me/5/Wd");
+  });
+
+  /** A withdrawal through the page's own backend and its wallet's flow, as far as the engine's answer. */
+  async function underWay() {
+    const world = setup();
+    const api = guardWhileLocked(world.api as unknown as Backend);
+    const flow = withdrawFor(api, WALLET_A);
+    const run = asked(flow);
+    await vi.waitFor(() => expect(world.api.creditsWithdraw).toHaveBeenCalledOnce());
+    return { ...world, api, flow, received: world.api.creditsWithdrawalReceived, end: async () => (world.answer(OUTCOME), await run) };
+  }
+
+  /** The success is sent its receipt once, and the page offers it, then shows it. */
+  function expectOffered(flow: WithdrawFlow, received: { mock: { calls: unknown[][] } }) {
+    expect(received.mock.calls).toEqual([[WALLET_A, "me/5/Wd"]]);
+    expect(flow.unseenFor("A")).toBe(true);
+    flow.begin("A");
+    expect([flow.open, flow.step, flow.outcome]).toEqual([true, "done", OUTCOME]);
+  }
+
+  it("sends the receipt of a success that came after the sheet was closed: the page offers it", async () => {
+    const { flow, received, end } = await underWay();
+    flow.close();
+    expect(flow.unseenFor("A")).toBe(false);
+    await end();
+    expectOffered(flow, received);
+  });
+
+  it("sends it behind the lock screen too: the page offers the success after the unlock", async () => {
+    const { api, flow, received, end } = await underWay();
+    flow.close();
+    resetWalletGate(true);
+    await end();
+    expect(received).toHaveBeenCalledOnce();
+    resetWalletGate(false);
+    expect(withdrawFor(api, WALLET_A)).toBe(flow);
+    expectOffered(flow, received);
+  });
+
+  it("sends it while another wallet is shown, for its own wallet, whose page offers the success", async () => {
+    const { api, flow, received, end } = await underWay();
+    flow.close();
+    const other = withdrawFor(api, WALLET_B);
+    other.begin("you");
+    await end();
+    expect([other.step, other.outcome, other.unseenFor("you")]).toEqual(["form", null, false]);
+    expect(withdrawFor(api, WALLET_A)).toBe(flow);
+    expectOffered(flow, received);
   });
 
   it.each(["fails", "never answers"])("shows the success as ever where that call %s", async (how) => {

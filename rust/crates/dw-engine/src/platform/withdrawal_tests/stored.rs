@@ -1111,18 +1111,26 @@ fn a_receipt_removes_no_open_record() {
     assert_eq!(w.done(), [false]);
 }
 
-/// The page's answer late or never: a second one of the session goes through as ever, and
-/// the record of the first waits for the next start.
+/// The page's answer late or never: a second one of the session goes through as ever, past
+/// the first one's number, also on an answer that shows that one open still, and the record
+/// of the first waits for the next start. Mutants: tell the first one again in its own
+/// session; sign where the answer shows room.
 #[test]
 fn a_late_or_lost_receipt_stops_no_second_one() {
-    for late in [false, true] {
+    for (late, older) in [(false, false), (true, false), (false, true), (true, true)] {
         let w = World::new(20 * DASH);
+        let before = w.net.snapshot();
         let Out::Withdrawal(first) = w.undelivered(false) else {
             unreachable!()
         };
         let (_, receipt) = first.with_receipt();
+        if older {
+            w.net.lag_for(before, 1);
+        }
         w.ask().unwrap();
         w.ask().unwrap();
+        let at: Vec<_> = w.net.sent().iter().map(nonce_of).collect();
+        assert_eq!(at, [at[0], at[0] + 1, at[0] + 2]);
         assert_eq!(w.done(), [true]);
         if late {
             let dp = w.f.s.dashpay(w.f.wallet);
