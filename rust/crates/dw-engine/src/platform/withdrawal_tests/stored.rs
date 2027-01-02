@@ -140,6 +140,35 @@ fn what_was_not_stored_spends_nothing() {
     }
 }
 
+/// What came of an earlier withdrawal is told by every start until a later one is
+/// stored, which then is the one to tell of. Mutants: delete the row once told; keep
+/// it beside the later one's.
+#[test]
+fn an_earlier_one_is_told_until_a_later_one_is_stored() {
+    let w = World::new(10 * DASH);
+    w.net.answer(Answer::Pending);
+    let landed = |r: Result<WithdrawOutcome, CreditsError>| match r {
+        Err(CreditsError::WithdrawalLanded { artifact }) => artifact,
+        other => panic!("{other:?}"),
+    };
+    let lost = |r: Result<WithdrawOutcome, CreditsError>| match r {
+        Err(CreditsError::Platform(PlatformError::BroadcastUnknown { artifact })) => artifact,
+        other => panic!("{other:?}"),
+    };
+    let first = lost(w.ask());
+    w.net.execute_pending();
+    for _ in 0..2 {
+        restart(&w);
+        assert_eq!(landed(w.ask()), first);
+        assert_eq!(w.rows().len(), 1);
+    }
+    let second = lost(w.ask());
+    assert_eq!(w.rows().len(), 1);
+    w.net.execute_pending();
+    restart(&w);
+    assert_eq!(landed(w.ask()), second);
+}
+
 /// A row that says what it holds: nothing of a key or a signature.
 #[test]
 fn a_row_is_version_one() {
