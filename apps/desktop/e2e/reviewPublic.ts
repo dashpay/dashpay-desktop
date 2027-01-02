@@ -94,11 +94,22 @@ export function reviewPublic(test: typeof Test, phone: boolean) {
     await page.evaluate(() => {
       const w = window as unknown as { __frames: ([top: number, line: number, facts: number] | null)[] };
       w.__frames = [];
+      const top = (el: Element) => el.getBoundingClientRect().top;
+      // In WebKit a read can move the sheet's slide on, so two reads in a row may be of two moments: the line is read
+      // before and after the facts, until both agree.
+      const below = (line: Element, facts: Element) => {
+        for (let tries = 0; tries < 10; tries++) {
+          const before = top(line);
+          const from = top(facts);
+          if (top(line) === before) return before - from;
+        }
+        return Number.NaN;
+      };
       const look = () => {
         const facts = document.querySelector<HTMLElement>('[data-testid="pay-confirm-facts"]');
         if (facts) {
           const line = document.querySelector<HTMLElement>('[data-testid="review-public-recipient"]');
-          w.__frames.push(line && [line.getBoundingClientRect().top - facts.getBoundingClientRect().top, line.offsetHeight, facts.offsetHeight]);
+          w.__frames.push(line && [below(line, facts), line.offsetHeight, facts.offsetHeight]);
         }
         requestAnimationFrame(look);
       };
