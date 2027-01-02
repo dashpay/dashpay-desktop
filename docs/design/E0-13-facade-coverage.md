@@ -275,7 +275,9 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `Masternodes::withdrawals` | dw-engine/src/masternodes/withdrawals.rs | `mn_withdrawals` |
 | `NetworkSession::abandon_transaction` | dw-engine/src/tx_actions.rs | `abandon_transaction` |
 | `NetworkSession::abandoned_payments` | dw-engine/src/seller_posts.rs | `ctx_gift_card_details`, `ctx_gift_card_post_due`, `ctx_gift_card_request_broadcast` |
+| `NetworkSession::account_wallets` | dw-engine/src/accounts.rs | excluded (vault): internal: an account's phrase backup fact is its wallet's |
 | `NetworkSession::account_xpub` | dw-engine/src/multiwallet.rs | `account_xpub` |
+| `NetworkSession::add_account` | dw-engine/src/accounts.rs | excluded (vault): dwcli only, until the app has its screens (docs/design/ACCOUNTS.md) |
 | `NetworkSession::address_book` | dw-engine/src/labels.rs | `address_book` |
 | `NetworkSession::address_terms` | dw-engine/src/send/approval.rs | `authorize` |
 | `NetworkSession::addresses` | dw-engine/src/receive.rs | `addresses`, `cardsrelay_gift_card_purchase` |
@@ -403,7 +405,8 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `NetworkSession::recover_vault` | dw-engine/src/keys.rs | `recover_with_device`, `recover_with_mnemonic`, `recover_with_pin` |
 | `NetworkSession::relock_after` | dw-engine/src/keys.rs | `unlock_for` |
 | `NetworkSession::relock_pending` | dw-engine/src/keys.rs | `relock_pending` |
-| `NetworkSession::remove_wallet` | dw-engine/src/wallets.rs | `remove_wallet` |
+| `NetworkSession::remove_wallet` | dw-engine/src/wallets.rs | excluded (vault): internal: `remove_wallet_and_accounts` for a wallet without accounts |
+| `NetworkSession::remove_wallet_and_accounts` | dw-engine/src/wallets.rs | `remove_wallet` |
 | `NetworkSession::rename_wallet` | dw-engine/src/wallets.rs | `rename_wallet` |
 | `NetworkSession::rescan` | dw-engine/src/sync.rs | `rescan` |
 | `NetworkSession::rescan_progress` | dw-engine/src/tools.rs | `rescan_progress` |
@@ -537,6 +540,8 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `TxDraft::waits` | dw-engine/src/send/mod.rs | `draft_waits` |
 | `TxDraft::waits_no_more` | dw-engine/src/send/mod.rs | `draft_waits` |
 | `TxDraft::wallet_id` | dw-engine/src/send/mod.rs | `bitrefill_gift_card_broadcast`, `cardsrelay_gift_card_broadcast`, `ctx_gift_card_broadcast`, `draft_wallet_id`, `gift_card_broadcast` |
+| `Vault::account_ids` | dw-vault/src/vault.rs | excluded (vault): internal: the engine finds the number of a wallet's next account with it |
+| `Vault::account_secret` | dw-vault/src/vault.rs | excluded (vault): internal: `NetworkSession::add_account` derives an account's seed with it; no seed reaches the host |
 | `Vault::apply_passphrase_change` | dw-vault/src/vault.rs | `add_passphrase`, `change_passphrase`, `passphrase_to_pin`, `pin_to_passphrase`, `replace_lost_pin` |
 | `Vault::attach_policy_commitments` | dw-vault/src/vault.rs | excluded (vault): internal: the engine attaches the app database's policy commitments when it opens a session |
 | `Vault::authorize` | dw-vault/src/vault.rs | `authorize`, `authorize_platform_send` |
@@ -604,6 +609,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `Vault::purge_expired_grants` | dw-vault/src/vault.rs | excluded (vault): internal: the engine purges grants on its own events |
 | `Vault::quick_unlock_policy` | dw-vault/src/vault.rs | `quick_unlock_policy` |
 | `Vault::read_stashed_invitation` | dw-vault/src/vault/links.rs | excluded (vault): internal: the engine's invitation status and claim read the stashed link in place (DP5-02 D13); never handed to a host |
+| `Vault::recover_with_accounts` | dw-vault/src/vault.rs | excluded (vault): internal: `NetworkSession::recover_vault` keeps the keys of the wallet's accounts with it |
 | `Vault::recover_with_mnemonic` | dw-vault/src/vault.rs | `recover_with_device`, `recover_with_mnemonic`, `recover_with_pin` |
 | `Vault::redeem_grant` | dw-vault/src/vault.rs | excluded (vault): internal: the engine redeems the grants the commands pass it |
 | `Vault::redeem_grant_holding_key` | dw-vault/src/vault.rs | excluded (vault): internal: the engine's contact-request writes redeem their grant through it (DP2-02); the grant comes from `authorize` as for any write |
@@ -644,6 +650,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `Vault::stash_link` | dw-vault/src/vault/links.rs | excluded (vault): internal: the engine's `NetworkSession::stash_link` calls it after classifying the link itself (DP5-01 D3) |
 | `Vault::stashed_links` | dw-vault/src/vault/links.rs | excluded (vault): internal: reached through `NetworkSession::stashed_links` (`stashed_links`) |
 | `Vault::status` | dw-vault/src/vault.rs | `bitrefill_gift_card_account`, `bitrefill_gift_card_broadcast`, `bitrefill_gift_card_cancel_sign_in`, `bitrefill_gift_card_delete_order`, `bitrefill_gift_card_details`, `bitrefill_gift_card_draft`, `bitrefill_gift_card_logo`, `bitrefill_gift_card_merchant`, `bitrefill_gift_card_merchants`, `bitrefill_gift_card_open_claim`, `bitrefill_gift_card_orders`, `bitrefill_gift_card_purchase`, `bitrefill_gift_card_resume`, `bitrefill_gift_card_sign_in`, `bitrefill_gift_card_sign_out`, `cardsrelay_gift_card_account`, `cardsrelay_gift_card_broadcast`, `cardsrelay_gift_card_delete_order`, `cardsrelay_gift_card_details`, `cardsrelay_gift_card_draft`, `cardsrelay_gift_card_login`, `cardsrelay_gift_card_logo`, `cardsrelay_gift_card_merchant`, `cardsrelay_gift_card_merchants`, `cardsrelay_gift_card_open_claim`, `cardsrelay_gift_card_orders`, `cardsrelay_gift_card_pay_shielded`, `cardsrelay_gift_card_purchase`, `cardsrelay_gift_card_sign_in`, `cardsrelay_gift_card_sign_out`, `cardsrelay_gift_card_verify`, `change_pin`, `ctx_gift_card_account`, `ctx_gift_card_broadcast`, `ctx_gift_card_delete_order`, `ctx_gift_card_details`, `ctx_gift_card_draft`, `ctx_gift_card_login`, `ctx_gift_card_logo`, `ctx_gift_card_merchant`, `ctx_gift_card_merchants`, `ctx_gift_card_open_claim`, `ctx_gift_card_open_request`, `ctx_gift_card_orders`, `ctx_gift_card_post_due`, `ctx_gift_card_purchase`, `ctx_gift_card_request_broadcast`, `ctx_gift_card_sign_in`, `ctx_gift_card_sign_out`, `ctx_gift_card_verify`, `device_unlock_status`, `dex_assets`, `dex_open_explorer`, `dex_orders`, `dex_prepare_sell_draft`, `dex_quote`, `dex_refresh_order`, `dex_sell_broadcast`, `dex_sell_max`, `gift_card_account`, `gift_card_accounts`, `gift_card_brands`, `gift_card_broadcast`, `gift_card_catalog`, `gift_card_create_order`, `gift_card_delete_order`, `gift_card_details`, `gift_card_draft`, `gift_card_logo`, `gift_card_open_claim`, `gift_card_open_terms`, `gift_card_orders`, `gift_card_payments`, `gift_card_products`, `gift_card_sign_in`, `gift_card_sign_out`, `gift_card_signup`, `gift_card_verify_email`, `lock_status`, `set_pin_biometric`, `walletconnect_approve_proposal`, `walletconnect_disconnect`, `walletconnect_pair`, `walletconnect_proposals`, `walletconnect_reject_proposal`, `walletconnect_reset_saved_sessions`, `walletconnect_retry_save`, `walletconnect_sessions` |
+| `Vault::store_account_secret` | dw-vault/src/vault.rs | excluded (vault): internal: `NetworkSession::add_account` stores the seed it derived with it |
 | `Vault::store_masternode_key` | dw-vault/src/vault/masternode.rs | excluded (vault): internal: reached through `Masternodes::attach_key`, which checks the key first (MG-03 D8, MG-01 D7) |
 | `Vault::store_wallet_secret` | dw-vault/src/vault.rs | excluded (vault): internal: `importWallet` and the backup restore store seeds, never the host directly |
 | `Vault::take_stashed_link` | dw-vault/src/vault/links.rs | excluded (vault): internal: reached through `NetworkSession::take_stashed_link` (`open_stashed_link`), which passes only the kinds it hands back |
@@ -655,6 +662,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `Vault::vote_signer` | dw-vault/src/vault.rs | excluded (vault): internal: the vote signer is built by the engine under a Governance grant (MG-05) |
 | `Vault::vote_signer_held` | dw-vault/src/vault.rs | excluded (vault): internal: the vote signer is built by the lease table (MG-05) |
 | `Vault::window_lease_allowed` | dw-vault/src/vault.rs | excluded (vault): internal: the engine's lease checks a composed set of window grants against the sealed limit |
+| `Vault::wipe_account_secret` | dw-vault/src/vault.rs | excluded (vault): internal: `NetworkSession::remove_wallet` takes a wallet's accounts along with it |
 | `Vault::wipe_wallet_secret` | dw-vault/src/vault.rs | excluded (vault): internal: `removeWallet` redeems the Wipe grant and calls it |
 | `Vault::with_revealed_seed` | dw-vault/src/vault/masternode.rs | excluded (vault): internal: a closure over the seed for the engine's own key derivations (masternode keys, MG), never a host call |
 | `Vault::wrote_bundle` | dw-vault/src/vault/compat.rs | excluded (vault): internal: the engine's backup bookkeeping |

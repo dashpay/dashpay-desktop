@@ -170,6 +170,115 @@ fn a_stored_redrive_refuses_the_removal_and_the_raw_row_survives() {
     assert_eq!(stored_rows(&data_dir, wallet), redrive_row());
 }
 
+/// A wallet goes with its accounts or not at all: a spend that holds the
+/// wallet, or only one of them, refuses it before the first account goes.
+#[test]
+fn a_hold_on_the_wallet_or_one_account_keeps_them_all() {
+    for held in 0..3 {
+        let dir = dw_testutil::private_tempdir();
+        let engine = engine_at(dir.path());
+        let (session, wallet) = named_launch(&engine);
+        let mut all = vec![wallet];
+        for _ in 0..2 {
+            let added = engine.block_on(session.add_account(wallet, None));
+            all.push(added.unwrap());
+        }
+        store_redrive(&engine, &session, all[held]);
+        let grant = wipe(&session, wallet);
+        let named = all[1..].to_vec();
+        let removed = engine.block_on(session.remove_wallet_and_accounts(wallet, grant, named));
+        assert!(
+            matches!(&removed, Err(EngineError::ShieldedSpendHeld(_))),
+            "{held}: {removed:?}"
+        );
+        for id in &all {
+            assert!(session.require_wallet(id).is_ok(), "{held}: loaded");
+            assert!(session.vault.has_wallet_secret(&id.0), "{held}: its seed");
+        }
+        engine.block_on(engine.shutdown()).unwrap();
+    }
+}
+
+/// A Shielded call of the wallet under way is waited for before anything goes:
+/// the hold it leaves keeps them all, and the approval isn't spent. An
+/// approval that ran out during the wait, or that a lock ended, removes
+/// nothing either. Closing waits for the removal, which is whole or not at all.
+#[test]
+fn a_shielded_call_under_way_is_waited_for_before_the_first_account_goes() {
+    for during in [
+        "nothing",
+        "a hold",
+        "the approval ends",
+        "a lock",
+        "a close",
+    ] {
+        let dir = dw_testutil::private_tempdir();
+        let engine = engine_at(dir.path());
+        let (session, wallet) = named_launch(&engine);
+        let account = engine.block_on(session.add_account(wallet, None)).unwrap();
+        let lock = pool::wallet_lock(&session, wallet);
+        let call = engine.block_on(Arc::clone(&lock).lock_owned());
+        let held = Arc::strong_count(&lock);
+        let grant = wipe(&session, wallet);
+        let removal = {
+            let (session, grant) = (Arc::clone(&session), grant.clone());
+            (session.rt.clone()).spawn(async move {
+                session
+                    .remove_wallet_and_accounts(wallet, grant, vec![account])
+                    .await
+            })
+        };
+        crate::kill9::eventually("the removal waits", || Arc::strong_count(&lock) > held);
+        for id in [wallet, account] {
+            assert!(session.require_wallet(&id).is_ok(), "{during}: loaded");
+            assert!(session.vault.has_wallet_secret(&id.0), "{during}: its seed");
+        }
+        let (removed, session) = if during == "a close" {
+            std::thread::scope(|threads| {
+                let closing = threads.spawn(|| engine.block_on(engine.shutdown()));
+                crate::kill9::eventually("the close began", || session.wallet_infos().is_err());
+                assert!(!closing.is_finished(), "it waits for the removal");
+                drop(call);
+                let removed = engine.block_on(removal).unwrap();
+                closing.join().unwrap().unwrap();
+                (removed, open(&engine).expect("the reopen in this process"))
+            })
+        } else {
+            match during {
+                "a hold" => store_redrive(&engine, &session, wallet),
+                "the approval ends" => session.vault.revoke_grant(&grant),
+                "a lock" => drop(engine.block_on(session.lock_vault()).unwrap()),
+                _ => {}
+            }
+            drop(call);
+            (engine.block_on(removal).unwrap(), Arc::clone(&session))
+        };
+        match during {
+            "nothing" => assert!(removed.is_ok(), "{removed:?}"),
+            "a hold" => {
+                assert!(
+                    matches!(&removed, Err(EngineError::ShieldedSpendHeld(_))),
+                    "{removed:?}"
+                );
+                (session.vault)
+                    .check_grant(&grant, GrantKind::Wipe, Some(&wallet.0))
+                    .unwrap();
+            }
+            "a close" => {}
+            _ => assert!(
+                matches!(&removed, Err(EngineError::Vault(_))),
+                "{during}: {removed:?}"
+            ),
+        }
+        for id in [wallet, account] {
+            let stays = removed.is_err();
+            assert_eq!(session.require_wallet(&id).is_ok(), stays, "{during}");
+            assert_eq!(session.vault.has_wallet_secret(&id.0), stays, "{during}");
+        }
+        engine.block_on(engine.shutdown()).unwrap();
+    }
+}
+
 /// Each trigger alone refuses the removal: a reserved note with no record
 /// (in flight), a marker the journal cannot read, a DEC-1057 marker, a
 /// fork-held mark and a shielded store that does not read (carried over).

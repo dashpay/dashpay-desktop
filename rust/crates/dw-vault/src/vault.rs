@@ -84,7 +84,7 @@
 //! only while holding a permit of its lease, which the lock takes
 //! exclusively (DASHPAY §2.6, roadmap E0-04).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -282,6 +282,11 @@ fn encode_seed(secret: &WalletSecret) -> Zeroizing<Vec<u8>> {
     }
     v.extend_from_slice(&secret.seed[..]);
     v
+}
+
+fn account_of_seed(seed: &[u8; 64], index: u32) -> Result<WalletSecret, VaultError> {
+    crate::accounts::account_secret(seed, index)
+        .map_err(|e| VaultError::InvalidArgument(format!("account {index}: {e}")))
 }
 
 fn decode_seed(payload: &[u8]) -> Result<(Zeroizing<[u8; 64]>, SeedDerivation), VaultError> {
@@ -2957,6 +2962,27 @@ impl Vault {
         wallet: &WalletId,
         secret: &WalletSecret,
     ) -> Result<(), VaultError> {
+        self.store_secret(wallet, secret, None)
+    }
+
+    /// [`Self::store_wallet_secret`] for `account`, derived from `wallet`'s
+    /// seed: `NoSecret` when the vault doesn't hold `wallet`'s phrase any more,
+    /// as after a recovery that came between the two.
+    pub fn store_account_secret(
+        &self,
+        wallet: &WalletId,
+        account: &WalletId,
+        secret: &WalletSecret,
+    ) -> Result<(), VaultError> {
+        self.store_secret(account, secret, Some(wallet))
+    }
+
+    fn store_secret(
+        &self,
+        wallet: &WalletId,
+        secret: &WalletSecret,
+        account_of: Option<&WalletId>,
+    ) -> Result<(), VaultError> {
         let dek = self.full_dek()?;
         let seed = encode_seed(secret);
         // A raw seed has no phrase: its wallet stores the seed record only.
@@ -2973,6 +2999,9 @@ impl Vault {
             (record_id(wallet, REC_SEED), Some(&seed[..])),
         ];
         let writer = self.writer();
+        if account_of.is_some_and(|of| !self.has_wallet_mnemonic(of)) {
+            return Err(VaultError::NoSecret);
+        }
         if self.has_any_record(wallet)? && !self.holds_records(&dek, &records)? {
             return Err(VaultError::WalletSecretExists);
         }
@@ -3028,6 +3057,31 @@ impl Vault {
         if token.purpose.kind() != GrantKind::Wipe || token.wallet.as_ref() != Some(wallet) {
             return Err(VaultError::GrantPurposeMismatch);
         }
+        self.wipe_records(wallet, token, None)
+    }
+
+    /// [`Self::wipe_wallet_secret`] for `account` under the grant of the
+    /// wallet it is an account of: the user confirmed the removal of that
+    /// wallet, which takes its accounts along. `GrantPurposeMismatch`, and
+    /// nothing deleted, unless the account derives from that wallet's seed.
+    pub fn wipe_account_secret(
+        &self,
+        account: &WalletId,
+        token: &GrantToken,
+    ) -> Result<bool, VaultError> {
+        let of = match (token.purpose.kind(), token.wallet) {
+            (GrantKind::Wipe, Some(of)) => of,
+            _ => return Err(VaultError::GrantPurposeMismatch),
+        };
+        self.wipe_records(account, token, Some(&of))
+    }
+
+    fn wipe_records(
+        &self,
+        wallet: &WalletId,
+        token: &GrantToken,
+        account_of: Option<&WalletId>,
+    ) -> Result<bool, VaultError> {
         let writer = self.writer();
         self.settle(&writer)?;
         if !self.has_any_record(wallet)? {
@@ -3040,8 +3094,35 @@ impl Vault {
         let dek = self.token_key(token)?;
         #[cfg(test)]
         crate::signer::test_hook::opened();
+        if let Some(of) = account_of
+            && !self.derives_account(&dek, of, wallet)?
+        {
+            return Err(VaultError::GrantPurposeMismatch);
+        }
         self.delete_records(&writer, wallet, &dek)?;
         Ok(true)
+    }
+
+    /// Whether `account` is one of `wallet`'s, by its stored seed.
+    fn derives_account(
+        &self,
+        dek: &Key32,
+        wallet: &WalletId,
+        account: &WalletId,
+    ) -> Result<bool, VaultError> {
+        let Some(payload) = self.read_record(dek, &record_id(wallet, REC_SEED))? else {
+            return Ok(false);
+        };
+        let (seed, derivation) = decode_seed(&payload)?;
+        if derivation == SeedDerivation::RawSeed {
+            return Ok(false);
+        }
+        for index in 1..=crate::accounts::MAX_ACCOUNT_INDEX {
+            if self.id_of_account(&account_of_seed(&seed, index)?)? == *account {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn wallet_record_ids(wallet: &WalletId) -> Vec<String> {
@@ -3095,6 +3176,46 @@ impl Vault {
                 .ok_or(VaultError::NoSecret)?;
             Ok(decode_seed(&payload)?.1)
         })
+    }
+
+    /// The secret of account `index` of `wallet`, derived from its stored seed
+    /// ([`crate::accounts`]). Needs full scope, as storing it does. A wallet
+    /// without a recovery phrase has no accounts (`NoSecret`).
+    pub fn account_secret(
+        &self,
+        wallet: &WalletId,
+        index: u32,
+    ) -> Result<WalletSecret, VaultError> {
+        let seed = self.seed_with_accounts(wallet)?;
+        account_of_seed(&seed, index)
+    }
+
+    fn seed_with_accounts(&self, wallet: &WalletId) -> Result<Zeroizing<[u8; 64]>, VaultError> {
+        self.with_loaded_key(|dek| {
+            let payload = self
+                .read_record(dek, &record_id(wallet, REC_SEED))?
+                .ok_or(VaultError::NoSecret)?;
+            match decode_seed(&payload)? {
+                (_, SeedDerivation::RawSeed) => Err(VaultError::NoSecret),
+                (seed, _) => Ok(seed),
+            }
+        })
+    }
+
+    /// The wallet ids of `wallet`'s accounts 1 to [`MAX_ACCOUNT_INDEX`], in
+    /// order, derived from its stored seed. As [`Self::account_secret`].
+    ///
+    /// [`MAX_ACCOUNT_INDEX`]: crate::accounts::MAX_ACCOUNT_INDEX
+    pub fn account_ids(&self, wallet: &WalletId) -> Result<Vec<WalletId>, VaultError> {
+        let seed = self.seed_with_accounts(wallet)?;
+        (1..=crate::accounts::MAX_ACCOUNT_INDEX)
+            .map(|index| self.id_of_account(&account_of_seed(&seed, index)?))
+            .collect()
+    }
+
+    fn id_of_account(&self, secret: &WalletSecret) -> Result<WalletId, VaultError> {
+        mnemonic::wallet_id_for_seed(&secret.seed, self.shared.network)
+            .map_err(|e| VaultError::InvalidArgument(format!("account id: {e}")))
     }
 
     /// The recovery phrase and BIP39 passphrase (QT-113, IOS-006). Needs a
@@ -4100,6 +4221,29 @@ impl Vault {
         bip39_passphrase: &[u8],
         new_passphrase_bytes: &[u8],
     ) -> Result<Vec<WalletId>, VaultError> {
+        self.recover_with_accounts(
+            wallet,
+            phrase,
+            bip39_passphrase,
+            new_passphrase_bytes,
+            || Ok(Vec::new()),
+        )
+    }
+
+    /// [`Self::recover_with_mnemonic`], which also keeps those of `accounts`
+    /// that derive from `wallet` ([`crate::accounts`]) and whose seed the
+    /// current vault holds. `accounts` is asked only when there are seeds that
+    /// derive from it, and while no other change of the vault can start: an
+    /// account known to it before its seed was stored is never missed. Its error
+    /// leaves the vault as it was.
+    pub fn recover_with_accounts(
+        &self,
+        wallet: &WalletId,
+        phrase: &[u8],
+        bip39_passphrase: &[u8],
+        new_passphrase_bytes: &[u8],
+        accounts: impl FnOnce() -> Result<Vec<WalletId>, VaultError>,
+    ) -> Result<Vec<WalletId>, VaultError> {
         let pw = new_passphrase(new_passphrase_bytes)?;
         let secret = [false, true]
             .into_iter()
@@ -4119,17 +4263,39 @@ impl Vault {
             return Err(VaultError::RecoveryMismatch);
         }
         let spend_limit_duffs = self.carried_spend_limit(&old);
-        let seed = encode_seed(&secret);
-        let payloads: [(String, &[u8]); 3] = [
-            (record_id(wallet, REC_MNEMONIC), &secret.mnemonic[..]),
-            (
-                record_id(wallet, REC_PASSPHRASE),
-                &secret.mnemonic_passphrase[..],
-            ),
-            (record_id(wallet, REC_SEED), &seed[..]),
-        ];
+        let mut others: BTreeSet<WalletId> = (old.records.keys())
+            .filter_map(|k| seed_record_wallet(k))
+            .filter(|w| w != wallet)
+            .collect();
+        let mut derived = Vec::new();
+        for index in 1..=crate::accounts::MAX_ACCOUNT_INDEX {
+            if others.is_empty() {
+                break;
+            }
+            let account = account_of_seed(&secret.seed, index)?;
+            let id = self.id_of_account(&account)?;
+            if others.remove(&id) {
+                derived.push((id, account));
+            }
+        }
+        if !derived.is_empty() {
+            let accounts = accounts()?;
+            derived.retain(|(id, _)| accounts.contains(id));
+        }
+        let mut kept = vec![(*wallet, secret)];
+        kept.append(&mut derived);
+        let seeds: Vec<_> = kept.iter().map(|(_, s)| encode_seed(s)).collect();
+        let payloads: Vec<(String, &[u8])> = (kept.iter().zip(&seeds))
+            .flat_map(|((id, s), seed)| {
+                [
+                    (record_id(id, REC_MNEMONIC), &s.mnemonic[..]),
+                    (record_id(id, REC_PASSPHRASE), &s.mnemonic_passphrase[..]),
+                    (record_id(id, REC_SEED), &seed[..]),
+                ]
+            })
+            .collect();
         let mut lost = self.replace(writer, old, &pw, &payloads, spend_limit_duffs)?;
-        lost.retain(|w| w != wallet);
+        lost.retain(|w| kept.iter().all(|(id, _)| id != w));
         Ok(lost)
     }
 

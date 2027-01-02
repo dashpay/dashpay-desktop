@@ -69,6 +69,33 @@ pub enum EngineError {
     /// A wallet with the same id is already registered on this network.
     #[error("wallet already exists: {0}")]
     WalletAlreadyExists(String),
+    /// The wallet can't have accounts: it is one, or its recovery phrase
+    /// isn't here (watch-only, hardware, raw seed).
+    #[error("this wallet cannot have accounts")]
+    NoAccounts,
+    /// Every account number a restore would look at holds an account that
+    /// was never used ([`crate::accounts::ACCOUNT_GAP`]).
+    #[error("none of the wallet's last accounts was used for good yet")]
+    EmptyAccounts,
+    /// As [`Self::EmptyAccounts`], while one of them isn't read through to
+    /// now, so it may have been used.
+    #[error("the wallet's last accounts are not synced yet")]
+    AccountsNotSynced,
+    /// The wallet has as many accounts as it can.
+    #[error("the wallet has all its accounts")]
+    AccountLimit,
+    /// The wallet has other accounts than the caller named to the user, which
+    /// its removal would take along.
+    #[error("the wallet's accounts are not the ones that were named")]
+    AccountsChanged,
+    /// The keys of this account of the wallet (its number, 1 for the first
+    /// after the wallet itself) are here, but adding it was stopped: adding an
+    /// account ends it, and a removal that names it takes it along.
+    #[error("account {0} of the wallet was not added to the end")]
+    AccountUnfinished(u32),
+    /// The call needs this account of the wallet open.
+    #[error("account {0} is closed")]
+    AccountClosed(String),
     #[error("wallet error: {0}")]
     Wallet(String),
     #[error("platform sdk error: {0}")]
@@ -252,6 +279,13 @@ impl EngineError {
             EngineError::WalletNotFound(_) => "wallet_not_found",
             EngineError::InvalidMnemonic(_) => "invalid_mnemonic",
             EngineError::WalletAlreadyExists(_) => "wallet_already_exists",
+            EngineError::NoAccounts => "no_accounts",
+            EngineError::EmptyAccounts => "empty_accounts",
+            EngineError::AccountsNotSynced => "accounts_not_synced",
+            EngineError::AccountLimit => "account_limit",
+            EngineError::AccountsChanged => "accounts_changed",
+            EngineError::AccountUnfinished(_) => "account_unfinished",
+            EngineError::AccountClosed(_) => "account_closed",
             EngineError::Wallet(_) => "wallet",
             EngineError::Sdk(_) => "sdk",
             EngineError::InsufficientCredits { .. } => "insufficient_credits",

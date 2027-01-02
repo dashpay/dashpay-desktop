@@ -55,6 +55,8 @@ const WATCH_ONLY_XPUB_KEY: &str = "watch_only_xpub";
 /// Load state of one registered wallet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WalletLoadState {
+    /// The wallet this one is a further account of (`accounts.rs`).
+    pub account: Option<crate::accounts::AccountOf>,
     pub wallet_id: WalletId,
     pub name: String,
     /// User-set custom name, when explicitly chosen; `None` when unnamed or cleared.
@@ -305,7 +307,9 @@ impl NetworkSession {
                 let stored = self.hub.name_of(&id);
                 let is_loaded = loaded.contains(&id.0);
                 let trezor = !self.vault.has_wallet_secret(&id.0) && self.paired_trezor(id);
+                let account = self.account_shown(&live.appdb, id);
                 WalletLoadState {
+                    account,
                     name: stored
                         .as_ref()
                         .map(|n| n.name.clone())
@@ -365,6 +369,7 @@ impl NetworkSession {
             {
                 return Err(EngineError::ShieldedSpendUnresolved);
             }
+            this.note_account_used(id).await;
             // E0-04 §8.6: the wallet's leases end and its permits drain.
             let _barrier = this
                 .revoke_wallet(id, crate::platform::RevokeCause::WalletClosed)

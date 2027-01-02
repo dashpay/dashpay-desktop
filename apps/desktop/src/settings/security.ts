@@ -528,15 +528,28 @@ export class WipeModel extends Model {
         }
       }
       // From here the wipe runs to its end or its first failure, whoever watches.
-      for (const [i, w] of wallets.entries()) {
-        let grant: string | null = i === 0 ? first : null;
+      const left = [...wallets];
+      let removed = 0;
+      // How many in a row waited for others: once all of those left did, none can go.
+      let waited = 0;
+      while (left.length > 0) {
+        const w = left.shift()!;
+        let grant: string | null = w === wallets[0] && waited === 0 && removed === 0 ? first : null;
         try {
           grant ??= (await this.api.authorize({ kind: "wipe" }, w.walletId, vaultCredential(this.encrypted, p))).id;
-          await this.api.removeWallet(w.walletId, grant);
+          await this.api.removeWallet(w.walletId, grant, []);
           forgetWalletLocalState(w.walletId);
+          removed++;
+          waited = 0;
         } catch (e) {
           if (grant) this.api.revokeGrant(grant).catch(() => {});
-          return this.#stop(SecurityText.wipeStopped(w.name, failureText(e), i));
+          // A wallet goes after its accounts, each of which is in this list too.
+          if (hasCode(e, "accounts_changed") && waited < left.length) {
+            left.push(w);
+            waited++;
+            continue;
+          }
+          return this.#stop(SecurityText.wipeStopped(w.name, failureText(e), removed));
         }
       }
       try {

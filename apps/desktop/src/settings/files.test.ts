@@ -117,7 +117,7 @@ describe("import a wallet file (D21)", () => {
     await model.run(PASS, "");
     expect(model.error).toBe("A wallet in this backup is already in DashPay Desktop.");
     const grant = await b.authorize({ kind: "wipe" }, A, { kind: "passphrase", passphrase: PASS });
-    await b.removeWallet(A, grant.id);
+    await b.removeWallet(A, grant.id, []);
     await model.run(PASS, "");
     expect(model.step).toBe("done");
     expect(model.done).toEqual({ walletIds: [A], lines: [FilesText.restored(1)], report: null });

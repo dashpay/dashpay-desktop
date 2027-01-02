@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use dw_vault::fault::Fault;
 use serde_json::{Value, json};
 use tauri::Manager;
 use zeroize::Zeroizing;
@@ -4168,7 +4169,7 @@ fn wipe_takes_the_pin_and_forgets_every_item() {
     );
     demo.ok(
         "remove_wallet",
-        json!({ "walletId": wallet, "grantId": wipe["id"] }),
+        json!({ "walletId": wallet, "grantId": wipe["id"], "accounts": [] }),
     );
     demo.err(
         "destroy_vault",
@@ -6019,6 +6020,143 @@ fn an_unwritten_phrase_goes_by_what_holds_once_the_phones_lock_answered() {
     }
 }
 
+fn add_account(demo: &Demo, wallet: &str) -> String {
+    let state = demo.handle().state::<AppState>();
+    tauri::async_runtime::block_on(async {
+        let session = state.session().await.unwrap();
+        let id = session.add_account(wallet.parse().unwrap(), None).await;
+        id.unwrap().to_string()
+    })
+}
+
+fn backup_states(demo: &Demo) -> Vec<(String, String)> {
+    let facts = demo.ok("phrase_backups", json!({}));
+    let text = |v: &Value| v.as_str().unwrap().to_owned();
+    (facts.as_array().unwrap().iter())
+        .map(|f| (text(&f["walletId"]), text(&f["state"])))
+        .collect()
+}
+
+/// An account is backed up when its own words were checked, or when its wallet is. Its words say nothing
+/// about the wallet: while that one is pending the last wrong PIN destroys nothing, and only what is
+/// pending is shown without the PIN once its key is lost.
+#[test]
+fn an_account_is_backed_up_by_its_own_words_or_its_wallets() {
+    use crate::phrase_backup::PhraseBackup::{Pending, Verified};
+    for (of_wallet, of_account) in [
+        (Pending, Pending),
+        (Pending, Verified),
+        (Verified, Pending),
+        (Verified, Verified),
+    ] {
+        let case = format!("{of_wallet:?}, {of_account:?}");
+        let (store, clock) = (FakeStore::new(), FakeClock::new());
+        let (demo, wallet, _) = pin_wallet_backed_up(&store, &clock, false);
+        unlock_pin(&demo, PIN).unwrap();
+        let account = add_account(&demo, &wallet);
+        for (id, fact) in [(&wallet, of_wallet), (&account, of_account)] {
+            let state = demo.handle().state::<AppState>();
+            let limit = tauri::async_runtime::block_on(state.device.pin_limit());
+            crate::phrase_backup::record(&session_dir(&demo), id, fact, &limit).unwrap();
+        }
+        let wallet_pending = of_wallet == Pending;
+        let account_pending = wallet_pending && of_account == Pending;
+        let text = |pending| if pending { "pending" } else { "verified" }.to_owned();
+        let mut states = vec![
+            (wallet.clone(), text(wallet_pending)),
+            (account.clone(), text(account_pending)),
+        ];
+        states.sort();
+        assert_eq!(backup_states(&demo), states, "{case}");
+
+        demo.ok("lock", json!({}));
+        let wrong = unlock_pin(&demo, NEW_PIN).unwrap_err();
+        assert_eq!(code(&wrong), "app.pin_wrong", "{case}: {wrong}");
+        assert_eq!(
+            wrong["data"]["attemptsLeft"].is_null(),
+            wallet_pending,
+            "{case}: {wrong}"
+        );
+        unlock_pin(&demo, PIN).unwrap();
+
+        lose_pin_key(&store);
+        for (id, pending) in [(&wallet, wallet_pending), (&account, account_pending)] {
+            match show_phrase(demo.caller(), id) {
+                Ok(_) => assert!(pending, "{case}"),
+                Err(e) => assert!(
+                    !pending && ["app.pin_required", "app.restore_needed"].contains(&code(&e)),
+                    "{case}: {e}"
+                ),
+            }
+        }
+    }
+}
+
+/// Removing a wallet removes its accounts, and what the app kept of them.
+#[test]
+fn a_removed_wallets_accounts_leave_no_backup_record() {
+    let (store, clock) = (FakeStore::new(), FakeClock::new());
+    let (demo, wallet, _) = pin_wallet_backed_up(&store, &clock, true);
+    unlock_pin(&demo, PIN).unwrap();
+    let account = add_account(&demo, &wallet);
+    let state = demo.handle().state::<AppState>();
+    let limit = tauri::async_runtime::block_on(state.device.pin_limit());
+    let pending = crate::phrase_backup::PhraseBackup::Pending;
+    crate::phrase_backup::record(&session_dir(&demo), &account, pending, &limit).unwrap();
+    drop(limit);
+    let wipe = demo.ok(
+        "authorize",
+        json!({ "purpose": { "kind": "wipe" }, "walletId": wallet, "credential": { "kind": "pin", "pin": PIN } }),
+    );
+    demo.ok(
+        "remove_wallet",
+        json!({ "walletId": wallet, "grantId": wipe["id"], "accounts": [account] }),
+    );
+    assert_eq!(demo.ok("list_wallets", json!({})), json!([]));
+    assert!(
+        (crate::phrase_backup::read(&session_dir(&demo))
+            .unwrap()
+            .wallets)
+            .is_empty(),
+        "no record stays"
+    );
+}
+
+/// An account that went before a removal failed isn't named at the next try: what the app kept of it
+/// goes at once, and what it keeps of the wallet stays.
+#[test]
+fn a_removal_that_stops_half_way_forgets_the_account_that_went() {
+    let (store, clock) = (FakeStore::new(), FakeClock::new());
+    let (demo, wallet, _) = pin_wallet_backed_up(&store, &clock, true);
+    unlock_pin(&demo, PIN).unwrap();
+    let account = add_account(&demo, &wallet);
+    let state = demo.handle().state::<AppState>();
+    let limit = tauri::async_runtime::block_on(state.device.pin_limit());
+    let pending = crate::phrase_backup::PhraseBackup::Pending;
+    crate::phrase_backup::record(&session_dir(&demo), &account, pending, &limit).unwrap();
+    drop(limit);
+    let wipe = demo.ok(
+        "authorize",
+        json!({ "purpose": { "kind": "wipe" }, "walletId": wallet, "credential": { "kind": "pin", "pin": PIN } }),
+    );
+    // The first three are the account's wipe, whose file is there after the first. None of the wallet's three lands.
+    let vault = session_dir(&demo).join(dw_vault::VAULT_DIR);
+    let mut faults = [Fault::Move; 6];
+    faults[0] = Fault::DirSync;
+    fail_vault_writes(&vault, &faults);
+    let failed = demo.caller()(
+        "remove_wallet",
+        json!({ "walletId": wallet, "grantId": wipe["id"], "accounts": [account] }),
+    );
+    assert!(failed.is_err(), "{failed:?}");
+    let listed = demo.ok("wallet_load_states", json!({}));
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed[0]["walletId"], json!(wallet));
+    let kept = crate::phrase_backup::read(&session_dir(&demo)).unwrap();
+    let kept: Vec<_> = kept.wallets.into_keys().collect();
+    assert_eq!(kept, [wallet]);
+}
+
 /// Written down, it is shown no more, and the new PIN stays offered: until that PIN is in force, and
 /// for no key lost after it.
 #[test]
@@ -6363,7 +6501,7 @@ fn wipe(demo: &Demo, pin: &str) -> Value {
         );
         demo.ok(
             "remove_wallet",
-            json!({ "walletId": id, "grantId": grant["id"] }),
+            json!({ "walletId": id, "grantId": grant["id"], "accounts": [] }),
         );
     }
     demo.ok("destroy_vault", json!({ "credential": credential }))

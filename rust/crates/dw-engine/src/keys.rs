@@ -787,7 +787,8 @@ impl NetworkSession {
     /// end: a change of the setting lands before the read, or after the
     /// write, where its grant (the old vault's) is refused. The choice is
     /// written only for a new vault id; a failed write leaves the new vault
-    /// asking every payment. Returns the wallets left without secrets. The
+    /// asking every payment. While it can't be read which of the wallet's
+    /// accounts here were added to it, nothing is replaced. Returns the wallets left without secrets. The
     /// replaced vault's file and its automatic backups stay as they are.
     pub async fn recover_vault(
         self: &Arc<Self>,
@@ -796,8 +797,22 @@ impl NetworkSession {
         bip39_passphrase: Zeroizing<Vec<u8>>,
         new_passphrase: Zeroizing<Vec<u8>>,
     ) -> Result<Vec<dw_vault::WalletId>, EngineError> {
+        // Read under the vault's own lock: an addition stores its row before its
+        // seed, so no account whose seed is there is missing.
+        let this = Arc::clone(self);
+        let accounts = move || {
+            (this.added_accounts())
+                .map(|ids| ids.into_iter().map(|id| id.0).collect())
+                .map_err(|e| VaultError::Storage(e.to_string()))
+        };
         let recovery = self.replace_vault(move |v| {
-            v.recover_with_mnemonic(&wallet, &mnemonic, &bip39_passphrase, &new_passphrase)
+            v.recover_with_accounts(
+                &wallet,
+                &mnemonic,
+                &bip39_passphrase,
+                &new_passphrase,
+                accounts,
+            )
         });
         self.changing_passphrase(recovery).await
     }
@@ -1189,9 +1204,13 @@ impl NetworkSession {
             // lock.
             let secret = tokio::task::spawn_blocking(make_secret).await??;
             let held = this.wallet_lifecycle.hold().await;
-            this.import_secret_locked(&held, checked, secret, auto_backup, origin, state)
-                .await
-                .map(|added| added.wallet_id)
+            let added = this
+                .import_secret_locked(&held, checked, secret, auto_backup, origin, state)
+                .await?;
+            if origin != Origin::CreatedHere {
+                this.give_accounts_keys(&held, added.wallet_id).await;
+            }
+            Ok(added.wallet_id)
         })
         .await
     }
@@ -1393,6 +1412,7 @@ impl NetworkSession {
         let held_secret = had_secret;
         let had_secret = {
             let vault = self.vault.clone();
+            let account_of = state.account;
             let fault = match held_secret {
                 true => Ok(()),
                 false => self.import_fault(IMPORT_ROWS),
@@ -1403,7 +1423,14 @@ impl NetworkSession {
                 Ok(()) => tokio::task::spawn_blocking(move || {
                     let stored = match held_secret {
                         true => Err(VaultError::WalletSecretExists),
-                        false => vault.store_wallet_secret(&wallet_id.0, &secret),
+                        // A recovery may have replaced the vault since the
+                        // account was derived from its wallet.
+                        false => match account_of {
+                            Some(of) => {
+                                vault.store_account_secret(&of.wallet_id.0, &wallet_id.0, &secret)
+                            }
+                            None => vault.store_wallet_secret(&wallet_id.0, &secret),
+                        },
                     };
                     match stored {
                         Err(VaultError::WalletSecretExists) => {
@@ -1508,7 +1535,10 @@ impl NetworkSession {
         }
 
         let lookahead = lookahead.unwrap_or(CORE_COMPAT_LOOKAHEAD);
-        let default_name = self.next_default_name();
+        let default_name = match state.account {
+            Some(of) => crate::accounts::default_name(of.index),
+            None => self.next_default_name(),
+        };
         // Before SPV can match a batch with the pools it publishes: the
         // lookahead it is to scan with and the marker, put back if nothing is
         // registered.
@@ -2371,6 +2401,18 @@ impl NetworkSession {
             || live.manager.get_wallet(&wallet_id.0).await.is_some()
         {
             return;
+        }
+        // An account whose seed couldn't be taken out again keeps the row that
+        // says so, as after a stop at that point.
+        if !matches!(
+            crate::accounts::account_of(&live.appdb, wallet_id),
+            Ok(None)
+        ) {
+            let vault = self.vault.clone();
+            let held = tokio::task::spawn_blocking(move || vault.holds_wallet_secret(&wallet_id.0));
+            if !matches!(held.await, Ok(Ok(false))) {
+                return;
+            }
         }
         let id = wallet_id.to_string();
         if let Err(e) = self.appdb_op(move |db| db.delete_wallet(&id)).await {

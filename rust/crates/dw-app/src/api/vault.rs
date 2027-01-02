@@ -40,6 +40,38 @@ use crate::state::{AppState, parse_wallet_id};
 
 pub(crate) const EXCLUDED: &[(&str, &str)] = &[
     (
+        "NetworkSession::add_account",
+        "dwcli only, until the app has its screens (docs/design/ACCOUNTS.md)",
+    ),
+    (
+        "NetworkSession::remove_wallet",
+        "internal: `remove_wallet_and_accounts` for a wallet without accounts",
+    ),
+    (
+        "NetworkSession::account_wallets",
+        "internal: an account's phrase backup fact is its wallet's",
+    ),
+    (
+        "Vault::account_secret",
+        "internal: `NetworkSession::add_account` derives an account's seed with it; no seed reaches the host",
+    ),
+    (
+        "Vault::account_ids",
+        "internal: the engine finds the number of a wallet's next account with it",
+    ),
+    (
+        "Vault::store_account_secret",
+        "internal: `NetworkSession::add_account` stores the seed it derived with it",
+    ),
+    (
+        "Vault::recover_with_accounts",
+        "internal: `NetworkSession::recover_vault` keeps the keys of the wallet's accounts with it",
+    ),
+    (
+        "Vault::wipe_account_secret",
+        "internal: `NetworkSession::remove_wallet` takes a wallet's accounts along with it",
+    ),
+    (
         "Vault::signing_window_open",
         "internal: `quick_unlock_policy` reports it; the host does not call it",
     ),
@@ -1062,6 +1094,22 @@ async fn new_vault_phrase_backups(state: &AppState, session: &NetworkSession) ->
         .map_err(|e| EngineError::Storage(e).into())
 }
 
+/// The facts in force. An account is backed up when its own words were checked, or when its wallet is,
+/// whose phrase restores it. Its words say nothing about the wallet.
+fn phrase_facts(session: &NetworkSession) -> Result<crate::phrase_backup::Facts, String> {
+    let mut facts = crate::phrase_backup::read(session.data_dir())?;
+    for (account, wallet) in session.account_wallets().map_err(|e| e.to_string())? {
+        if facts.wallets.get(&account.to_string()) == Some(&PhraseBackup::Verified) {
+            continue;
+        }
+        match facts.of(&wallet.to_string()) {
+            Some(state) => facts.wallets.insert(account.to_string(), state),
+            None => facts.wallets.remove(&account.to_string()),
+        };
+    }
+    Ok(facts)
+}
+
 /// The fact in force for each wallet that has one or holds secrets.
 fn phrase_backup_entries(
     session: &NetworkSession,
@@ -1086,7 +1134,7 @@ fn phrase_backup_entries(
 fn pin_cap(session: &NetworkSession) -> crate::pin_unlock::Cap {
     let status: LockStatus = session.vault().status().into();
     crate::phrase_backup::cap(
-        &crate::phrase_backup::read(session.data_dir()),
+        &phrase_facts(session),
         &status.wallets_with_secrets,
     )
 }
@@ -1297,7 +1345,7 @@ async fn start_over_allowed(state: &AppState, session: &NetworkSession) -> Resul
         && !state.device.may_be_spent(&pin)
         && crate::device_unlock::has_install_mark(session.data_dir())
         && (wallets.is_empty()
-            || crate::phrase_backup::read(session.data_dir())
+            || phrase_facts(session)
                 .is_ok_and(|facts| !facts.phrase_only && wallets.iter().all(|w| facts.of(w) == Some(PhraseBackup::Pending))));
     if certain { Ok(()) } else { Err(restore_needed()) }
 }
@@ -1318,7 +1366,7 @@ fn keep_missing_mark(session: &NetworkSession, limit: &PinLimit<'_>) -> Result<(
 /// that is `phrase_only` for a `pin` wallet. `or`: such a record is enough.
 fn a_phrase_is_pending(session: &NetworkSession, pin: bool, or: bool) -> bool {
     let status: LockStatus = session.vault().status().into();
-    crate::phrase_backup::read(session.data_dir())
+    phrase_facts(session)
         .is_ok_and(|facts| {
             !(pin && facts.phrase_only)
                 && (or || status.wallets_with_secrets.iter().any(|w| facts.of(w) == Some(PhraseBackup::Pending)))
@@ -1339,7 +1387,7 @@ async fn require_new_pin_due(state: &AppState, session: &NetworkSession, _limit:
 /// shown without the PIN.
 async fn require_phrase_due(state: &AppState, session: &NetworkSession, wallet: &str, limit: &PinLimit<'_>) -> Result<(), AppError> {
     require_new_pin_due(state, session, limit).await?;
-    match crate::phrase_backup::read(session.data_dir()) {
+    match phrase_facts(session) {
         Ok(facts) if facts.of(wallet) == Some(PhraseBackup::Pending) => Ok(()),
         _ => Err(pin_required()),
     }
@@ -2706,7 +2754,7 @@ commands! {
     #[facade()]
     fn phrase_backups(state) -> Vec<crate::phrase_backup::PhraseBackupEntry> {
         let session = state.session().await?;
-        let facts = crate::phrase_backup::read(session.data_dir())
+        let facts = phrase_facts(&session)
             .map_err(|e| AppError::new(EngineCode::Internal, e))?;
         Ok(phrase_backup_entries(&session, &facts))
     }
@@ -2788,7 +2836,7 @@ commands! {
         // every phrase is backed up.
         let gone = !status.wallets_with_secrets.is_empty()
             && pin_slot(&state, &session).await.map_or(true, |pin| pin.is_some());
-        let facts = crate::phrase_backup::migrate(
+        crate::phrase_backup::migrate(
             session.data_dir(),
             &status.wallets_with_secrets,
             &later,
@@ -2796,8 +2844,9 @@ commands! {
             gone,
             &limit,
         )
-        .map_err(|e| AppError::new(EngineCode::Internal, e))?;
-        Ok(phrase_backup_entries(&session, &facts))
+        .and_then(|_| phrase_facts(&session))
+        .map(|facts| phrase_backup_entries(&session, &facts))
+        .map_err(|e| AppError::new(EngineCode::Internal, e))
     }
 
     #[facade("NetworkSession::vault_op", "Vault::device_available")]

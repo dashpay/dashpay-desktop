@@ -1638,6 +1638,16 @@ impl NetworkSession {
         self.set_bring_up_marker(id, GENERATED_HERE_KEY).await;
     }
 
+    /// Whether this device made `id`'s phrase.
+    pub(crate) async fn made_here(&self, id: WalletId) -> Result<bool, EngineError> {
+        let scope = dw_appdb::local_scope(&id.to_string());
+        self.appdb_op(move |db| {
+            Ok(db.setting(&scope, CREATED_HERE_KEY)?.is_some()
+                || db.setting(&scope, GENERATED_HERE_KEY)?.is_some())
+        })
+        .await
+    }
+
     /// Forgets that Platform proved `id` owns no identity: a search found one.
     pub(crate) async fn forget_proven_absence(&self, id: WalletId) -> Result<(), EngineError> {
         let scope = dw_appdb::local_scope(&id.to_string());

@@ -5,10 +5,12 @@
 //! dw-appdb at open, balances and scan heights kept from wallet events, the
 //! vault's in-memory record index.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use dw_vault::GrantKind;
 
+use crate::accounts::AccountOf;
 use crate::events::{WalletName, unix_now};
 use crate::platform::RevokeCause;
 use crate::{EngineError, EngineEvent, NetworkSession, WalletBalances, WalletId};
@@ -55,6 +57,8 @@ pub struct WalletInfo {
     pub trezor: bool,
     /// The vault holds the wallet's recovery phrase.
     pub has_mnemonic: bool,
+    /// The wallet this one is a further account of (`accounts.rs`).
+    pub account: Option<AccountOf>,
     /// The wallet was imported from a Dash Core wallet that had gone further
     /// than a restore of the recovery phrase scans. A failed read counts as
     /// `true`.
@@ -74,7 +78,8 @@ pub struct WalletInfo {
     pub balances: Option<WalletBalances>,
 }
 
-/// Whether `name` matches an engine-generated default name (`"Wallet N"` or `"Wallet <id8>"`).
+/// Whether `name` matches an engine-generated default name (`"Wallet N"` or
+/// `"Wallet <id8>"`).
 pub(crate) fn is_default_wallet_name(name: &str, id: &WalletId) -> bool {
     if name == "Wallet" || name == default_name_for(id) {
         return true;
@@ -98,7 +103,12 @@ pub(crate) fn infer_custom_name(
         .flatten()
         .as_deref()
         == Some(stored_name);
-    (explicit || !is_default_wallet_name(stored_name, id)).then(|| stored_name.to_string())
+    let default = is_default_wallet_name(stored_name, id)
+        || crate::accounts::account_of(db, *id)
+            .ok()
+            .flatten()
+            .is_some_and(|of| crate::accounts::default_name(of.index) == stored_name);
+    (explicit || !default).then(|| stored_name.to_string())
 }
 
 /// A bidi formatting character: the Arabic letter mark, the left-to-right and
@@ -196,6 +206,7 @@ impl NetworkSession {
             trezor: !has_secret && self.paired_trezor(id),
             // A wallet imported from a raw seed has keys but no phrase.
             has_mnemonic: self.vault.has_wallet_mnemonic(&id.0),
+            account: (live.as_ref().ok()).and_then(|live| self.account_shown(&live.appdb, id)),
             legacy_issued: live.as_ref().map_or(true, |live| {
                 live.appdb
                     .setting(&scope, crate::compat::ISSUED_SETTING)
@@ -361,7 +372,11 @@ impl NetworkSession {
             if trimmed.is_empty() {
                 this.require_wallet(&id)?;
                 let created_at = this.hub.name_of(&id).and_then(|n| n.created_at);
-                let default_name = this.clear_default_name(&id);
+                let account = crate::accounts::account_of(&this.live()?.appdb, id)?;
+                let default_name = match account {
+                    Some(of) => crate::accounts::default_name(of.index),
+                    None => this.clear_default_name(&id),
+                };
                 return this
                     .store_name(id, default_name, None, created_at, true)
                     .await;
@@ -412,10 +427,40 @@ impl NetworkSession {
     /// `WalletRemoved` is
     /// sent once the wallet's rows are gone. The removal holds the wallet's
     /// barrier throughout, so a lease begun meanwhile finds no wallet.
+    ///
+    /// For a wallet without accounts: one with accounts refuses, as nobody
+    /// was told of them ([`Self::remove_wallet_and_accounts`]).
     pub async fn remove_wallet(
         self: &Arc<Self>,
         id: WalletId,
         grant_id: String,
+    ) -> Result<(), EngineError> {
+        self.remove_wallet_and_accounts(id, grant_id, Vec::new())
+            .await
+    }
+
+    /// [`Self::remove_wallet`], with the wallet's accounts: before it, under
+    /// its grant. A stop in between leaves the wallet, whose phrase holds
+    /// them all, and removing it again goes on. An account whose wallet's
+    /// phrase isn't here is a wallet of its own, and stays.
+    ///
+    /// `named`: the accounts the caller told the user of. Any other set than
+    /// what is found under the lifecycle lock refuses the removal before
+    /// anything changes (`AccountsChanged`; `AccountUnfinished` for one that
+    /// isn't in the list, as its addition was stopped), as does an account
+    /// that is closed or held (`AccountClosed`, `ShieldedSpendHeld`).
+    ///
+    /// Locks, in this order, and no other path takes two wallets' of a kind:
+    /// the session's admission, the lifecycle, every wallet's Shielded calls
+    /// by id, then of one wallet at a time its leases' barrier, its
+    /// discoveries and the vault's. Nothing goes, and the grant isn't
+    /// redeemed, before all the Shielded ones are held: a call under way is
+    /// waited for, and a grant that ran out meanwhile refuses the removal.
+    pub async fn remove_wallet_and_accounts(
+        self: &Arc<Self>,
+        id: WalletId,
+        grant_id: String,
+        named: Vec<WalletId>,
     ) -> Result<(), EngineError> {
         let this = Arc::clone(self);
         self.on_runtime(async move {
@@ -430,166 +475,291 @@ impl NetworkSession {
                 this.vault
                     .check_grant(&grant_id, GrantKind::Wipe, Some(&id.0))?;
             }
-            // A shielded call of the wallet in flight ends first and none
-            // starts until the removal is done, as for Close Wallet: none
-            // stores a spend after the check below.
-            let _shielded = crate::platform::shielded_pool::wallet_lock(&this, id)
-                .lock_owned()
-                .await;
-            // Q86 Q-PURGE C2: a wallet holding a shielded spend whose result
-            // is not known is not removed, as the removal would delete the
-            // spend's record and its notes' hold; refused before anything of
-            // it changes, and checked again below.
-            let held = crate::platform::shielded_pool::removal_hold(&this, &live.manager, &live.appdb, id);
-            if let Some(hold) = held.await {
-                return Err(EngineError::ShieldedSpendHeld(hold));
+            let mut wipe = Wipe::new(id, grant_id);
+            let (accounts, unfinished) = match this.vault.has_wallet_mnemonic(&id.0) {
+                true => (this.accounts_of(id)?, this.unfinished_accounts(id)?),
+                false => Default::default(),
+            };
+            let named: BTreeSet<WalletId> = named.into_iter().collect();
+            if let Some((index, _)) = unfinished.iter().find(|(_, a)| !named.contains(a)) {
+                return Err(EngineError::AccountUnfinished(*index));
             }
-            // E0-04 §8.6: the wallet's leases end and its permits drain
-            // before anything of it goes.
-            let _barrier = this.revoke_wallet(id, RevokeCause::WalletRemoved).await;
-            let wiped = async {
-                // MG-06 D23: a proposal whose fee is paid outlives the removal,
-                // or the fee is lost with its object. Its failure fails the
-                // removal before anything goes.
-                let kept = this.governance().kept_on_removal(id)?;
-                if !kept.is_empty() {
-                    tracing::warn!(wallet_id = %id, proposals = kept.len(), "keeping the paid proposals of a removed wallet");
-                }
-                // On the blocking pool as the deletion below is, not through
-                // `appdb_op`: the tests' first-job hold is the deletion's.
-                let (appdb, wallet_id) = (Arc::clone(&live.appdb), id.to_string());
-                tokio::task::spawn_blocking(move || appdb.keep_proposals(&wallet_id, &kept)).await??;
-                let vault = this.vault.clone();
-                // The grant is redeemed (consumed) before anything is deleted. Its
-                // token carries the key of a passphrase grant on a locked vault.
-                let token = tokio::task::spawn_blocking(move || {
-                    vault.redeem_grant(&grant_id, GrantKind::Wipe, Some(&id.0))
-                })
-                .await??;
-
-                // Its discoveries end first, and none starts until the removal
-                // is done: none may keep its master key, or apply what it finds,
-                // past the removal (review DP1-05 r1 M3).
-                let discoveries = this.platform.recovery.end_discoveries(id).await;
-                // Again before the seed goes, now that its leases drained: a hold
-                // that came up meanwhile keeps the seed.
-                let held = crate::platform::shielded_pool::removal_hold(&this, &live.manager, &live.appdb, id);
+            let found: BTreeSet<WalletId> = (accounts.iter().chain(&unfinished))
+                .map(|(_, account)| *account)
+                .collect();
+            if found != named {
+                return Err(EngineError::AccountsChanged);
+            }
+            for (_, account) in &accounts {
+                this.require_wallet(account)
+                    .map_err(|_| EngineError::AccountClosed(account.to_string()))?;
+            }
+            // Shielded calls under way end first and none starts until the
+            // removal is done, as for Close Wallet: none stores a spend after
+            // the checks below.
+            let all: BTreeSet<WalletId> = found.into_iter().chain([id]).collect();
+            let mut shielded = Vec::new();
+            for id in &all {
+                let lock = crate::platform::shielded_pool::wallet_lock(&this, *id);
+                shielded.push(lock.lock_owned().await);
+            }
+            // The wallet's own hold too, before the first account goes.
+            for id in all {
+                let held = crate::platform::shielded_pool::removal_hold(
+                    &this,
+                    &live.manager,
+                    &live.appdb,
+                    id,
+                );
                 if let Some(hold) = held.await {
                     return Err(EngineError::ShieldedSpendHeld(hold));
                 }
-                crate::platform::preserve_consumed_proofs(&this, id).await?;
-                let dir = this.data_dir().to_path_buf();
-                tokio::task::spawn_blocking(move || {
-                    dw_store_upgrade::retire_snapshot_for_wallet_removal(&dir, &id.0)
-                })
-                .await?
-                .map_err(|e| EngineError::Storage(e.to_string()))?;
-                // DEC-134: the vault records first; their failure fails the
-                // removal closed, before anything else of the wallet goes.
-                let vault = this.vault.clone();
-                tokio::task::spawn_blocking(move || vault.wipe_wallet_secret(&id.0, &token)).await??;
-                Ok::<_, EngineError>(discoveries)
-            };
-            // Until the seed is gone the wallet stays as it was: its leases come back.
-            let _discoveries = match wiped.await {
-                Ok(discoveries) => discoveries,
-                Err(e) => {
-                    this.spawn_ensure_background();
-                    return Err(e);
-                }
-            };
-            // Its gate once more, fail closed (`ShieldedSpendUnresolved`,
-            // the seed gone: removing it again finishes the removal).
-            (this.platform)
-                .remove_from_manager(&this.leases, &live.manager, &live.appdb, id)
-                .await?;
-            this.hub.forget_wallet(&id);
-            this.route_auto.forget_wallet(id);
-            this.clear_coinjoin_rounds_history(id);
-            this.coin_fences.forget(&id);
-            this.platform.forget(&id);
-            let (persister, appdb) = (Arc::clone(&live.persister), Arc::clone(&live.appdb));
-            let was_listed = (this.startup_list.lock())
-                .unwrap_or_else(|p| p.into_inner())
-                .as_ref()
-                .is_none_or(|list| list.contains(&id));
-            let startup = this.startup_list_after_removal(&live, id);
-            for next in startup.iter().flatten() {
-                if live.store.is_unloaded(&next.0)
-                    && let Err(error) = this.mark_closed(*next).await
-                {
-                    tracing::warn!(wallet_id = %next, %error, "the next start opens it without a look back over its last blocks");
-                }
             }
-            let stored = startup.clone();
-            #[cfg(test)]
-            let pause = crate::coins::held_appdb_job();
-            #[cfg(test)]
-            let fail_delete = crate::keys::take_test_failure(&FAIL_DELETE_IN, this.data_dir());
-            #[cfg(test)]
-            let fail_listing = crate::keys::take_test_failure(&FAIL_LISTING_IN, this.data_dir());
-            let wallet_gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let gone = Arc::clone(&wallet_gone);
-            let deleted = tokio::task::spawn_blocking(move || -> Result<(), EngineError> {
-                #[cfg(test)]
-                if let Some(pause) = pause {
-                    pause.hold();
-                }
-                #[cfg(test)]
-                if fail_delete {
-                    return Err(EngineError::Storage("test: wallet delete failed".into()));
-                }
-                persister.delete_wallet(id.0)?;
-                gone.store(true, std::sync::atomic::Ordering::SeqCst);
-                #[cfg(test)]
-                if fail_listing {
-                    return Err(EngineError::Storage("test: app rows delete failed".into()));
-                }
-                crate::multiwallet::delete_wallet_listing(&appdb, id, stored.as_ref())
-                    .map_err(|e| EngineError::Storage(e.to_string()))
-            })
-            .await;
-            if matches!(deleted, Ok(Ok(()))) {
-                crate::platform::forget_earlier_payments(&this, id);
+            for (_, account) in unfinished {
+                this.forget_unfinished(&live, account, &mut wipe).await?;
             }
-            if let Some(mut list) = startup {
-                // A listed wallet still in the store stays listed, beside
-                // the next one: the next start loads it and the removal can
-                // be retried, and a later list write keeps it.
-                if was_listed && !wallet_gone.load(std::sync::atomic::Ordering::SeqCst) {
-                    list.insert(id);
-                }
-                if !matches!(deleted, Ok(Ok(()))) {
-                    this.store_startup_list(&live, &list).await;
-                }
-                *this.startup_list.lock().unwrap_or_else(|p| p.into_inner()) = Some(list);
+            for (_, account) in accounts {
+                this.remove_one(&live, account, &mut wipe).await?;
             }
-            // The wallet has left the manager: a journal write begun before
-            // is not admitted from here on, even if a delete failed (review
-            // DP2-05 r3 finding 1). An import of it deletes what a failed
-            // delete left, or is refused (`AppDb::readmit_wallet`).
-            live.tap.forget(&id);
-            live.replay.forget(id).await;
-            (live.store.forks.followed).set_not_taken_back(id, false);
-            deleted??;
-            this.sink.emit(EngineEvent::WalletRemoved {
-                network: this.network.clone(),
-                wallet_id: id,
-            });
-            #[cfg(test)]
-            if crate::keys::take_test_failure(&STOP_BEFORE_ERASE_IN, this.data_dir()) {
-                return Ok(());
-            }
-            this.erase_dispatch_rows(id).await;
-            let appdb = Arc::clone(&live.appdb);
-            match tokio::task::spawn_blocking(move || appdb.clear_deleted_rows()).await {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => tracing::warn!(error = %e, "a removed wallet's rows are deleted, but not yet cleared from the app database's files"),
-                Err(e) => tracing::warn!(error = %e, "the app database was not cleared after a wallet's removal"),
-            }
-            Ok(())
+            this.remove_one(&live, id, &mut wipe).await
         })
         .await
+    }
+
+    /// An account that isn't registered: its keys, and then what its addition
+    /// stored before it was stopped. Keys without a row would be nobody's, a
+    /// row without keys is harmless and goes with the next addition. A paid
+    /// proposal it has is kept, as [`Self::remove_one`] does.
+    async fn forget_unfinished(
+        &self,
+        live: &crate::session::Live,
+        id: WalletId,
+        wipe: &mut Wipe,
+    ) -> Result<(), EngineError> {
+        let (vault, token) = (self.vault.clone(), wipe.token(&self.vault).await?);
+        let (appdb, dir) = (Arc::clone(&live.appdb), self.data_dir().to_path_buf());
+        let storage = |e: dw_appdb::AppDbError| EngineError::Storage(e.to_string());
+        tokio::task::spawn_blocking(move || {
+            let wallet = id.to_string();
+            let proposals = appdb.proposals(Some(&wallet)).map_err(storage)?;
+            if !proposals.is_empty() {
+                let kept: Vec<_> = proposals.iter().map(|p| p.hash).collect();
+                appdb.keep_proposals(&wallet, &kept).map_err(storage)?;
+            }
+            dw_store_upgrade::retire_snapshot_for_wallet_removal(&dir, &id.0)
+                .map_err(|e| EngineError::Storage(e.to_string()))?;
+            vault.wipe_account_secret(&id.0, &token)?;
+            crate::multiwallet::delete_wallet_listing(&appdb, id, None)
+                .map_err(|e| EngineError::Storage(e.to_string()))
+        })
+        .await?
+    }
+
+    /// [`Self::remove_wallet`] of one wallet, under the lifecycle lock and its
+    /// Shielded one.
+    async fn remove_one(
+        self: &Arc<Self>,
+        live: &crate::session::Live,
+        id: WalletId,
+        wipe: &mut Wipe,
+    ) -> Result<(), EngineError> {
+        let this = self;
+        // Q86 Q-PURGE C2: a wallet holding a shielded spend whose result
+        // is not known is not removed, as the removal would delete the
+        // spend's record and its notes' hold; refused before anything of
+        // it changes, and checked again below.
+        let held =
+            crate::platform::shielded_pool::removal_hold(this, &live.manager, &live.appdb, id);
+        if let Some(hold) = held.await {
+            return Err(EngineError::ShieldedSpendHeld(hold));
+        }
+        // E0-04 §8.6: the wallet's leases end and its permits drain
+        // before anything of it goes.
+        let _barrier = this.revoke_wallet(id, RevokeCause::WalletRemoved).await;
+        let is_account = wipe.wallet != id;
+        let wiped = async {
+            // MG-06 D23: a proposal whose fee is paid outlives the removal,
+            // or the fee is lost with its object. Its failure fails the
+            // removal before anything goes.
+            let kept = this.governance().kept_on_removal(id)?;
+            if !kept.is_empty() {
+                tracing::warn!(wallet_id = %id, proposals = kept.len(), "keeping the paid proposals of a removed wallet");
+            }
+            // On the blocking pool as the deletion below is, not through
+            // `appdb_op`: the tests' first-job hold is the deletion's.
+            let (appdb, wallet_id) = (Arc::clone(&live.appdb), id.to_string());
+            tokio::task::spawn_blocking(move || appdb.keep_proposals(&wallet_id, &kept)).await??;
+            // The grant is redeemed (consumed) before anything is deleted. Its
+            // token carries the key of a passphrase grant on a locked vault.
+            let token = wipe.token(&this.vault).await?;
+
+            // Its discoveries end first, and none starts until the removal
+            // is done: none may keep its master key, or apply what it finds,
+            // past the removal (review DP1-05 r1 M3).
+            let discoveries = this.platform.recovery.end_discoveries(id).await;
+            // Again before the seed goes, now that its leases drained: a hold
+            // that came up meanwhile keeps the seed.
+            let held =
+                crate::platform::shielded_pool::removal_hold(this, &live.manager, &live.appdb, id);
+            if let Some(hold) = held.await {
+                return Err(EngineError::ShieldedSpendHeld(hold));
+            }
+            crate::platform::preserve_consumed_proofs(this, id).await?;
+            let dir = this.data_dir().to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                dw_store_upgrade::retire_snapshot_for_wallet_removal(&dir, &id.0)
+            })
+            .await?
+            .map_err(|e| EngineError::Storage(e.to_string()))?;
+            // DEC-134: the vault records first; their failure fails the
+            // removal closed, before anything else of the wallet goes.
+            let vault = this.vault.clone();
+            tokio::task::spawn_blocking(move || match is_account {
+                true => vault.wipe_account_secret(&id.0, &token),
+                false => vault.wipe_wallet_secret(&id.0, &token),
+            })
+            .await??;
+            Ok::<_, EngineError>(discoveries)
+        };
+        // Until the seed is gone the wallet stays as it was: its leases come back.
+        let _discoveries = match wiped.await {
+            Ok(discoveries) => discoveries,
+            Err(e) => {
+                this.spawn_ensure_background();
+                return Err(e);
+            }
+        };
+        #[cfg(test)]
+        crate::accounts::removal_step("wiped", id);
+        // Its gate once more, fail closed (`ShieldedSpendUnresolved`,
+        // the seed gone: removing it again finishes the removal).
+        (this.platform)
+            .remove_from_manager(&this.leases, &live.manager, &live.appdb, id)
+            .await?;
+        this.hub.forget_wallet(&id);
+        this.route_auto.forget_wallet(id);
+        this.clear_coinjoin_rounds_history(id);
+        this.coin_fences.forget(&id);
+        this.platform.forget(&id);
+        let (persister, appdb) = (Arc::clone(&live.persister), Arc::clone(&live.appdb));
+        let was_listed = (this.startup_list.lock())
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .is_none_or(|list| list.contains(&id));
+        let startup = this.startup_list_after_removal(live, id);
+        for next in startup.iter().flatten() {
+            if live.store.is_unloaded(&next.0)
+                && let Err(error) = this.mark_closed(*next).await
+            {
+                tracing::warn!(wallet_id = %next, %error, "the next start opens it without a look back over its last blocks");
+            }
+        }
+        let stored = startup.clone();
+        #[cfg(test)]
+        let pause = crate::coins::held_appdb_job();
+        #[cfg(test)]
+        let fail_delete = crate::keys::take_test_failure(&FAIL_DELETE_IN, this.data_dir());
+        #[cfg(test)]
+        let fail_listing = crate::keys::take_test_failure(&FAIL_LISTING_IN, this.data_dir());
+        let wallet_gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let gone = Arc::clone(&wallet_gone);
+        let deleted = tokio::task::spawn_blocking(move || -> Result<(), EngineError> {
+            #[cfg(test)]
+            if let Some(pause) = pause {
+                pause.hold();
+            }
+            #[cfg(test)]
+            if fail_delete {
+                return Err(EngineError::Storage("test: wallet delete failed".into()));
+            }
+            persister.delete_wallet(id.0)?;
+            gone.store(true, std::sync::atomic::Ordering::SeqCst);
+            #[cfg(test)]
+            if fail_listing {
+                return Err(EngineError::Storage("test: app rows delete failed".into()));
+            }
+            crate::multiwallet::delete_wallet_listing(&appdb, id, stored.as_ref())
+                .map_err(|e| EngineError::Storage(e.to_string()))
+        })
+        .await;
+        if matches!(deleted, Ok(Ok(()))) {
+            crate::platform::forget_earlier_payments(this, id);
+        }
+        if let Some(mut list) = startup {
+            // A listed wallet still in the store stays listed, beside
+            // the next one: the next start loads it and the removal can
+            // be retried, and a later list write keeps it.
+            if was_listed && !wallet_gone.load(std::sync::atomic::Ordering::SeqCst) {
+                list.insert(id);
+            }
+            if !matches!(deleted, Ok(Ok(()))) {
+                this.store_startup_list(live, &list).await;
+            }
+            *this.startup_list.lock().unwrap_or_else(|p| p.into_inner()) = Some(list);
+        }
+        // The wallet has left the manager: a journal write begun before
+        // is not admitted from here on, even if a delete failed (review
+        // DP2-05 r3 finding 1). An import of it deletes what a failed
+        // delete left, or is refused (`AppDb::readmit_wallet`).
+        live.tap.forget(&id);
+        live.replay.forget(id).await;
+        (live.store.forks.followed).set_not_taken_back(id, false);
+        deleted??;
+        #[cfg(test)]
+        crate::accounts::removal_step("deleted", id);
+        this.sink.emit(EngineEvent::WalletRemoved {
+            network: this.network.clone(),
+            wallet_id: id,
+        });
+        #[cfg(test)]
+        if crate::keys::take_test_failure(&STOP_BEFORE_ERASE_IN, this.data_dir()) {
+            return Ok(());
+        }
+        this.erase_dispatch_rows(id).await;
+        let appdb = Arc::clone(&live.appdb);
+        match tokio::task::spawn_blocking(move || appdb.clear_deleted_rows()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, "a removed wallet's rows are deleted, but not yet cleared from the app database's files")
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "the app database was not cleared after a wallet's removal")
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The grant of a removal, redeemed when the first wallet of it needs it.
+struct Wipe {
+    /// The wallet it was given for.
+    wallet: WalletId,
+    grant: String,
+    token: Option<Arc<dw_vault::GrantToken>>,
+}
+
+impl Wipe {
+    fn new(wallet: WalletId, grant: String) -> Self {
+        Self {
+            wallet,
+            grant,
+            token: None,
+        }
+    }
+
+    async fn token(
+        &mut self,
+        vault: &dw_vault::Vault,
+    ) -> Result<Arc<dw_vault::GrantToken>, EngineError> {
+        if let Some(token) = &self.token {
+            return Ok(Arc::clone(token));
+        }
+        let (vault, grant, wallet) = (vault.clone(), self.grant.clone(), self.wallet);
+        let token = tokio::task::spawn_blocking(move || {
+            vault.redeem_grant(&grant, GrantKind::Wipe, Some(&wallet.0))
+        })
+        .await??;
+        Ok(Arc::clone(self.token.insert(Arc::new(token))))
     }
 }
 

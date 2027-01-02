@@ -2426,6 +2426,42 @@ mod tests {
         });
     }
 
+    /// A removal that was refused leaves the sign-in of what stays, also of a
+    /// named account that isn't listed and has its keys here.
+    #[test]
+    fn a_refused_removal_keeps_the_gift_card_session() {
+        let demo = Demo::new();
+        demo.open();
+        demo.ok("create_vault", json!({ "passphrase": null }));
+        let created = demo.ok("create_wallet", json!({ "wordCount": 12 }));
+        let wallet_id = created["walletId"].as_str().unwrap().to_owned();
+        let other = demo.ok("create_wallet", json!({ "wordCount": 12 }))["walletId"].clone();
+        let session = tauri::async_runtime::block_on(demo.state().session()).unwrap();
+        let words = b"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let secret = dw_vault::mnemonic::derive_secret(words, b"", false).unwrap();
+        let unlisted = [7; 32];
+        session.vault().store_wallet_secret(&unlisted, &secret).unwrap();
+        let unlisted = WalletId(unlisted);
+
+        let gift_cards = &demo.state().gift_cards;
+        let scopes = [wallet_id.parse().unwrap(), unlisted].map(|id| (dw_engine::DashNetwork::Regtest, id));
+        for scope in &scopes {
+            gift_cards.bitrefill_keep_guest_token(scope, Zeroizing::new("guest-token-secret".into()), 3600);
+        }
+        let wipe = demo.ok(
+            "authorize",
+            json!({ "purpose": { "kind": "wipe" }, "walletId": wallet_id, "credential": { "kind": "unencrypted" } }),
+        );
+        let refused = demo.caller()(
+            "remove_wallet",
+            json!({ "walletId": wallet_id, "grantId": wipe["id"], "accounts": [other, unlisted.to_string()] }),
+        );
+        assert!(refused.is_err(), "{refused:?}");
+        for scope in &scopes {
+            assert!(gift_cards.bitrefill_live_guest_token(scope).is_some());
+        }
+    }
+
     #[test]
     fn forget_wallet_invalidates_cached_bitrefill_session_and_generation() {
         let demo = Demo::new();

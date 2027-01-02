@@ -84,6 +84,7 @@ const SAMPLES: Samples = {
   lockGate: { code: "vault.locked", data: { kind: "lockGate" } },
   notDispatched: { code: "storage", data: { kind: "notDispatched" } },
   hardware: { code: "hardware", data: { kind: "hardware", reason: "mismatch" } },
+  account: { code: "account_unfinished", data: { kind: "account", index: 1 } },
   dexSellLimit: { code: "invalid_argument", data: { kind: "dexSellLimit", duffs: 200_000, minimum: true } },
   dexAddressRefused: { code: "invalid_argument", data: { kind: "dexAddressRefused", role: "destination", permanent: false } },
   sharedMessage: { code: "masternodes.shared_message", data: { kind: "sharedMessage", reason: "bad_signature", share: 2 } },

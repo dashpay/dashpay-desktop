@@ -2751,7 +2751,7 @@ mod tests {
         );
         demo.ok(
             "remove_wallet",
-            serde_json::json!({ "walletId": a, "grantId": wipe["id"] }),
+            serde_json::json!({ "walletId": a, "grantId": wipe["id"], "accounts": [] }),
         );
         // Said once the relay answered, or didn't for as long as it may take.
         let mut said = || tauri::async_runtime::block_on(async { tokio::time::timeout(Duration::ZERO, events.recv()).await });
@@ -3672,7 +3672,7 @@ mod tests {
             );
             demo.ok(
                 "remove_wallet",
-                serde_json::json!({ "walletId": a, "grantId": wipe["id"] }),
+                serde_json::json!({ "walletId": a, "grantId": wipe["id"], "accounts": [] }),
             );
             host.disconnect(&session, &client, &topic(3)).await.unwrap();
             let mut store = host.store.lock(&session, Some(&client)).await.unwrap();
@@ -3729,7 +3729,7 @@ mod tests {
         );
         demo.ok(
             "remove_wallet",
-            serde_json::json!({ "walletId": a, "grantId": wipe["id"] }),
+            serde_json::json!({ "walletId": a, "grantId": wipe["id"], "accounts": [] }),
         );
         assert!(!state_path(&session, &parse_wallet_id(a).unwrap()).exists());
         assert_eq!(saved(&session, b), Some(vec![topic(2)]));

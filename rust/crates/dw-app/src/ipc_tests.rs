@@ -964,7 +964,7 @@ fn vault_and_wallet_flows_over_ipc() {
     );
     demo.ok(
         "remove_wallet",
-        json!({ "walletId": imported, "grantId": wipe["id"] }),
+        json!({ "walletId": imported, "grantId": wipe["id"], "accounts": [] }),
     );
     assert_eq!(
         demo.ok("list_wallets", json!({})).as_array().unwrap().len(),
@@ -1679,7 +1679,7 @@ fn payment_authentication_does_not_outlive_its_vault() {
     );
     demo.ok(
         "remove_wallet",
-        json!({ "walletId": wallet, "grantId": wipe["id"] }),
+        json!({ "walletId": wallet, "grantId": wipe["id"], "accounts": [] }),
     );
     demo.ok("destroy_vault", json!({ "credential": pw("pw") }));
 
@@ -1917,7 +1917,7 @@ fn a_vault_replaced_during_authorize_is_judged_by_its_own_setting() {
         );
         demo.ok(
             "remove_wallet",
-            json!({ "walletId": wallet, "grantId": wipe["id"] }),
+            json!({ "walletId": wallet, "grantId": wipe["id"], "accounts": [] }),
         );
         demo.ok("destroy_vault", json!({ "credential": pw }));
         // Encrypted and unlocked: it would take no credential if "off"
@@ -4771,7 +4771,7 @@ fn backup_and_import_commands_open_only_dialog_chosen_or_listed_paths() {
         .to_owned();
     demo.ok(
         "remove_wallet",
-        json!({ "walletId": w_restored, "grantId": wipe_grant }),
+        json!({ "walletId": w_restored, "grantId": wipe_grant, "accounts": [] }),
     );
     let restored_again = demo.ok(
         "restore_backup",

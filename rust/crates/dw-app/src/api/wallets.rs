@@ -410,6 +410,7 @@ pub struct WalletLoadStatus {
 impl From<WalletLoadState> for WalletLoadStatus {
     fn from(w: WalletLoadState) -> Self {
         let WalletLoadState {
+            account: _,
             wallet_id,
             name,
             custom_name,
@@ -724,19 +725,33 @@ commands! {
     /// Refused with `shielded_spend_unresolved` (data `shieldedHold`: why)
     /// before anything changes while the wallet holds a shielded payment
     /// whose result is not known.
-    #[facade("NetworkSession::remove_wallet")]
-    fn remove_wallet(state, wallet_id: String, grant_id: String) -> () {
+    ///
+    /// `accounts`: the accounts of the wallet the user was told go with it. Refused with
+    /// `accounts_changed` before anything changes when it has others.
+    #[facade("NetworkSession::remove_wallet_and_accounts")]
+    fn remove_wallet(state, wallet_id: String, grant_id: String, accounts: Vec<String>) -> () {
         let id = parse_wallet_id(&wallet_id)?;
+        let accounts = accounts.iter().map(|id| parse_wallet_id(id)).collect::<Result<Vec<_>, _>>()?;
         let session = state.session().await?;
-        let result = session.remove_wallet(id, grant_id).await;
-        if result.is_ok() {
+        let mut ids = accounts.clone();
+        ids.push(id);
+        let result = session.remove_wallet_and_accounts(id, grant_id, accounts).await;
+        // One that went before a failure isn't named again: what is kept of it goes now.
+        let left = session.wallet_load_states().ok();
+        let gone = |id| match &left {
+            // One whose addition was stopped isn't listed, and has its keys here.
+            Some(left) => !left.iter().any(|w| w.wallet_id == id) && !session.vault().has_wallet_secret(&id.0),
+            None => result.is_ok(),
+        };
+        for id in ids.into_iter().filter(|id| gone(*id)) {
             state.walletconnect.wallet_removed(&session, id).await;
             let limit = state.device.pin_limit().await;
             if let Err(e) = phrase_backup::forget(session.data_dir(), &id.to_string(), &limit) {
                 tracing::warn!(error = %e, "the removed wallet's phrase backup record stays");
             }
+            drop(limit);
+            state.gift_cards.forget_wallet(session.network(), id).await;
         }
-        state.gift_cards.forget_wallet(session.network(), id).await;
         result?;
         Ok(())
     }
@@ -1133,6 +1148,7 @@ mod tests {
     #[test]
     fn load_states_map_to_hex_ids() {
         let s = WalletLoadStatus::from(WalletLoadState {
+            account: None,
             wallet_id: dw_engine::WalletId([0x22; 32]),
             name: "W".into(),
             custom_name: Some("W".into()),

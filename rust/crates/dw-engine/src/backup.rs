@@ -1045,6 +1045,9 @@ impl NetworkSession {
             self.leases.wallet_opened(id);
             self.schedule_automatic_backup(id, false);
         }
+        for restored in &done {
+            self.give_accounts_keys(&held, restored.id).await;
+        }
         Ok(done.into_iter().map(|r| r.id).collect())
     }
 
