@@ -24,7 +24,7 @@ pub const P2PKH_OUTPUT_SIZE: usize = 34;
 const TX_OVERHEAD: usize = 8;
 
 /// Serialized size of a compact-size integer.
-pub fn compact_size_len(n: usize) -> usize {
+pub const fn compact_size_len(n: usize) -> usize {
     match n {
         0..=0xfc => 1,
         0xfd..=0xffff => 3,
@@ -34,7 +34,7 @@ pub fn compact_size_len(n: usize) -> usize {
 }
 
 /// `CFeeRate::GetFee`: `ceil(rate · size / 1000)`.
-pub fn fee_for_size(fee_per_kb: u64, size: usize) -> u64 {
+pub const fn fee_for_size(fee_per_kb: u64, size: usize) -> u64 {
     (fee_per_kb * size as u64).div_ceil(1000)
 }
 
@@ -65,14 +65,9 @@ impl TxBudget {
         }
     }
 
-    fn base_size(&self) -> usize {
-        TX_OVERHEAD + compact_size_len(self.inputs) + self.inputs * P2PKH_INPUT_SIZE
-    }
-
     /// `GetBytesTotal` with `extra` more outputs.
     fn size_with(&self, extra: usize) -> usize {
-        let n = self.outputs.len() + extra;
-        self.base_size() + compact_size_len(n) + n * P2PKH_OUTPUT_SIZE
+        tx_size(self.inputs, self.outputs.len() + extra)
     }
 
     fn used(&self) -> u64 {
@@ -321,17 +316,31 @@ pub fn collateral_change(coin_value: u64) -> Option<u64> {
     (coin_value >= COLLATERAL_AMOUNT * 2).then(|| coin_value - COLLATERAL_AMOUNT)
 }
 
+/// Balance needed to start mixing (dash-qt `overviewpage.cpp`): the smallest
+/// denomination plus the largest collateral. Here also the fee of the transaction
+/// that makes both of one coin: with less, mixing would start and never make them.
+pub const fn min_mixing_balance(fee_per_kb: u64) -> u64 {
+    SMALLEST_DENOMINATION + MAX_COLLATERAL_AMOUNT + fee_for_size(fee_per_kb, tx_size(1, 2))
+}
+
+/// Size of a transaction of P2PKH `inputs` and `outputs`.
+const fn tx_size(inputs: usize, outputs: usize) -> usize {
+    TX_OVERHEAD
+        + compact_size_len(inputs)
+        + inputs * P2PKH_INPUT_SIZE
+        + compact_size_len(outputs)
+        + outputs * P2PKH_OUTPUT_SIZE
+}
+
 /// Smallest wallet balance worth denominating
 /// (`DoAutomaticDenominating`, client.cpp:1035-1041): the smallest
-/// denomination, plus the max collateral while there are no collateral
-/// inputs.
-pub fn min_value_to_mix(has_collateral_inputs: bool) -> u64 {
-    SMALLEST_DENOMINATION
-        + if has_collateral_inputs {
-            0
-        } else {
-            MAX_COLLATERAL_AMOUNT
-        }
+/// denomination, or what makes one and a collateral while there are no
+/// collateral inputs.
+pub fn min_value_to_mix(has_collateral_inputs: bool, fee_per_kb: u64) -> u64 {
+    match has_collateral_inputs {
+        true => SMALLEST_DENOMINATION,
+        false => min_mixing_balance(fee_per_kb),
+    }
 }
 
 #[cfg(test)]
@@ -560,12 +569,7 @@ mod tests {
                 let out = plan.outputs.iter().sum::<u64>() + plan.change.unwrap_or(0);
                 assert_eq!(out + plan.fee, tally.amount, "{case}");
                 let outputs = plan.outputs.len() + usize::from(plan.change.is_some());
-                let size = TX_OVERHEAD
-                    + compact_size_len(tally.inputs)
-                    + tally.inputs * P2PKH_INPUT_SIZE
-                    + compact_size_len(outputs)
-                    + outputs * P2PKH_OUTPUT_SIZE;
-                let least = fee_for_size(FEE, size);
+                let least = fee_for_size(FEE, tx_size(tally.inputs, outputs));
                 assert!(
                     (least..=least + 18_200).contains(&plan.fee),
                     "{least}: {case}"
@@ -578,11 +582,24 @@ mod tests {
     }
 
     #[test]
+    fn the_minimum_balance_pays_for_the_first_mixing_coins() {
+        let least = min_mixing_balance(FEE);
+        assert_eq!(least, 162_601);
+        let plan = |amount| {
+            let tally = Tally { amount, inputs: 1 };
+            plan_denominations(&tally, 100_001, true, [0; 5], 50, 300, FEE)
+        };
+        let first = [MAX_COLLATERAL_AMOUNT, SMALLEST_DENOMINATION];
+        assert_eq!(plan(least).unwrap().outputs, first);
+        assert_eq!(plan(least - 1), None);
+    }
+
+    #[test]
     fn collateral_transaction_change() {
         assert_eq!(collateral_change(40_000), Some(30_000));
         assert_eq!(collateral_change(20_000), Some(10_000));
         assert_eq!(collateral_change(19_999), None);
-        assert_eq!(min_value_to_mix(false), 140_001);
-        assert_eq!(min_value_to_mix(true), 100_001);
+        assert_eq!(min_value_to_mix(false, FEE), 162_601);
+        assert_eq!(min_value_to_mix(true, FEE), 100_001);
     }
 }

@@ -47,7 +47,7 @@ use crate::send::plan::{
     INPUT_SIZE, MAX_INPUTS, dust_threshold, fee_for, output_size, varint_size,
 };
 use crate::send::{
-    CoinSource, MAX_TX_FEE, MIN_FEE_PER_KB, PreparedInput, PreparedOutput, PreparedSummary,
+    CoinSource, MAX_TX_FEE, PreparedInput, PreparedOutput, PreparedSummary, RECOMMENDED_FEE_PER_KB,
     SendFailure, l1_address,
 };
 use crate::session::Manager;
@@ -80,7 +80,7 @@ pub(crate) fn tx_size(inputs: usize, outputs: &[usize], payload: usize) -> usize
 }
 
 /// Largest-first selection over `candidates` for `outputs` and a payload of
-/// `payload` bytes, at the relay minimum (D22). Change pays a script of
+/// `payload` bytes, at the rate every payment uses (D22). Change pays a script of
 /// `change_len` bytes; a remainder at or below its dust threshold goes to
 /// the fee, as `send::plan` does.
 pub(crate) fn plan_funding(
@@ -89,7 +89,7 @@ pub(crate) fn plan_funding(
     payload: usize,
     change_len: usize,
 ) -> Result<Funding, SendFailure> {
-    let rate = FeeRate::new(MIN_FEE_PER_KB);
+    let rate = FeeRate::new(RECOMMENDED_FEE_PER_KB);
     let target: u64 = outputs.iter().map(|o| o.value).sum();
     let lens: Vec<usize> = outputs.iter().map(|o| o.script_pubkey.len()).collect();
     let mut with_change = lens.clone();
@@ -120,7 +120,7 @@ pub(crate) fn plan_funding(
             None => total - target,
         };
         // Core's `-maxtxfee` (`CreateTransaction`), as the wallet's send:
-        // never reached at the relay minimum within `MAX_INPUTS`.
+        // never reached at this rate within `MAX_INPUTS`.
         if fee > MAX_TX_FEE {
             return Err(SendFailure::AbsurdFee { fee });
         }
@@ -256,7 +256,7 @@ pub(crate) fn summarize(
     PreparedSummary {
         txid: tx.txid().to_string(),
         fee,
-        fee_rate_per_kb: MIN_FEE_PER_KB,
+        fee_rate_per_kb: RECOMMENDED_FEE_PER_KB,
         size_bytes: size,
         inputs: tx
             .input
@@ -1124,12 +1124,12 @@ mod tests {
         let f = plan_funding(&coins, std::slice::from_ref(&collateral), 200, 25).unwrap();
         assert_eq!(f.inputs.len(), 1);
         assert_eq!(f.inputs[0].value(), 2_000_000);
-        let size = tx_size(1, &[25, 25], 200) as u64;
-        assert_eq!(f.fee, size);
-        assert_eq!(f.change, Some(2_000_000 - 1_000_000 - size));
+        let fee = tx_size(1, &[25, 25], 200) as u64 * 100;
+        assert_eq!(f.fee, fee);
+        assert_eq!(f.change, Some(2_000_000 - 1_000_000 - fee));
 
         // Exactly enough but for dust: no change, the remainder is fee.
-        let bare = tx_size(1, &[25], 200) as u64;
+        let bare = tx_size(1, &[25], 200) as u64 * 100;
         let tight = [coin(4, 0, 1_000_000 + bare + 100)];
         let f = plan_funding(&tight, std::slice::from_ref(&collateral), 200, 25).unwrap();
         assert_eq!((f.change, f.fee), (None, bare + 100));

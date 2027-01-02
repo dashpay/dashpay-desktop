@@ -50,7 +50,7 @@ use dw_coinjoin::client::{
     select_denominated_amounts,
 };
 use dw_coinjoin::denoms::{
-    COLLATERAL_AMOUNT, DENOMINATIONS, MIN_MIXING_BALANCE, SMALLEST_DENOMINATION, is_denominated,
+    COLLATERAL_AMOUNT, DENOMINATIONS, SMALLEST_DENOMINATION, is_denominated,
 };
 use dw_coinjoin::messages::{Queue, denomination_to_amount};
 use dw_coinjoin::planner::{self, Tally, TxPlan};
@@ -89,7 +89,7 @@ pub enum CoinJoinFailure {
     Restored,
     /// The wallet has no private keys.
     WatchOnly,
-    /// The balance is below the mixing minimum (0.00140001 DASH);
+    /// The balance is below the mixing minimum (0.00162601 DASH);
     /// `min_duffs` is that minimum ("CoinJoin requires at least %2 to use").
     InsufficientFunds {
         min_duffs: u64,
@@ -207,14 +207,18 @@ pub struct CoinJoinBalances {
     /// Denominated, not fully mixed, and on the CoinJoin account: mixing
     /// here can still finish them. A restored BIP44 denomination is not.
     pub mixable_unfinished: u64,
-    /// Every free confirmed coin of the CoinJoin account above the sweep
-    /// minimum, mixed or not (collaterals, change, a consolidated output):
-    /// what "Move mixed coins" can take, so what it is offered for.
+    /// Every free confirmed coin of the CoinJoin account above [`SHOWN_MIN_COIN`],
+    /// mixed or not (collaterals, change, a consolidated output).
     pub coinjoin_account: u64,
-    /// Confirmed, unlocked CoinJoin-account coins above the sweep minimum
-    /// held by a coordinator hand-off (`Legacy`, `FinalInputs`, `Collateral`):
-    /// what "Return to Core" (`return_from_mixing`) can recover.
+    /// Of `coinjoin_account`, the coins "Move mixed coins" takes, so what it is
+    /// offered for: none where too little would arrive.
+    pub coinjoin_movable: u64,
+    /// Confirmed, unlocked CoinJoin-account coins above [`SHOWN_MIN_COIN`]
+    /// held by a coordinator hand-off (`Legacy`, `FinalInputs`, `Collateral`).
     pub held_from_mixing: u64,
+    /// Of `held_from_mixing`, the coins "Return to Core" (`return_from_mixing`)
+    /// takes, likewise.
+    pub held_returnable: u64,
     /// What mixing could still use of the confirmed or InstantSend-locked,
     /// unlocked plain coins (not on the CoinJoin account, not denominated):
     /// the funds a target raise can earmark and denominate. Dust,
@@ -360,8 +364,16 @@ const HANDOFF_PREFIX: &str = "coinjoin.handoff.";
 pub(crate) const TRACKED_WALLET_KEY: &str = "coinjoin.handoff_tracked";
 const TRACKED_ORIGIN_PREFIX: &str = "coinjoin.handoff_origin.";
 pub(crate) const RETURN_PREFIX: &str = "coinjoin.return.";
-/// The rate a sweep of mixed coins pays.
-pub(crate) const SWEEP_FEE_PER_KB: u64 = crate::send::MIN_FEE_PER_KB;
+/// The rate of every transaction mixing makes by itself and of every move of
+/// mixed coins. A mixing transaction pays no fee and a session's collateral a
+/// fixed one: Dash Core lets both in below its minimum relay fee.
+pub(crate) const FEE_PER_KB: u64 = crate::send::RECOMMENDED_FEE_PER_KB;
+/// Coins a move of mixed coins leaves behind.
+pub(crate) const SWEEP_MIN_COIN: u64 = dw_coinjoin::recovery::sweep_min_coin(FEE_PER_KB);
+/// Coins that no figure of the CoinJoin account counts.
+const SHOWN_MIN_COIN: u64 = 1_000;
+/// Balance needed to start mixing.
+pub const MIN_MIXING_BALANCE: u64 = dw_coinjoin::planner::min_mixing_balance(FEE_PER_KB);
 
 fn handoff_key(outpoint: OutPoint) -> String {
     format!("{HANDOFF_PREFIX}{outpoint}")
@@ -1354,31 +1366,37 @@ fn compute_balances<'a>(
             && u.is_mature(height)
     });
     let plain_mixable = anonymizable_balance(plain, network, true);
-    let coinjoin_account = (view.coins.iter())
+    let shown_and_moved = |values: Vec<u64>| -> (u64, u64) {
+        let chunks = dw_coinjoin::recovery::plan_sweep(&values, FEE_PER_KB);
+        let moved = chunks.iter().flat_map(|c| &c.coins).map(|i| values[*i]);
+        let shown = values.iter().filter(|v| **v > SHOWN_MIN_COIN);
+        (shown.sum(), moved.sum())
+    };
+    let account = (view.coins.iter())
         .filter(|c| {
             c.coin.coinjoin_account
                 && c.free()
                 && c.coin.utxo.is_confirmed
-                && c.value() > dw_coinjoin::recovery::SWEEP_MIN_COIN
                 && c.path
                     .as_ref()
                     .is_some_and(|p| is_coinjoin_path(p, network))
         })
         .map(|c| c.value())
-        .sum();
-    let held_from_mixing = (view.coins.iter())
+        .collect();
+    let (coinjoin_account, coinjoin_movable) = shown_and_moved(account);
+    let held = (view.coins.iter())
         .filter(|c| {
             c.coin.coinjoin_account
                 && c.coin.coinjoin_handoff.is_some()
                 && !c.coin.user_locked
                 && c.coin.utxo.is_confirmed
-                && c.value() > dw_coinjoin::recovery::SWEEP_MIN_COIN
                 && c.path
                     .as_ref()
                     .is_some_and(|p| is_coinjoin_path(p, network))
         })
         .map(|c| c.value())
-        .sum();
+        .collect();
+    let (held_from_mixing, held_returnable) = shown_and_moved(held);
     (
         CoinJoinBalances {
             anonymizable,
@@ -1394,7 +1412,9 @@ fn compute_balances<'a>(
                 .any(|c| c.coin.coinjoin_account || c.denominated()),
             mixable_unfinished,
             coinjoin_account,
+            coinjoin_movable,
             held_from_mixing,
+            held_returnable,
             plain_mixable,
         },
         average,
@@ -2672,7 +2692,7 @@ impl NetworkSession {
                 view.denom_counts(),
                 settings.denoms_goal,
                 settings.denoms_hard_cap,
-                crate::send::MIN_FEE_PER_KB,
+                FEE_PER_KB,
             ) else {
                 continue;
             };
@@ -2701,8 +2721,7 @@ impl NetworkSession {
                     amount: coins.iter().map(|c| c.value()).sum(),
                     inputs: coins.len(),
                 };
-                let Some(plan) =
-                    planner::plan_collaterals(&tally, try_denominated, crate::send::MIN_FEE_PER_KB)
+                let Some(plan) = planner::plan_collaterals(&tally, try_denominated, FEE_PER_KB)
                 else {
                     continue;
                 };
@@ -2871,7 +2890,7 @@ impl NetworkSession {
             self.set_mix_status(wallet_id, StatusCode::Idle);
             return Ok(());
         }
-        let value_min = planner::min_value_to_mix(view.has_collateral_inputs(true));
+        let value_min = planner::min_value_to_mix(view.has_collateral_inputs(true), FEE_PER_KB);
         let free_anonymizable =
             anonymizable_balance(&view.coins, self.network.core_network(), false);
         if free_anonymizable < value_min && rebalances.is_empty() {
@@ -3474,11 +3493,7 @@ impl NetworkSession {
                 .is_some_and(|p| is_coinjoin_path(p, network))
         };
         let unconfirmed = (account.iter())
-            .filter(|c| {
-                takes(c)
-                    && !c.coin.utxo.is_confirmed
-                    && c.value() > dw_coinjoin::recovery::SWEEP_MIN_COIN
-            })
+            .filter(|c| takes(c) && !c.coin.utxo.is_confirmed && c.value() > SWEEP_MIN_COIN)
             .count() as u32;
         let coins: Vec<MixViewCoin> = account
             .iter()
@@ -3489,13 +3504,12 @@ impl NetworkSession {
             .collect();
         let values: Vec<u64> = coins.iter().map(MixViewCoin::value).collect();
         let max_inputs = sweep_max_inputs(self);
-        let fee = SWEEP_FEE_PER_KB;
         let mut chunks = match target {
             SweepTarget::Bip44 | SweepTarget::ReturnToCore => {
-                dw_coinjoin::recovery::plan_sweep_chunked(&values, fee, max_inputs)
+                dw_coinjoin::recovery::plan_sweep_chunked(&values, FEE_PER_KB, max_inputs)
             }
             SweepTarget::CoinJoin => {
-                dw_coinjoin::recovery::plan_consolidation(&values, fee, max_inputs)
+                dw_coinjoin::recovery::plan_consolidation(&values, FEE_PER_KB, max_inputs)
             }
         };
         if target == SweepTarget::ReturnToCore {
@@ -5982,6 +5996,25 @@ mod tests {
         assert_eq!(b.mixed_balance, d);
         assert_eq!(b.mixing_balance, 2 * d + 40_000);
         assert_eq!(b.mixed_balance + b.mixing_balance, b.pool_balance);
+    }
+
+    /// The coins a move takes are the ones it is offered for: none where less than a
+    /// spend would arrive, and the figure of the account falls for none of them.
+    #[test]
+    fn what_a_move_can_take_is_what_it_is_offered_for() {
+        let read = |values: &[u64]| {
+            let coins: Vec<_> = (values.iter().zip(1..))
+                .map(|(v, n)| coin(n, *v, true, rounds::ROUNDS_COLLATERAL, false, B))
+                .collect();
+            let (b, _) = compute_balances(&coins, dashcore::Network::Testnet, 4, 200);
+            (b.coinjoin_account, b.coinjoin_movable)
+        };
+        assert_eq!(read(&[20_000]), (20_000, 0));
+        assert_eq!(read(&[34_000]), (34_000, 0));
+        assert_eq!(read(&[34_001]), (34_001, 34_001));
+        // Two together pay one fee; the one below a spend stays.
+        assert_eq!(read(&[40_000, 20_000, 14_800]), (74_800, 60_000));
+        assert_eq!(read(&[1_000]), (0, 0));
     }
 
     #[test]

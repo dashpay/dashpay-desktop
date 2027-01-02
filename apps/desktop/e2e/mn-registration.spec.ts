@@ -122,7 +122,7 @@ test("hosted regular, FundNew: Type → Review, which can register on testnet; 0
   await expect(page.getByTestId("reg-review-collateral")).toContainText("sent to a new address in this wallet");
   await expect(review).toContainText(SERVICE);
   await expect(review).toContainText("abababab, from your operator");
-  await expect(page.getByTestId("reg-review-fee")).toContainText("0.00000453");
+  await expect(page.getByTestId("reg-review-fee")).toContainText("0.000453");
   await expect(sheet(page)).toContainText("The collateral moves to a new address in this wallet; only the network fee leaves it.");
   await fontsReady(page);
   expect(await seriousAxeViolations(page)).toEqual([]);
@@ -217,7 +217,7 @@ test("self-run evonode: the wallet's operator key and Platform node, to Review",
   await expect(review).toContainText("Evonode, run by you");
   await expect(review).toContainText(`${keyInfo("operator", 2).publicKeyHex.slice(0, 8)}, keypair 3 of this wallet`);
   await expect(review).toContainText(`${keyInfo("platform_node", 0).platformNodeId!.slice(0, 8)} · 36656 / 22001`);
-  await expect(page.getByTestId("reg-review-fee")).toContainText("0.00000567");
+  await expect(page.getByTestId("reg-review-fee")).toContainText("0.000567");
   await expectRegister(page);
   // Sent names both secrets, and Open Masternode keys opens on the operator role.
   await page.getByTestId("reg-passphrase").fill("demo");
@@ -322,8 +322,8 @@ test("D5: Review shows the first figures, then Register's re-read, then sends", 
   await hostedToKeys(page);
   await toReview(page);
   // The fixture's fee rises only on a second read, which only Register makes: Review keeps the first.
-  await expect(page.getByTestId("reg-review-fee")).toContainText("0.00000453");
-  await expect(page.getByTestId("reg-review-total")).toContainText("0.00000453");
+  await expect(page.getByTestId("reg-review-fee")).toContainText("0.000453");
+  await expect(page.getByTestId("reg-review-total")).toContainText("0.000453");
   await expect(page.getByTestId("reg-changed")).toHaveCount(0);
   await expectRegister(page);
   // On a window too short for the whole Review, the passphrase and Register are in view without
@@ -338,7 +338,7 @@ test("D5: Review shows the first figures, then Register's re-read, then sends", 
   await expect(page.getByTestId("reg-changed")).toHaveText("The figures changed. Check them again.");
   // So is the notice that the figures changed: a second Register would send at them.
   await expect(page.getByTestId("reg-changed")).toBeInViewport();
-  await expect(page.getByTestId("reg-review-fee")).toContainText("0.00000573");
+  await expect(page.getByTestId("reg-review-fee")).toContainText("0.000573");
   await page.getByTestId("reg-passphrase").fill("demo");
   await page.getByTestId("reg-register").click();
   await expect(page.getByTestId("reg-done-body")).toBeVisible();
@@ -620,14 +620,14 @@ for (const theme of ["light", "dark"] as const)
     // No message yet, so no "Sign this message": the notice carries the step (issue 641).
     await expect(sheet(page)).not.toContainText("Sign this message");
     await expect(page.getByTestId("reg-submit")).toBeDisabled();
-    await expect(page.getByTestId("reg-prove-debit")).toContainText("0.00000453");
+    await expect(page.getByTestId("reg-prove-debit")).toContainText("0.000453");
     await page.getByTestId("reg-new-message").click();
     await expect(page.getByTestId("reg-sign-request")).toBeVisible();
     await expect(page.getByTestId("reg-inputs-spent")).toHaveCount(0);
     await expect(page.getByTestId("reg-prove-text")).toContainText("Sign this message");
     // The new message comes with new fee inputs: Prove shows the replanned fee, and the grant is capped at it.
-    await expect(page.getByTestId("reg-prove-fee")).toContainText("0.00000573");
-    await expect(page.getByTestId("reg-prove-debit")).toContainText("0.00000573");
+    await expect(page.getByTestId("reg-prove-fee")).toContainText("0.000573");
+    await expect(page.getByTestId("reg-prove-debit")).toContainText("0.000573");
     await page.getByTestId("reg-signature").fill(EXTERNAL_SIGNATURE);
     await page.getByTestId("reg-passphrase").fill("demo");
     await page.getByTestId("reg-submit").click();
@@ -645,8 +645,8 @@ for (const theme of ["light", "dark"] as const)
     await page.waitForTimeout(300);
     await fontsReady(page);
     await page.screenshot({ path: info.outputPath(`reg-prove-${theme}.png`) });
-    await expect(page.getByTestId("reg-prove-fee")).toContainText("0.00000453");
-    await expect(page.getByTestId("reg-prove-debit")).toContainText("0.00000453");
+    await expect(page.getByTestId("reg-prove-fee")).toContainText("0.000453");
+    await expect(page.getByTestId("reg-prove-debit")).toContainText("0.000453");
     expect(errors).toEqual([]);
   });
 

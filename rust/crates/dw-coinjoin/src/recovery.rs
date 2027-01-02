@@ -12,9 +12,10 @@
 
 use crate::planner::{P2PKH_INPUT_SIZE, P2PKH_OUTPUT_SIZE, compact_size_len, fee_for_size};
 
-/// Coins at or below this value are left behind: spending one costs as much, at
-/// the 100 duffs/byte of Dash Core's minimum relay fee.
-pub const SWEEP_MIN_COIN: u64 = 14_800;
+/// Coins at or below this value are left behind: spending one costs as much.
+pub const fn sweep_min_coin(fee_per_kb: u64) -> u64 {
+    fee_for_size(fee_per_kb, P2PKH_INPUT_SIZE)
+}
 /// Inputs per sweep transaction.
 pub const SWEEP_MAX_INPUTS: usize = 500;
 
@@ -34,24 +35,24 @@ pub fn sweep_size(inputs: usize) -> usize {
 }
 
 /// Splits `values` (coin values, any order) into chunks, largest coins
-/// first. A chunk that would pay out no more than [`SWEEP_MIN_COIN`] is dropped.
+/// first. A chunk that would pay out no more than [`sweep_min_coin`] is dropped.
 pub fn plan_sweep(values: &[u64], fee_per_kb: u64) -> Vec<SweepChunk> {
     plan_sweep_chunked(values, fee_per_kb, SWEEP_MAX_INPUTS)
 }
 
 /// [`plan_sweep`] with at most `max_inputs` inputs per chunk.
 pub fn plan_sweep_chunked(values: &[u64], fee_per_kb: u64, max_inputs: usize) -> Vec<SweepChunk> {
-    let order = largest_first(values);
+    let order = largest_first(values, fee_per_kb);
     priced(values, order.chunks(max_inputs.max(1)), fee_per_kb)
 }
 
 /// The consolidation round of a move to Shielded: every coin of `values`
-/// above [`SWEEP_MIN_COIN`] in the fewest chunks of at most `max_inputs`
+/// above [`sweep_min_coin`] in the fewest chunks of at most `max_inputs`
 /// inputs, their sizes as even as they can be (a round of 501 coins is two
 /// chunks of 251 and 250, not 500 and 1). A chunk that would pay out no more
-/// than [`SWEEP_MIN_COIN`] is dropped.
+/// than [`sweep_min_coin`] is dropped.
 pub fn plan_consolidation(values: &[u64], fee_per_kb: u64, max_inputs: usize) -> Vec<SweepChunk> {
-    let order = largest_first(values);
+    let order = largest_first(values, fee_per_kb);
     let max = max_inputs.max(1);
     let count = order.len().div_ceil(max);
     let mut chunks = Vec::with_capacity(count);
@@ -64,11 +65,10 @@ pub fn plan_consolidation(values: &[u64], fee_per_kb: u64, max_inputs: usize) ->
     priced(values, chunks.into_iter(), fee_per_kb)
 }
 
-/// The coins of `values` above [`SWEEP_MIN_COIN`], largest first.
-fn largest_first(values: &[u64]) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..values.len())
-        .filter(|i| values[*i] > SWEEP_MIN_COIN)
-        .collect();
+/// The coins of `values` above [`sweep_min_coin`], largest first.
+fn largest_first(values: &[u64], fee_per_kb: u64) -> Vec<usize> {
+    let least = sweep_min_coin(fee_per_kb);
+    let mut order: Vec<usize> = (0..values.len()).filter(|i| values[*i] > least).collect();
     order.sort_by(|a, b| values[*b].cmp(&values[*a]).then(a.cmp(b)));
     order
 }
@@ -82,7 +82,7 @@ fn priced<'a>(
         .filter_map(|chunk| {
             let total: u64 = chunk.iter().map(|i| values[*i]).sum();
             let fee = fee_for_size(fee_per_kb, sweep_size(chunk.len()));
-            (total > fee + SWEEP_MIN_COIN).then(|| SweepChunk {
+            (total > fee + sweep_min_coin(fee_per_kb)).then(|| SweepChunk {
                 coins: chunk.to_vec(),
                 amount: total - fee,
                 fee,
@@ -148,10 +148,5 @@ mod tests {
         assert!(plan_consolidation(&[24_400, 24_400], FEE, 500).is_empty());
         let plan = plan_consolidation(&[24_401, 24_400], FEE, 500);
         assert_eq!((plan[0].amount, plan[0].fee), (14_801, 34_000));
-    }
-
-    #[test]
-    fn a_coin_left_behind_costs_its_worth_to_spend() {
-        assert_eq!(fee_for_size(FEE, P2PKH_INPUT_SIZE), SWEEP_MIN_COIN);
     }
 }

@@ -229,8 +229,8 @@ describe("C: Dash the wallet has but this cannot spend is named, on the page and
 
   it.each([
     [2_056_000, "join-receive"],
-    [2_056_281, "join-receive"],
-    [2_056_282, "join-move"],
+    [2_075_289, "join-receive"],
+    [2_075_290, "join-move"],
   ])("checks the sweep fee and the new funding input at %i unmixed duffs", async (plain, action) => {
     const app = start("empty-activity");
     app.dash([mixed(1_000_010), coin(plain, { outpoint: { txid: "81".repeat(32), vout: 0 } })], plain + 1_000_010);
@@ -337,8 +337,8 @@ describe("C: Dash the wallet has but this cannot spend is named, on the page and
 
   it("a sweep output that is itself a denomination cannot fund the asset lock", async () => {
     const app = start("empty-activity");
-    const change = coin(10_000_100 + 340 - 1_000_010, { coinjoinAccount: true, coinjoinRounds: 0, outpoint: { txid: "81".repeat(32), vout: 0 } });
-    app.dash([mixed(1_000_010), change], 10_000_440);
+    const change = coin(10_000_100 + 34_000 - 1_000_010, { coinjoinAccount: true, coinjoinRounds: 0, outpoint: { txid: "81".repeat(32), vout: 0 } });
+    app.dash([mixed(1_000_010), change], 10_034_100);
     const html = await app.settled();
     expect(has(html, "join-receive")).toBe(true);
     expect(line(html)).toContain("Only unmixed Dash");

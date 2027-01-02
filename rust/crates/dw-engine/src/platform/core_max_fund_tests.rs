@@ -403,7 +403,7 @@ fn core_max_fund_takes_mixed_coins_only_when_included_and_never_funds_them() {
     );
     assert_eq!(both_max.left_duffs, 3_000);
     let bound = crate::fees::asset_lock_drain_fee;
-    assert_eq!(both.fee_duffs, 192 + bound(3));
+    assert_eq!(both.fee_duffs, 19_200 + bound(3));
     assert_ne!(both_max.coin_set, core_max.coin_set);
 
     let (out, g) = fund_quoted(&fx, &lib, both.grant.max_duffs, both_max.coin_set);

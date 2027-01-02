@@ -1308,10 +1308,11 @@ fn test_QT_127_a_sent_key_change_with_several_fee_inputs_is_abandoned_by_one_spe
     let (pid, _) = complete(&probe, t);
     let one_input = probe.session_of(0, &pid).fee.unwrap();
     drop(probe);
-    // One duff under the fee without its change output (34 bytes at the
-    // relay minimum): a coin can't pay it alone, two can, and two are worth
-    // more than their spend back's fee and dust.
-    let value = one_input - 35;
+    // One duff under the fee without its change output (34 bytes): a coin
+    // can't pay it alone, two can, and two are worth more than their spend
+    // back's fee and dust.
+    let without_change = 34 * crate::send::RECOMMENDED_FEE_PER_KB / 1_000;
+    let value = one_input - without_change - 1;
     let f = fx(3, true);
     let (_, txid) = keyed_with(&f, &[value, value, value]);
     let (id, _) = complete(&f, txid);
@@ -1470,11 +1471,13 @@ fn test_QT_127_the_abandon_value_check_matches_the_read() {
     let boundary = super::super::recovery::spend_fee(1) + crate::send::plan::dust_threshold(25);
     for value in [boundary, boundary + 1] {
         let f = fx(3, true);
-        let (_, txid) = keyed_with(&f, &[value]);
+        let (_, txid) = keyed_with(&f, &[COIN]);
         let (id, _) = complete(&f, txid);
         send(&f, 0, &id, COIN).unwrap();
         // As a restart leaves it: no claim on the fee input.
         f.session.spends.forget_wallet(&f.wallets[0]);
+        // A coin this small paid for a key change at the old rate only.
+        f.credit_again(0, 60, value);
         *f.seam.spv.lock().unwrap() = Some((true, 1));
         let r = f.session_of(0, &id).recovery;
         let listed = r

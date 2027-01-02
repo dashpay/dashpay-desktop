@@ -139,7 +139,7 @@ describe("stopped-mixing scenarios: Home's Mixing tile is there, and says Resume
     ["coinjoin-resume", "resume", null],
     ["coinjoin-resume-syncing", "resume", "Mixing resumes once the wallet has synced."],
     ["coinjoin-resume-disabled", "settings", "CoinJoin is turned off in Settings ▸ CoinJoin."],
-    ["coinjoin-resume-too-little", "tooLittle", "You need at least 0.00140001 tDASH to mix."],
+    ["coinjoin-resume-too-little", "tooLittle", "You need at least 0.00162601 tDASH to mix."],
     [
       "coinjoin-resume-held",
       "held",

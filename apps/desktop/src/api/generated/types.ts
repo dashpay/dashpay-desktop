@@ -730,16 +730,24 @@ used: boolean,
  */
 mixableUnfinished: number,
 /**
- * Every free coin of the CoinJoin account, mixed or not: the move card
- * shows while it is above zero.
+ * Every free coin of the CoinJoin account, mixed or not.
  */
 coinjoinAccount: number,
 /**
+ * Of `coinjoin_account`, what "Move mixed coins" can take: a coin that
+ * costs as much to spend as it is worth stays. The move card shows while
+ * it is above zero.
+ */
+coinjoinMovable: number,
+/**
  * Confirmed, unlocked CoinJoin-account coins held by a coordinator
- * hand-off (`Legacy`, `FinalInputs`, `Collateral`): what "Return to Core"
- * can recover.
+ * hand-off (`Legacy`, `FinalInputs`, `Collateral`).
  */
 heldFromMixing: number,
+/**
+ * Of `held_from_mixing`, what "Return to Core" can recover.
+ */
+heldReturnable: number,
 /**
  * What mixing could still use of the confirmed, unlocked plain coins:
  * the most a target raise can take from the Dash wallet. Dust,
@@ -761,7 +769,7 @@ export type CoinJoinLimits = {
  */
 denominations: Array<number>,
 /**
- * 0.00140001 DASH: smallest denomination plus the largest collateral.
+ * 0.00162601 DASH: smallest denomination, largest collateral and their fee.
  */
 minMixingBalance: number, collateralAmount: number, maxCollateralAmount: number, minRounds: number, maxRounds: number, minSessions: number, maxSessions: number, minAmountDash: number, maxAmountDash: number, minDenoms: number, maxDenoms: number,
 /**

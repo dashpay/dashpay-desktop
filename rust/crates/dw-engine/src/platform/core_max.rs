@@ -162,17 +162,41 @@ pub(super) fn outpoint_set(outpoints: impl Iterator<Item = OutPoint>) -> [u8; 32
     sha256::Hash::from_engine(hash).to_byte_array()
 }
 
-/// What the sweep of the mixed coins among `coins` to the Dash wallet pays it,
-/// for each of its transactions whose output is worth spending in a lock.
-fn swept_coins(coins: &[DrainCoin]) -> Vec<u64> {
-    let mixed: Vec<u64> = (coins.iter().filter(|c| c.fully_mixed))
-        .map(|c| c.value)
-        .collect();
-    dw_coinjoin::recovery::plan_sweep(&mixed, crate::coinjoin::SWEEP_FEE_PER_KB)
-        .into_iter()
-        .map(|chunk| chunk.amount)
-        .filter(|amount| *amount > crate::fees::LOCK_INPUT_FEE)
-        .collect()
+/// What a sweep of mixed coins to the Dash wallet comes to.
+#[derive(Default)]
+struct Sweep {
+    /// The outputs a lock takes.
+    to_lock: Vec<u64>,
+    /// Of its other outputs, which stay in the Dash wallet: a lock pays as much to
+    /// take one.
+    stays: u64,
+}
+
+/// Takes the mixed coins no sweep moves out of `read`, as left where they are; what
+/// the sweep of the others comes to.
+fn sweep(read: &mut CoreCoins) -> Sweep {
+    let (mixed, core): (Vec<_>, Vec<_>) =
+        (std::mem::take(&mut read.coins).into_iter()).partition(|c| c.fully_mixed);
+    read.coins = core;
+    let values: Vec<u64> = mixed.iter().map(|c| c.value).collect();
+    let chunks = dw_coinjoin::recovery::plan_sweep(&values, crate::coinjoin::FEE_PER_KB);
+    let lockable = |amount: &u64| *amount > crate::fees::LOCK_INPUT_FEE;
+    let (to_lock, stays): (Vec<u64>, Vec<u64>) =
+        chunks.iter().map(|c| c.amount).partition(lockable);
+    if to_lock.is_empty() {
+        read.left_duffs += values.iter().sum::<u64>();
+        return Sweep::default();
+    }
+    let moved: HashSet<usize> = chunks.into_iter().flat_map(|c| c.coins).collect();
+    for (i, coin) in mixed.into_iter().enumerate() {
+        match moved.contains(&i) {
+            true => read.coins.push(coin),
+            false => read.left_duffs += coin.value,
+        }
+    }
+    let stays = stays.iter().sum();
+    read.left_duffs += stays;
+    Sweep { to_lock, stays }
 }
 
 /// The drain of `read` into a lock of at least `floor` duffs. Below the
@@ -197,21 +221,16 @@ pub(crate) fn plan(
     if let Some(reason) = held_reason {
         return Err(MaxRefusal::CoinsHeld(reason));
     }
-    let swept_to = match read.swept {
-        true => swept_coins(&read.coins),
-        false => Vec::new(),
+    let sweep = match read.swept {
+        true => sweep(&mut read),
+        false => Sweep::default(),
     };
-    if read.swept && swept_to.is_empty() {
-        let (mixed, core): (Vec<_>, Vec<_>) = read.coins.into_iter().partition(|c| c.fully_mixed);
-        read.left_duffs += mixed.iter().map(|c| c.value).sum::<u64>();
-        read.coins = core;
-    }
     // The cap is the lock's, on the core leg and what the sweep returns to it.
     // A mixed leg to Shielded goes as a move of mixed coins, which batches its
     // own inputs: the fee bounds each leg apart, that one in lock-sized batches.
     let (mixed_coins, core_coins): (Vec<&DrainCoin>, Vec<&DrainCoin>) =
         read.coins.iter().partition(|c| c.fully_mixed);
-    let lock_inputs = core_coins.len() + swept_to.len();
+    let lock_inputs = core_coins.len() + sweep.to_lock.len();
     if lock_inputs > MAX_LOCK_INPUTS {
         return Err(MaxRefusal::TooManyInputs {
             inputs: lock_inputs as u64,
@@ -219,10 +238,10 @@ pub(crate) fn plan(
         });
     }
     let inputs = read.coins.len();
-    let total_duffs: u64 = read.coins.iter().map(|c| c.value).sum();
-    let mixed_duffs: u64 = mixed_coins.iter().map(|c| c.value).sum();
+    let total_duffs = read.coins.iter().map(|c| c.value).sum::<u64>() - sweep.stays;
+    let mixed_duffs = mixed_coins.iter().map(|c| c.value).sum::<u64>() - sweep.stays;
     let fee_duffs = if read.swept {
-        let arrives: u64 = swept_to.iter().sum();
+        let arrives: u64 = sweep.to_lock.iter().sum();
         mixed_duffs - arrives + crate::fees::asset_lock_drain_fee(lock_inputs)
     } else if mixed_coins.is_empty() {
         crate::fees::asset_lock_drain_fee(inputs)
@@ -330,7 +349,7 @@ pub(crate) fn coins_of(
                     && !c.user_locked
                     && !c.reserved
                     && c.excluded.is_none()
-                    && value > dw_coinjoin::recovery::SWEEP_MIN_COIN
+                    && value > crate::coinjoin::SWEEP_MIN_COIN
             })
         });
         if let Some(path) = taken {

@@ -124,10 +124,10 @@ export function useTransferPools(walletId: string, network: NetworkInfo, hold: R
     corePending: pendingCoreDuffs(balance),
     mixCore: rescanHold ? 0 : mixCore(balance, coinjoin, confirmedSpendable),
     mixed: typeof split?.mixed === "number" ? {
-      // Home's Mixed figure; the move takes the whole CoinJoin account (`movable`), said beside it.
+      // Home's Mixed figure; the move takes the CoinJoin account's coins worth one (`movable`), said beside it.
       duffs: split.mixed,
-      movable: coinjoin?.balances.coinjoinAccount ?? 0,
-      held: coinjoin?.balances.heldFromMixing ?? 0,
+      movable: coinjoin?.balances.coinjoinMovable ?? 0,
+      held: coinjoin?.balances.heldReturnable ?? 0,
       mixing: !!coinjoin && coinjoin.state !== "idle",
     } : undefined,
     mixing: { duffs: typeof split?.mixing === "number" ? split.mixing : 0 },

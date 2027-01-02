@@ -12,7 +12,7 @@ const status = (over: { state?: CoinJoinStatus["state"] } & Partial<CoinJoinStat
   return {
     state,
     progress: { overallPercent: 0, denominatedPercent: 0, partiallyMixedPercent: 0, mixedPercent: 0, averageRounds: 0 },
-    balances: { anonymizable: 0, denominated: 0, normalizedAnonymized: 0, fullyMixed: 0, poolBalance: 0, mixedBalance: 0, mixingBalance: 0, used: false, mixableUnfinished: 0, coinjoinAccount: 0, heldFromMixing: 0, plainMixable: 0, ...balances },
+    balances: { anonymizable: 0, denominated: 0, normalizedAnonymized: 0, fullyMixed: 0, poolBalance: 0, mixedBalance: 0, mixingBalance: 0, used: false, mixableUnfinished: 0, coinjoinAccount: 0, coinjoinMovable: 0, heldFromMixing: 0, heldReturnable: 0, plainMixable: 0, ...balances },
   } as CoinJoinStatus;
 };
 
@@ -41,7 +41,7 @@ describe("whether a wallet has asked for CoinJoin", () => {
 
   it("a wallet mixing, holding CoinJoin coins or with CoinJoin history has", () => {
     expect(coinJoinAsked("mixing", status({ state: "mixing" }))).toBe(true);
-    expect(coinJoinAsked("coins", status({ coinjoinAccount: 3 }))).toBe(true);
+    expect(coinJoinAsked("coins", status({ coinjoinAccount: 3, coinjoinMovable: 3 }))).toBe(true);
     expect(coinJoinAsked("history", status({ used: true }))).toBe(true);
   });
 

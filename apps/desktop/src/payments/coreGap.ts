@@ -29,7 +29,7 @@ export function useDashElsewhere(walletId: string, network: NetworkInfo, offered
   const { gap, parts, apart, status, amount, coins, read } = useGap(walletId, network, offered, "join");
   const free = status?.balances.coinjoinAccount ?? 0;
   const mixed = free > 0 || coins?.some((c) => (c.coinjoinAccount || c.coinjoinDenominated) && c.excluded === null && !c.dustLocked);
-  const canPlan = offered !== null && read && status?.state === "idle" && free > 0;
+  const canPlan = offered !== null && read && status?.state === "idle" && status.balances.coinjoinMovable > 0;
   const move = useQuery({
     queryKey: [...keys.coinsAll(walletId), "registrationMove", free],
     enabled: canPlan,

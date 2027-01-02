@@ -1083,7 +1083,7 @@ fn swept_plan(core: &[u64], mixed: &[u64], floor: u64) -> Result<MaxPlan, MaxRef
 /// What the two steps of such a Max lock in the end: the sweep's outputs beside
 /// the core coins, in the Max the user presses next.
 fn in_two_steps(core: &[u64], mixed: &[u64]) -> u64 {
-    let chunks = dw_coinjoin::recovery::plan_sweep(mixed, crate::coinjoin::SWEEP_FEE_PER_KB);
+    let chunks = dw_coinjoin::recovery::plan_sweep(mixed, crate::coinjoin::FEE_PER_KB);
     let arrived = chunks.iter().map(|c| c.amount);
     let coins: Vec<u64> = (core.iter().copied().chain(arrived))
         .filter(|v| *v > crate::fees::LOCK_INPUT_FEE)
@@ -1097,7 +1097,7 @@ fn in_two_steps(core: &[u64], mixed: &[u64]) -> u64 {
 #[test]
 fn a_swept_max_pays_the_sweep_and_one_lock() {
     let lock = crate::fees::asset_lock_drain_fee;
-    let sweep = |n: usize| dw_coinjoin::recovery::sweep_size(n) as u64;
+    let sweep = |n: usize| 100 * dw_coinjoin::recovery::sweep_size(n) as u64;
     for (core, mixed, outputs) in [(1, 50, 1), (1, 120, 1), (2, 501, 2), (0, 60, 1)] {
         let (core, mixed) = (vec![300_000_000; core], vec![1_000_010; mixed]);
         let plan = swept_plan(&core, &mixed, 1_000_000).unwrap();
@@ -1133,7 +1133,7 @@ fn a_swept_max_reaches_the_floor() {
 }
 
 /// Mixed coins whose sweep brings no more than it costs a lock stay where they
-/// are; beside larger ones they go along, as the sweep takes them.
+/// are.
 #[test]
 fn a_swept_max_leaves_mixed_coins_that_bring_nothing() {
     let alone = swept_plan(&[1_000_000], &[10_000], 1).unwrap();
@@ -1144,14 +1144,37 @@ fn a_swept_max_leaves_mixed_coins_that_bring_nothing() {
         core.max.left_duffs = 10_000;
         core
     });
-    let both = swept_plan(&[1_000_000], &[10_000, 200_000], 1).unwrap();
-    assert_eq!(both.max.mixed_duffs, 210_000);
-    assert_eq!(both.duffs, in_two_steps(&[1_000_000], &[10_000, 200_000]));
 }
 
-/// Whatever the coins, the two steps lock what the quote says, or more.
+/// What the lock doesn't take is left, not paid as a fee: a coin no sweep moves,
+/// and a sweep's output that a lock would pay as much for as it holds.
 #[test]
-fn a_swept_max_never_promises_more_than_its_two_steps_lock() {
+fn a_swept_max_counts_what_the_lock_leaves() {
+    let plan = |small: u64| {
+        let mixed = [vec![1_000_010; 500], vec![small]].concat();
+        let plan = swept_plan(&[1_000_000], &mixed, 1).unwrap();
+        assert_eq!(plan.duffs, in_two_steps(&[1_000_000], &mixed), "{small}");
+        assert_eq!(plan.total_duffs, plan.duffs + plan.fee_duffs, "{small}");
+        let max = plan.max;
+        (max.left_duffs, max.mixed_duffs, max.inputs, plan.fee_duffs)
+    };
+    let (rest, all) = (500 * 1_000_010, 501);
+    let (left, mixed, inputs, fee) = plan(14_800);
+    assert_eq!((left, mixed, inputs), (14_800, rest, all));
+    // Nothing of 30,000 duffs would arrive that is worth a spend.
+    assert_eq!(plan(30_000), (30_000, rest, all, fee));
+    // 14,850 of 34,050 arrive, and stay in the Dash wallet.
+    assert_eq!(plan(34_050), (14_850, rest + 19_200, all + 1, fee + 19_200));
+    // One that the lock takes too.
+    let more = crate::fees::LOCK_INPUT_FEE;
+    let paid = fee + 19_200 + more;
+    assert_eq!(plan(34_101), (0, rest + 34_101, all + 1, paid));
+}
+
+/// Whatever the coins, the two steps lock what the quote says, and what neither
+/// locks nor pays is left.
+#[test]
+fn a_swept_max_says_what_its_two_steps_lock() {
     let mut seed = 11u64;
     let mut next = |below: u64| {
         seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
@@ -1161,14 +1184,15 @@ fn a_swept_max_never_promises_more_than_its_two_steps_lock() {
         let n = (next(40), 1 + next(1_200));
         let core: Vec<u64> = (0..n.0).map(|_| 14_901 + next(1_000_000)).collect();
         let most = 10u64.pow(4 + next(4) as u32);
-        let mixed: Vec<u64> = (0..n.1).map(|_| 1_001 + next(most)).collect();
+        let mixed: Vec<u64> = (0..n.1).map(|_| 1 + next(most)).collect();
         let Ok(plan) = swept_plan(&core, &mixed, 1) else {
             continue;
         };
-        assert!(
-            plan.duffs <= in_two_steps(&core, &mixed),
-            "{core:?} {mixed:?}"
-        );
+        let case = format!("{core:?} {mixed:?}");
+        assert_eq!(plan.duffs, in_two_steps(&core, &mixed), "{case}");
+        let all = core.iter().chain(&mixed).sum::<u64>();
+        let counted = plan.duffs + plan.fee_duffs + plan.max.left_duffs;
+        assert_eq!(counted, all, "{case}");
     }
 }
 
@@ -1229,7 +1253,7 @@ fn mixed_read_takes_the_coins_a_mixed_move_takes() {
                 coin(13, 130_000, false),
                 locked,
                 instant,
-                coin(16, dw_coinjoin::recovery::SWEEP_MIN_COIN, false),
+                coin(16, crate::coinjoin::SWEEP_MIN_COIN, false),
                 coin(17, crate::fees::LOCK_INPUT_FEE, false),
             ],
             spend_unconfirmed: true,
