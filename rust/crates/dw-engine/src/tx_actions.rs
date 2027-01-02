@@ -1019,6 +1019,20 @@ pub(crate) fn read_sent(appdb: &AppDb, wallet: WalletId) -> (Sent, SentRead) {
     read_sent_with(appdb, wallet, |_| {})
 }
 
+/// The payments of `wallet` with a sent mark that `sent` ([`read_sent`]) leaves out: no
+/// coins of theirs are known, nor is a copy.
+pub(crate) fn sent_without_coins(
+    appdb: &AppDb,
+    wallet: WalletId,
+    sent: &Sent,
+) -> dw_appdb::Result<Vec<Txid>> {
+    let rows = appdb.settings_with_prefix_lossy(&wallet.to_string(), SENT_PREFIX)?;
+    let txids = rows
+        .iter()
+        .filter_map(|(key, _)| key.get(SENT_PREFIX.len()..)?.parse().ok());
+    Ok(txids.filter(|txid| !sent.contains_key(txid)).collect())
+}
+
 /// History can use partial evidence. Replay needs to retry any failed query.
 fn read_replay_sent(appdb: &AppDb, wallet: WalletId) -> dw_appdb::Result<Sent> {
     let mut reads = Ok(());

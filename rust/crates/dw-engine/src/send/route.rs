@@ -642,6 +642,9 @@ fn asks_about_another(e: &EngineError) -> bool {
     )
 }
 
+/// Why an automatic step 2 ended that only the user may send now.
+const LEFT_TO_USER: &str = "leftToUser";
+
 /// How often a route that waits for another payment's answer looks whether there is
 /// still a peer.
 const AWAITS_LOOK: Duration = Duration::from_secs(1);
@@ -2012,6 +2015,20 @@ impl NetworkSession {
         draft: Arc<TxDraft>,
         grant: String,
     ) -> Result<RouteView, EngineError> {
+        self.route_send_by(true, wallet, id, draft, grant).await
+    }
+
+    /// [`Self::route_send`]; the automatic step 2 (`by_hand`: false) ends here where the
+    /// route was left to the user since it began: neither the record nor an approval
+    /// lets it go by itself any more.
+    async fn route_send_by(
+        self: &Arc<Self>,
+        by_hand: bool,
+        wallet: WalletId,
+        id: &str,
+        draft: Arc<TxDraft>,
+        grant: String,
+    ) -> Result<RouteView, EngineError> {
         let _write = self.route_turn().await;
         let record = self.route_record(wallet, id).await?;
         let view = self
@@ -2021,6 +2038,9 @@ impl NetworkSession {
             return Err(refused(view.state.reason()));
         }
         let record = view.record;
+        if !by_hand && !record.auto && self.route_auto.payment(wallet, &record).is_none() {
+            return Err(refused(LEFT_TO_USER));
+        }
         let prepared = match draft.prepare_approved(grant, None).await {
             Ok(prepared) => prepared,
             Err(e) => {
@@ -2357,7 +2377,7 @@ impl NetworkSession {
                 let _ = release.await;
             }
         }
-        self.route_send(wallet, id, draft, grant).await
+        self.route_send_by(by_hand, wallet, id, draft, grant).await
     }
 
     /// Notes a full unlock of the vault: the next automatic pass arms every
@@ -2576,7 +2596,7 @@ impl NetworkSession {
     }
 
     /// Stores that only the user sends the route's step 2 from now on. Whether it is so.
-    async fn route_left_to_user(&self, wallet: WalletId, id: &str) -> bool {
+    pub(super) async fn route_left_to_user(&self, wallet: WalletId, id: &str) -> bool {
         let _write = self.route_turn().await;
         let stored = match self.route_record(wallet, id).await {
             Ok(before) if before.auto => {
@@ -2596,6 +2616,7 @@ impl NetworkSession {
         let key = (wallet, id.to_owned());
         self.route_auto.armed.lock().unwrap().remove(&key);
         self.route_auto.payments.lock().unwrap().remove(&key);
+        self.payment_waits_no_more(Waiting::route(wallet, id));
         true
     }
 
@@ -2734,7 +2755,9 @@ impl NetworkSession {
             }
             self.route_auto.armed.lock().unwrap().remove(key);
             self.route_auto.payments.lock().unwrap().remove(key);
-            if let Err(error) = &outcome {
+            if let Err(error) = outcome.as_ref()
+                && !matches!(error, EngineError::Send(SendFailure::RouteRefused { reason }) if reason == LEFT_TO_USER)
+            {
                 self.route_auto
                     .refused
                     .lock()

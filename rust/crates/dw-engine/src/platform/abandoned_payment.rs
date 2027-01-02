@@ -276,7 +276,8 @@ fn listed<'a>(
 struct Sent {
     txid: Txid,
     tx: Option<Transaction>,
-    /// The coins of one sent with a copy, which doesn't read where `tx` is none.
+    /// The coins of one sent with a copy, which doesn't read where `tx` is none, as far
+    /// as they are known.
     coins: Option<HashSet<OutPoint>>,
     step: Option<Option<crate::send::StepAnswer>>,
 }
@@ -295,9 +296,15 @@ fn sent_without_note(
     if read != crate::tx_actions::SentRead::Complete {
         return Ok(None);
     }
+    let left_out = crate::tx_actions::sent_without_coins(db, wallet, &marks)?;
+    let left_out = (left_out.into_iter()).map(|txid| (txid, None, Some(HashSet::new())));
+    let marks = marks.into_iter().map(|(txid, mark)| {
+        let coins = mark.kept.then(|| mark.coins.into_iter().collect());
+        (txid, mark.tx, coins)
+    });
     let mut steps = None;
     let mut sent = Vec::new();
-    for (txid, mark) in marks {
+    for (txid, tx, coins) in marks.chain(left_out) {
         let of = db.setting_kept(&scope, &invoice_tx_key(&txid.to_string()))?;
         let step = match of.flatten() {
             Some(of) => {
@@ -318,8 +325,8 @@ fn sent_without_note(
         }
         sent.push(Sent {
             txid,
-            tx: mark.tx,
-            coins: mark.kept.then(|| mark.coins.into_iter().collect()),
+            tx,
+            coins,
             step,
         });
     }

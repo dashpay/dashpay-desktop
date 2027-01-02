@@ -205,6 +205,32 @@ fn a_payment_waits_until_those_sent_can_be_read() {
     }
 }
 
+/// One of whose coins nothing is known is asked about at its address while the history
+/// has it, and else at each.
+#[test]
+fn a_payment_without_known_coins_is_asked_about() {
+    use crate::tx_actions::{SENT_IN_PREFIX, SENT_PREFIX, SENT_TX_PREFIX};
+    for copy in [None, Some("zz")] {
+        let wallet = Wallet::new();
+        let first = wallet.sends(&new(&[FOREIGN], 0));
+        for (prefix, value) in [
+            (SENT_PREFIX, Some("zz")),
+            (SENT_IN_PREFIX, None),
+            (SENT_TX_PREFIX, copy),
+        ] {
+            wallet.set(format!("{prefix}{}", first.txid()), value);
+        }
+        wallet.assert_asks(1, &[&first], &format!("{copy:?}: the history has it"));
+        assert!(wallet.asks_of(&[OTHER], 1).is_empty(), "{copy:?}");
+        (wallet.session().hub.history).with_wallet(wallet.id, |h| h.txs.remove(&first.txid()));
+        for to in [FOREIGN, OTHER] {
+            let asked = wallet.earlier(&new(&[to], 1));
+            assert_eq!(asked.len(), 1, "{copy:?}: {to}");
+            assert!(asked[0].unsure && asked[0].txid == first.txid().to_string());
+        }
+    }
+}
+
 /// One whose copy doesn't read, and which the history doesn't have, can have been to
 /// anybody: each payment asks about it, and can go past it, until a block spends its
 /// coins.

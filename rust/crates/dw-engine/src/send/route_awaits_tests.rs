@@ -244,6 +244,28 @@ fn an_answer_as_the_time_is_over_sends_or_stops_it() {
     }
 }
 
+/// Left to the user while an attempt at it is under way, it isn't sent by that one, whose
+/// end is no refusal. They send it once.
+#[test]
+fn an_attempt_under_way_ends_once_the_payment_is_left_to_the_user() {
+    for approved in [false, true] {
+        let when = format!("approved {approved}");
+        let f = fixture(true);
+        let (record, other) = f.beside_another(SHORT, approved);
+        f.goes_online();
+        f.assert_waits(&record, &when);
+        std::thread::sleep(SHORT);
+        let (attempt, go_on) = f.attempt(&record, By::Itself);
+        let left = f.session.route_left_to_user(f.wallet, &record.id);
+        assert!(f.engine.block_on(left), "{when}");
+        f.gets_an_answer(other);
+        go_on();
+        assert!(f.engine.block_on(attempt).unwrap().is_err(), "{when}");
+        f.assert_stays(&record, &when);
+        f.assert_goes_once(f.finishes(&record), &record, &when);
+    }
+}
+
 /// A payment that doesn't read, and that the history doesn't have, can have been to its
 /// recipient: it stops, and only the user sends it.
 #[test]
