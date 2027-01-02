@@ -524,6 +524,49 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
       expect(seen).toHaveBeenCalledTimes(said ? 1 : 0);
     });
 
+    /** An open page that still reads the stuck payments to say an answer nobody saw. */
+    async function reading() {
+      const all = await pressed();
+      all.leave();
+      await all.answer();
+      let read!: () => void;
+      all.api.registrations.mockImplementationOnce(() => new Promise((ok) => (read = () => ok([]))));
+      const back = all.page();
+      const seen = vi.fn();
+      const close = back.open(seen);
+      return { ...all, back, close, seen, read: async () => (read(), await new Promise((done) => setTimeout(done, 20))) };
+    }
+
+    it("an answer closes no question that was opened meanwhile, and is said after it", async () => {
+      const { back, seen, read } = await reading();
+      back.ask("resetChainData");
+      await read();
+      expect(back.state).toMatchObject({ kind: "confirming", what: "resetChainData" });
+      expect(seen).not.toHaveBeenCalled();
+      back.dismiss();
+      await vi.waitFor(() => expect(back.state).toEqual(sent));
+      expect(seen).toHaveBeenCalledOnce();
+    });
+
+    it("an answer leaves a reset running that was started meanwhile, and is said at the next opening", async () => {
+      const { api, back, close, seen, read } = await reading();
+      let reset!: () => void;
+      api.resetChainData.mockImplementationOnce(() => new Promise((ok) => (reset = () => ok(null))));
+      back.ask("resetChainData");
+      const over = back.confirm();
+      await vi.waitFor(() => expect(api.resetChainData).toHaveBeenCalledOnce());
+      await read();
+      expect([back.state, back.busy]).toEqual([{ kind: "working" }, true]);
+      reset();
+      await over;
+      expect(back.state).toEqual({ kind: "done", text: RepairText.resetDone });
+      expect(seen).not.toHaveBeenCalled();
+      close();
+      back.open(seen);
+      await vi.waitFor(() => expect(back.state).toEqual(sent));
+      expect(seen).toHaveBeenCalledOnce();
+    });
+
     it("a page closed again before it could say the answer leaves it for the next", async () => {
       const { leave, page, answer } = await pressed();
       leave();

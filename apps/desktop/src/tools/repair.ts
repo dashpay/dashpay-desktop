@@ -334,6 +334,12 @@ interface Kept {
   answer: RepairState | null;
   page: RepairModel | null;
 }
+/** An answer nobody saw, and who hears once it is said. */
+interface Unseen {
+  kept: Kept;
+  answer: RepairState;
+  answered?: () => void;
+}
 const keptBy = new WeakMap<object, Map<string, Kept>>();
 
 export class RepairModel extends Model {
@@ -377,34 +383,45 @@ export class RepairModel extends Model {
   #left = false;
   /** What came of a stuck payment is said, until the page is left. */
   #told = false;
+  /** Until this page can say it. */
+  #waiting: Unseen | null = null;
 
   /** The page shows: it goes on with what runs for its wallet, or says what came of it meanwhile (`answered`). Returns
    * what its leaving does. */
   open(answered?: () => void): () => void {
     this.#left = false;
     const kept = this.#kept.get(this.#key);
-    if (kept?.answer) void this.#tell(kept, kept.answer, answered);
+    this.#waiting = kept?.answer ? { kept, answer: kept.answer, answered } : null;
+    if (this.#waiting) void this.#tell(this.#waiting);
     else if (kept) {
       kept.page = this;
       this.#set(kept.working);
     }
     return () => {
       this.#left = true;
+      this.#waiting = null;
       if (this.#told) this.#set({ kind: "idle" });
       const now = this.#kept.get(this.#key);
       if (now?.page === this) now.page = null;
     };
   }
 
-  /** Says an answer nobody saw, unless its payment has gone on since: its row says how it stands then. */
-  async #tell(kept: Kept, answer: RepairState, answered?: () => void) {
+  /** Says an answer nobody saw, unless its payment has gone on since: its row says how it stands then. What the page was
+   * used for meanwhile stays, and the answer waits until the page is idle again or is opened the next time. */
+  async #tell(waiting: Unseen) {
+    const before = this.state;
     await this.#readStuck();
-    if (this.#left || this.#kept.get(this.#key) !== kept) return;
-    this.#kept.delete(this.#key);
-    const holds = this.#holds(answer, kept.working.step);
-    this.#set(holds ? answer : { kind: "idle" });
-    this.#told = holds;
-    if (holds) answered?.();
+    if (this.#waiting !== waiting) return;
+    const { kept, answer, answered } = waiting;
+    const there = this.#kept.get(this.#key) === kept;
+    const used = this.state !== before || before.kind === "working" || before.kind === "confirming";
+    if (there && used) return this.changed();
+    this.#waiting = null;
+    if (there) this.#kept.delete(this.#key);
+    if (!there || !this.#holds(answer, kept.working.step)) return this.changed();
+    this.#set(answer);
+    this.#told = true;
+    answered?.();
   }
 
   /** Whether `answer` still fits what is listed: a stop while its coins are being checked, a failure while the payment is
@@ -659,5 +676,6 @@ export class RepairModel extends Model {
     this.#told = false;
     this.state = state;
     this.changed();
+    if (state.kind === "idle" && this.#waiting) void this.#tell(this.#waiting);
   }
 }
