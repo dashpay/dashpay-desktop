@@ -31,6 +31,7 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -342,6 +343,39 @@ pub(crate) fn sync_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The seconds before each further sync of a folder whose sync failed.
+pub(crate) const SYNC_AGAIN_AFTER: [u32; 4] = [1, 10, 60, 600];
+
+/// Syncs again after each of `waits` (in `tick`s) until that holds, and says in
+/// the log whether it did. It ends once the vault is not `open` any more.
+pub(crate) fn sync_again(
+    waits: &[u32],
+    tick: Duration,
+    open: impl Fn() -> bool,
+    sync: impl Fn() -> std::io::Result<()>,
+) -> bool {
+    let mut last = None;
+    for wait in waits {
+        for _ in 0..*wait {
+            std::thread::sleep(tick);
+            if !open() {
+                return false;
+            }
+        }
+        match sync() {
+            Ok(()) => {
+                tracing::info!("the vault folder is synced after all");
+                return true;
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    if let Some(e) = last {
+        tracing::warn!(error = %e, "the vault folder was not synced: a power cut may undo the last change");
+    }
+    false
+}
+
 /// How many replaced copies are in `dir`. A directory that can't be read
 /// counts none.
 pub(crate) fn replaced_copies(dir: &Path) -> u32 {
@@ -505,6 +539,10 @@ pub(crate) fn remove_all(dir: &Path) -> Result<(), VaultError> {
     for path in [file_path(dir), dir.join(TMP_NAME)] {
         remove_if_there(&path)?;
     }
+    #[cfg(all(debug_assertions, any(test, feature = "fault-inject")))]
+    if crate::fault::take(dir, crate::fault::Fault::DirSync) {
+        return Err(std::io::Error::other("injected folder sync failure").into());
+    }
     Ok(sync_dir(dir)?)
 }
 
@@ -584,6 +622,30 @@ mod tests {
         drop(reader);
         write(dir, &a_vault_file(2)).unwrap();
         assert_eq!(read(dir).unwrap().unwrap(), a_vault_file(2));
+    }
+
+    /// A folder whose sync failed is synced again until that holds, the last wait is over or the
+    /// vault is closed.
+    #[test]
+    fn a_folder_is_synced_again_until_it_holds() {
+        let run = |holds_at: usize, closed_after: usize| {
+            let syncs = std::cell::Cell::new(0);
+            let sync = || {
+                syncs.set(syncs.get() + 1);
+                match syncs.get() >= holds_at {
+                    true => Ok(()),
+                    false => Err(std::io::Error::other("busy")),
+                }
+            };
+            let open = || syncs.get() < closed_after;
+            let synced = sync_again(&[1; 4], Duration::from_millis(1), open, sync);
+            (synced, syncs.get())
+        };
+        assert_eq!(run(1, 9), (true, 1));
+        assert_eq!(run(3, 9), (true, 3));
+        assert_eq!(run(5, 9), (false, 4));
+        assert_eq!(run(3, 2), (false, 2), "the vault is closed meanwhile");
+        assert_eq!(run(1, 0), (false, 0));
     }
 
     /// Only the move's own `Ok` ends in a save that worked, and only a file held open is tried again.

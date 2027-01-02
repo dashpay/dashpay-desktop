@@ -580,8 +580,8 @@ impl Masternodes {
     /// recorded only after it succeeded, so an interruption leaves a key
     /// without an id, which holds no role, never an id that names a key
     /// the vault doesn't hold (D24). A failed write may have stored the key
-    /// all the same (a read-back or directory fsync failing after the
-    /// rename), so no id is put back: the next session records the id of
+    /// all the same (where its file can't be read back), so no id is put
+    /// back: the next session records the id of
     /// what the vault then holds (D31).
     pub(super) async fn write_key(
         &self,
@@ -1146,9 +1146,28 @@ mod tests {
             an_ambiguous_write_records_the_vaults_key_next_session(Fault::ReadBack);
         }
 
+        /// A key whose file reached the disk though each try of its write
+        /// failed is attached, with its id.
         #[test]
-        fn a_failed_directory_fsync_records_the_vaults_key_next_session() {
-            an_ambiguous_write_records_the_vaults_key_next_session(Fault::DirSync);
+        fn a_key_that_reached_the_disk_is_attached_whatever_its_write_said() {
+            let dir = dw_testutil::private_tempdir();
+            let store = Arc::new(MemoryOsStore::new());
+            let engine = new_engine(dir.path(), &store);
+            let s = open(&engine);
+            engine.block_on(s.vault_op(|v| v.create(None))).unwrap();
+            let wallet = engine.block_on(s.create_wallet(12)).unwrap().wallet_id;
+            let service = s.manager().unwrap().tracked_masternodes_service();
+            service.track_blocking(HASH, None).unwrap();
+            drop(service);
+            for _ in 0..3 {
+                arm(&s.data_dir().join(dw_vault::VAULT_DIR), Fault::DirSync);
+            }
+            attach(&engine, &s, [7; 32]).unwrap();
+            let key = owner_key(&engine, &s, wallet);
+            assert_eq!(key.key_id, Some(id_of([7; 32])));
+            assert!(key.holds());
+            drop(s);
+            engine.block_on(engine.shutdown()).unwrap();
         }
     }
 }

@@ -310,9 +310,11 @@ shared `open_slot_b`, so there is one implementation.
   a recovery from a passphrase wallet that stops midway leaves that wallet a
   passphrase wallet.
 - A pending slot is deleted only when the vault write certainly did not
-  happen. A create or a recovery that failed with a storage or I/O error may have
-  renamed the new vault into place before failing (the directory sync), so its slot
-  stays pending and the vault opens with it at the next launch. A change of the
+  happen. A create that failed with a storage or I/O error may have renamed the new
+  vault into place before failing (the directory sync), so its slot stays pending and
+  the vault opens with it at the next launch. A recovery or a start over reads the
+  file after its last try: one that landed counts as done, and an error leaves the
+  slot pending only because the file may not have been readable. A change of the
   passphrase tells the two apart (`Vault::persist_or_undo`): `storage` means that the
   old file is on disk for certain, so the new slot goes and the old way opens the
   wallet at once; `vault.change_unclear` means that either may be, so no slot goes and

@@ -620,6 +620,41 @@ fn a_recovery_over_an_unreadable_index_that_fails_puts_it_back() {
     );
 }
 
+/// The next write of the vault fails in each of its tries.
+fn fail_each_vault_write(demo: &Demo, fault: dw_vault::fault::Fault) {
+    for _ in 0..3 {
+        dw_vault::fault::arm(&data_dir(demo).join(dw_vault::VAULT_DIR), fault);
+    }
+}
+
+/// A recovery whose file reached the disk though each of its writes failed is done: the device lock
+/// opens the new vault, now and after a restart.
+#[test]
+fn a_recovery_whose_file_landed_is_done() {
+    let store = FakeStore::new();
+    let (demo, wallet, phrase) = protected(&store);
+    demo.behind_lock_gate();
+    let before = index(&demo);
+    fail_each_vault_write(&demo, dw_vault::fault::Fault::DirSync);
+    demo.ok(
+        "recover_with_device",
+        json!({
+            "walletId": wallet,
+            "mnemonic": phrase,
+            "bip39Passphrase": "",
+            "prompt": prompt(),
+        }),
+    );
+    let kept = index(&demo);
+    assert_ne!(kept, before);
+    demo.ok("close_network", json!({}));
+    demo.open();
+    assert_eq!(index(&demo), kept);
+    let status = unlock_device(&demo).unwrap();
+    assert_eq!(status["state"], "unlocked");
+    assert_eq!(status["walletsWithSecrets"], json!([wallet]));
+}
+
 #[test]
 fn a_recovery_write_that_may_have_landed_holds_the_next_one() {
     let store = FakeStore::new();
@@ -631,10 +666,7 @@ fn a_recovery_write_that_may_have_landed_holds_the_next_one() {
         "bip39Passphrase": "",
         "prompt": prompt(),
     });
-    dw_vault::fault::arm(
-        &data_dir(&demo).join(dw_vault::VAULT_DIR),
-        dw_vault::fault::Fault::DirSync,
-    );
+    fail_each_vault_write(&demo, dw_vault::fault::Fault::Move);
     demo.err("recover_with_device", args.clone(), "storage");
     let kept = index(&demo);
     demo.err(
@@ -1768,10 +1800,7 @@ fn add_passphrase_waits_for_a_recovery_write_that_may_have_landed() {
         "bip39Passphrase": "",
         "prompt": prompt(),
     });
-    dw_vault::fault::arm(
-        &data_dir(&demo).join(dw_vault::VAULT_DIR),
-        dw_vault::fault::Fault::DirSync,
-    );
+    fail_each_vault_write(&demo, dw_vault::fault::Fault::Move);
     demo.err("recover_with_device", args, "storage");
     let kept = index(&demo);
     let entries = store.entries.lock().unwrap().len();

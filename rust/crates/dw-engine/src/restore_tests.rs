@@ -5183,14 +5183,14 @@ fn keys_attached_with_an_earlier_birth_that_are_refused_put_the_birth_back() {
 
 /// An attach whose seed write fails other than by the vault refusing it
 /// before writing keeps the lower birth and the replay it marked: the
-/// vault may hold the seed all the same (a failed directory sync or
-/// read-back after the write), and the next open replays from the lower
+/// vault may hold the seed all the same (a failed read-back after the
+/// write), and the next open replays from the lower
 /// start, with the keys or without them. A refusal before any write puts
 /// them back (`an_attach_the_vault_refuses_leaves_nothing_behind`).
 #[test]
 fn keys_attached_whose_seed_write_fails_keep_the_lower_birth_and_the_replay() {
     use dw_vault::fault::Fault;
-    for fault in [None, Some(Fault::DirSync), Some(Fault::ReadBack)] {
+    for fault in [None, Some(Fault::ReadBack)] {
         let dir = tempfile::tempdir().unwrap();
         let (engine, session) = open_engine(dir.path().join("data"));
         create_vault(&engine, &session);
@@ -5255,6 +5255,64 @@ fn keys_attached_whose_seed_write_fails_keep_the_lower_birth_and_the_replay() {
             Some((HEIGHT - 501, HEIGHT + 100)),
             "{fault:?}"
         );
+    }
+}
+
+/// A removal whose vault write failed: where the new file reached the disk the
+/// wallet is gone, and where it did not everything of it is still there, its
+/// keys too. The next write and a restart keep it so.
+#[test]
+fn a_removal_whose_vault_write_failed_is_done_or_not_done() {
+    use dw_vault::fault::Fault;
+    for (fault, landed) in [(Fault::DirSync, true), (Fault::Move, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (engine, session) = open_engine(dir.path().join("data"));
+        create_vault(&engine, &session);
+        let import = |session: &Arc<NetworkSession>, phrase: &[u8]| {
+            let import = session.import_wallet(
+                zeroize::Zeroizing::new(phrase.to_vec()),
+                zeroize::Zeroizing::new(Vec::new()),
+                crate::ImportOptions {
+                    birth_height: Some(HEIGHT),
+                    ..Default::default()
+                },
+            );
+            engine.block_on(import).unwrap()
+        };
+        let id = import(&session, PHRASE);
+        let wipe = (session.vault())
+            .authorize(
+                dw_vault::GrantPurpose::Wipe,
+                Some(&id.0),
+                dw_vault::Credential::None,
+            )
+            .unwrap()
+            .id;
+        engine.block_on(session.ensure_background());
+        assert!(session.leases.background(&id).is_some());
+        for _ in 0..3 {
+            dw_vault::fault::arm(&session.data_dir().join(dw_vault::VAULT_DIR), fault);
+        }
+        let removed = engine.block_on(session.remove_wallet(id, wipe));
+        assert_eq!(removed.is_ok(), landed, "{fault:?}: {removed:?}");
+        // What runs in the background without a prompt goes on for a wallet that stays.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !landed && session.leases.background(&id).is_none() {
+            assert!(std::time::Instant::now() < until, "{fault:?}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let there = |session: &NetworkSession| {
+            (
+                session.wallet_info(&id).is_ok(),
+                session.vault().has_wallet_secret(&id.0),
+            )
+        };
+        assert_eq!(there(&session), (!landed, !landed), "{fault:?}");
+        let other = import(&session, ATTACH_PHRASE);
+        assert_eq!(there(&session), (!landed, !landed), "{fault:?}");
+        let session = reopen(&engine, session);
+        assert_eq!(there(&session), (!landed, !landed), "{fault:?}");
+        assert!(session.vault().has_wallet_secret(&other.0), "{fault:?}");
     }
 }
 
