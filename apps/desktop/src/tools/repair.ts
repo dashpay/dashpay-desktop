@@ -294,10 +294,13 @@ export const resetUnderway = (api: object): boolean => resets.has(api);
 
 export type Confirmation = "resetChainData" | "dropUnconfirmed" | "resolveStuck";
 
+/** What runs; `step` is the stuck payment it is for, and `text` says so. */
+type Working = { kind: "working"; step?: string; text?: string };
+
 export type RepairState =
   | { kind: "idle" }
   | { kind: "confirming"; what: Confirmation; target?: StuckTarget }
-  | { kind: "working" }
+  | Working
   | { kind: "done"; text: string }
   | { kind: "failed"; text: string };
 
@@ -322,6 +325,14 @@ type Api = Pick<
   DownloadApi &
   Partial<Pick<Backend, "historyGap" | "uiSettings">>;
 
+/** A wallet's Repair of a stuck payment goes on when its page is left: what runs, or what came of it until a page showed it. */
+interface Kept {
+  working: Working;
+  answer: RepairState | null;
+  page: RepairModel | null;
+}
+const keptBy = new WeakMap<object, Map<string, Kept>>();
+
 export class RepairModel extends Model {
   state: RepairState = { kind: "idle" };
   /** `null` while no rescan runs. */
@@ -345,8 +356,35 @@ export class RepairModel extends Model {
     readonly walletId: string,
     /** This build cannot send from Shielded (`shieldedSpendsOff`), read when a stuck move's outcome is said. */
     private readonly spendsOff: () => boolean = () => false,
+    /** A wallet can have the same ID on two networks. */
+    private readonly network = "",
   ) {
     super();
+    if (!keptBy.has(api)) keptBy.set(api, new Map());
+  }
+
+  get #kept(): Map<string, Kept> {
+    return keptBy.get(this.api)!;
+  }
+
+  get #key(): string {
+    return `${this.network}:${this.walletId}`;
+  }
+
+  /** The page shows: it goes on with what runs for its wallet, or says what came of it. Returns what its leaving does. */
+  open(): () => void {
+    const kept = this.#kept.get(this.#key);
+    if (kept?.answer) {
+      this.#kept.delete(this.#key);
+      this.#set(kept.answer);
+    } else if (kept) {
+      kept.page = this;
+      this.#set(kept.working);
+    }
+    return () => {
+      const left = this.#kept.get(this.#key);
+      if (left?.page === this) left.page = null;
+    };
   }
 
   get rescanning(): boolean {
@@ -379,6 +417,8 @@ export class RepairModel extends Model {
       this.progress = null;
       if (!hasCode(e, "not_implemented")) this.#set({ kind: "failed", text: repairErrorText(e) });
     }
+    // While one of them runs its row stays as it was pressed.
+    if (this.state.kind === "working" && this.state.step !== undefined && this.#lists(this.state.step)) return this.changed();
     try {
       this.stuck = (await this.api.registrations(this.walletId)).filter(isStuck);
       this.stuckUnreadable = false;
@@ -394,6 +434,10 @@ export class RepairModel extends Model {
     this.stuckShields = shields ?? [];
     this.stuckShieldsUnreadable = shields === null && !this.stuckUnreadable;
     this.changed();
+  }
+
+  #lists(step: string): boolean {
+    return this.stuck.some((r) => fundingStep(r) === step) || this.stuckTopUps.some((f) => f.funding.step === step) || this.stuckShields.some((f) => f.step === step);
   }
 
   /** The answer to a phone's question about a rescan. Blocks that are stored are only looked through again. One that
@@ -489,8 +533,10 @@ export class RepairModel extends Model {
   async resolveStuck(target: StuckTarget) {
     if (this.busy) return;
     const since = this.grants.epoch;
+    const stops = isShield(target) && isStoppable(target);
+    const step = "step" in target ? target.step : fundingStep(target);
+    const working: Working = { kind: "working", step, text: t(stops ? "coinjoin.stopping" : "transfer.status.sending") };
     await this.#run(async () => {
-      const stops = isShield(target) && isStoppable(target);
       const maxDuffs = stops ? STOP_CAP : isShield(target) ? target.repair?.feeDuffs : (await this.api.feePolicy()).maxTxFee;
       if (maxDuffs === undefined) return { kind: "idle" };
       // A stop pays nothing, so its passphrase authorizes no payment.
@@ -498,7 +544,10 @@ export class RepairModel extends Model {
       const sent = await this.grants.withGrant(
         { kind: "spend", maxDuffs },
         this.walletId,
-        (grant) => this.api.resolveStuckFunding(this.walletId, "step" in target ? target.step : fundingStep(target), grant.id),
+        (grant) => {
+          this.#kept.set(this.#key, { working, answer: null, page: this });
+          return this.api.resolveStuckFunding(this.walletId, step, grant.id);
+        },
         since,
         undefined,
         nothingReviewed("repair-stuck"),
@@ -514,7 +563,7 @@ export class RepairModel extends Model {
       if (!isTopUp(target)) return { kind: "done", text: RepairText.resolved(sent.value.txid) };
       forgetTopUp(this.walletId);
       return { kind: "done", text: RepairText.resolvedTopUp(sent.value.txid) };
-    });
+    }, undefined, working);
   }
 
   /** "Finish transfers" (DP1-09 D10): resumes the asset locks no flow finished, registrations' and
@@ -548,16 +597,26 @@ export class RepairModel extends Model {
     }));
   }
 
-  async #run(f: () => Promise<RepairState>, what?: Confirmation) {
-    this.#set({ kind: "working" });
+  async #run(f: () => Promise<RepairState>, what?: Confirmation, working: Working = { kind: "working" }) {
+    this.#set(working);
+    let answer: RepairState;
     try {
-      this.#set(await f());
+      answer = await f();
     } catch (e) {
       const unreadable = unreadableWallet(e);
       const text = unreadable === undefined ? repairErrorText(e, what) : recordUnreadableText(unreadable, await this.api.listWallets().catch(() => []));
-      this.#set({ kind: "failed", text });
+      answer = { kind: "failed", text };
     }
-    await this.refresh();
+    const kept = this.#kept.get(this.#key);
+    const own = kept?.working === working;
+    if (own && !kept.page) {
+      kept.answer = answer;
+      return;
+    }
+    if (own) this.#kept.delete(this.#key);
+    const page = own ? kept.page! : this;
+    page.#set(answer);
+    await page.refresh();
   }
 
   #set(state: RepairState) {

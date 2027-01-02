@@ -379,6 +379,89 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
     expect(model.state).toMatchObject({ kind: "done" });
   });
 
+  describe("while one runs", () => {
+    const step = "registration/r1/funding";
+    const running = { kind: "working", step, text: "Sending…" };
+    const sent = { kind: "done", text: RepairText.resolved("ab".repeat(32)) };
+    /** r1's Repair, pressed on an open page and not answered yet. */
+    async function pressed() {
+      const all = setup({ encrypted: false });
+      let answer!: (e?: unknown) => void;
+      all.api.resolveStuckFunding.mockImplementationOnce(() => new Promise((ok, no) => (answer = (e) => (e ? no(e) : ok({ txid: "ab".repeat(32) })))));
+      const leave = all.model.open();
+      await all.model.refresh();
+      const over = all.model.resolveStuck(all.model.stuck[0]);
+      await vi.waitFor(() => expect(all.api.resolveStuckFunding).toHaveBeenCalledOnce());
+      const page = (wallet = WALLET_A, network = "") => new RepairModel(all.api, all.grants, wallet, undefined, network);
+      return { ...all, answer: async (e?: unknown) => (answer(e), await over), leave, page };
+    }
+
+    it("names the step and what it does, and keeps its row", async () => {
+      const { model, api, answer } = await pressed();
+      expect(model.state).toEqual(running);
+      api.registrations.mockResolvedValue([]);
+      await model.refresh();
+      expect(model.stuck.map((r) => r.draft)).toEqual(["r1"]);
+      await answer();
+      expect(model.state).toEqual(sent);
+      expect(model.stuck).toEqual([]);
+    });
+
+    it("a stop says that it stops", async () => {
+      const { model, api } = setup({ encrypted: false });
+      api.resolveStuckFunding.mockImplementationOnce(async () => {
+        expect(model.state).toEqual({ kind: "working", step: "shield/0/funding", text: "Stopping…" });
+        return { txid: "ab".repeat(32) };
+      });
+      await model.resolveStuck({ step: "shield/0/funding", state: "maybeSent", repair: null, blocked: { reason: "ownLockUnconfirmed", retryLater: true } });
+      expect(api.resolveStuckFunding).toHaveBeenCalledOnce();
+    });
+
+    it("the page that is opened again goes on with it and says what came of it", async () => {
+      const { model, api, leave, page, answer } = await pressed();
+      leave();
+      const back = page();
+      back.open();
+      expect(back.state).toEqual(running);
+      expect(back.busy).toBe(true);
+      await back.resolveStuck(model.stuck[0]);
+      expect(api.resolveStuckFunding).toHaveBeenCalledOnce();
+      await answer();
+      expect(back.state).toEqual(sent);
+      expect(model.state).toEqual(running);
+      const later = page();
+      later.open();
+      expect(later.state).toEqual({ kind: "idle" });
+    });
+
+    it("an answer nobody saw waits for the page, and is said once", async () => {
+      const { leave, page, answer } = await pressed();
+      leave();
+      await answer(appError("no_peers"));
+      const back = page();
+      const close = back.open();
+      expect(back.state).toEqual({ kind: "failed", text: repairErrorText(appError("no_peers")) });
+      close();
+      const later = page();
+      later.open();
+      expect(later.state).toEqual({ kind: "idle" });
+    });
+
+    it("another wallet, and the same one on another network, hear nothing of it", async () => {
+      const { leave, page, answer } = await pressed();
+      leave();
+      const others = [page("b2".repeat(32)), page(WALLET_A, "mainnet")];
+      others.forEach((m) => m.open());
+      expect(others.map((m) => m.state)).toEqual([{ kind: "idle" }, { kind: "idle" }]);
+      await answer();
+      others.forEach((m) => m.open());
+      expect(others.map((m) => m.state)).toEqual([{ kind: "idle" }, { kind: "idle" }]);
+      const own = page();
+      own.open();
+      expect(own.state).toEqual(sent);
+    });
+  });
+
   it("DP110_D16: lists a stuck top-up by its identity's name, asks with the top-up's copy and resolves its step", async () => {
     const { model, api, calls } = setup({ encrypted: false });
     const step = "topup/0-1/funding";

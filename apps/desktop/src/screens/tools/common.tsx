@@ -309,10 +309,11 @@ export function useReloadOnSync(reload: () => void) {
 }
 
 /** An outcome line under an action: the result, or what went wrong. `reserved`: keeps one line's
- * room when empty so nearby controls stay in place when the result appears or clears. */
-export function Outcome({ ok, text, testId, polite = false, reserved = false }: { ok: boolean; text: string | null; testId: string; polite?: boolean; reserved?: boolean }) {
+ * room when empty so nearby controls stay in place when the result appears or clears.
+ * `running`: there is none yet, and the line says what runs. */
+export function Outcome({ ok, text, testId, polite = false, reserved = false, running = false }: { ok: boolean; text: string | null; testId: string; polite?: boolean; reserved?: boolean; running?: boolean }) {
   return (
-    <p className={`outcome ${ok ? "form-ok" : "form-problem"}${reserved ? " outcome-reserved" : ""}`} role={ok || polite ? "status" : "alert"} data-testid={testId}>
+    <p className={`outcome ${running ? "field-hint" : ok ? "form-ok" : "form-problem"}${reserved ? " outcome-reserved" : ""}`} role={ok || polite ? "status" : "alert"} data-testid={testId}>
       {text}
     </p>
   );
