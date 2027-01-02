@@ -834,7 +834,7 @@ async fn update_nonce(
 ) -> Result<u64, ContactError> {
     use super::app_connect::{DisconnectNonceKind, pending_disconnects_for_identity};
     use super::app_sign::HeldNonce;
-    use super::withdrawal::{NonceOwner, Signed, takes};
+    use super::withdrawal::{NonceOwner, Signed, executes};
     let nonces = &session.withdrawal_nonces;
     let mut retired: Option<u64> = None;
     match nonces.ownership(identity, state) {
@@ -855,7 +855,7 @@ async fn update_nonce(
     let nonce = tip.saturating_add(1);
     for (held, id, kind) in pending_disconnects_for_identity(session, wallet_id, identity).await? {
         match kind {
-            _ if !takes(state, held, identity) => {
+            _ if !executes(state, held, identity) => {
                 if held > tip {
                     return Err(PlatformError::Unavailable.into());
                 }
@@ -883,13 +883,14 @@ async fn update_nonce(
     }
     let earlier = nonces
         .key_change(identity)
-        .filter(|k| *k > tip || takes(state, *k, identity));
-    if earlier.is_some_and(|k| !takes(state, k, identity)) {
+        .filter(|k| *k > tip || executes(state, *k, identity));
+    if earlier.is_some_and(|k| !executes(state, k, identity)) {
         // A read from before it was signed.
         return Err(PlatformError::Unavailable.into());
     }
     let mut kept = session.platform.app_sign.held_nonces(wallet_id, identity);
-    kept.retain(|k| takes(state, k.nonce, identity));
+    // One past the window is taken once Platform's nonce has come closer.
+    kept.retain(|k| k.nonce > tip || executes(state, k.nonce, identity));
     let same_change = |k: &HeldNonce| k.revision.is_some() && k.revision == revision.checked_add(1);
     let shared = earlier.or_else(|| {
         let changes = kept.iter().filter(|k| same_change(k) && k.nonce <= nonce);
@@ -911,7 +912,7 @@ async fn update_nonce(
         }
         .into());
     }
-    if !takes(state, nonce, identity) {
+    if !executes(state, nonce, identity) {
         return Err(PlatformError::Unavailable.into());
     }
     Ok(nonce)
