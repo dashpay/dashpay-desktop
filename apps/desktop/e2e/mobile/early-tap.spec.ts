@@ -237,6 +237,47 @@ test("no balance is picked while its sheet slides in, and the one tapped once it
   await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "core");
 });
 
+test("a balance can be picked with no slide, and after one that is cut short", async ({ page }, info) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await toFrom(page, info.project.name);
+  await page.getByTestId("pay-from-fold").tap();
+  await page.getByTestId("pay-from-core").tap();
+  await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "core");
+  await page.emulateMedia({ reducedMotion: null });
+  await page.addStyleTag({ content: SLOW });
+  await page.getByTestId("pay-from-fold").tap();
+  const list = page.locator(".sheet .pay-from-list");
+  await expect(page.locator(".sheet[data-arriving]")).toHaveCount(1);
+  await list.evaluate((list) => list.closest(".sheet")!.getAnimations().forEach((a) => a.cancel()));
+  await expect(page.locator(".sheet[data-arriving]")).toHaveCount(0);
+  await page.getByTestId("pay-from-platform").tap();
+  await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "platform");
+});
+
+// A keyboard, and a screen reader that presses the element itself, aim at no place: nothing passes under them.
+for (const by of ["a key", "a press on the element itself"] as const)
+  test(`${by} picks a balance while its sheet still slides in`, async ({ page }, info) => {
+    await toFrom(page, info.project.name);
+    await page.addStyleTag({ content: SLOW });
+    await page.getByTestId("pay-from-fold").tap();
+    const radio = page.getByTestId("pay-from-core").locator("input");
+    await radio.waitFor({ state: "attached" });
+    if (by === "a key") {
+      await radio.evaluate((radio: HTMLInputElement) => radio.focus());
+      await expect(page.locator(".sheet[data-arriving]")).toHaveCount(1);
+      await page.keyboard.press("Space");
+    } else {
+      expect(
+        await radio.evaluate((radio: HTMLInputElement) => {
+          const sliding = radio.closest(".sheet")!.hasAttribute("data-arriving");
+          radio.click();
+          return sliding;
+        }),
+      ).toBe(true);
+    }
+    await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "core");
+  });
+
 test("a dragged From sheet takes no balance while it goes back", async ({ page }, info) => {
   test.skip(info.project.name === "iphone-webkit", "no Touch constructor in desktop WebKit");
   await toFrom(page, info.project.name);
