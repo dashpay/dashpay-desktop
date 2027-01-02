@@ -2047,11 +2047,11 @@ fn shielded_cmd(ctx: &Ctx, cmd: ShieldedCmd) -> Result<Value, CliError> {
             }
             let grant = ctx.platform_op(&dp, quote.grant)?;
             let started = std::time::Instant::now();
-            let own = MoveFor::Own(Some(ReviewedMove {
+            let own = MoveFor::Own(ReviewedMove {
                 total_credits: quote.total_credits,
                 expected_duffs: quote.expected_duffs,
                 transitions: quote.transitions,
-            }));
+            });
             let outcome =
                 ctx.block_on(dp.shielded_move(to, credits, grant, confirm_unrecorded, None, own))?;
             let seconds = started.elapsed().as_secs_f64();

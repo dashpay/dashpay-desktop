@@ -4079,7 +4079,12 @@ fn a_purchases_move_is_a_payments() {
         "platform.sync_not_ready"
     );
     assert_eq!(code(MoveFor::Payment), "platform.sync_not_ready");
-    assert_ne!(code(MoveFor::Own(None)), "platform.sync_not_ready");
+    let reviewed = ReviewedMove {
+        total_credits: 0,
+        expected_duffs: None,
+        transitions: 1,
+    };
+    assert_ne!(code(MoveFor::Own(reviewed)), "platform.sync_not_ready");
 }
 
 /// A start looks through the stored blocks, and so does a restart, which holds
@@ -4803,7 +4808,7 @@ fn a_move_whose_app_stood_still_in_its_check_signs_nothing() {
         .block_on(async { s.platform.shielded_spends.read().await });
     let call = moving(&fx, &lib, all, &grant);
     until_it_waits(&fx);
-    let gap = Duration::from_secs(61);
+    let gap = Duration::from_secs(65);
     fx.s.platform.move_checks.stood_still(fx.wallet, 7, gap);
     drop(pass);
     let ended = fx.engine.block_on(call).unwrap();

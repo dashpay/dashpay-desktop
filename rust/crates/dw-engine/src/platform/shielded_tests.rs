@@ -7901,7 +7901,14 @@ fn the_spends_off_refusals_wait_for_no_pass() {
 /// admits a call here, so only its check's limit can end it.
 #[test]
 fn only_the_checks_of_the_users_own_moves_have_a_limit() {
-    use crate::platform::{FundAmount, MoveFor, MovePurpose, ShieldedMoveTo, WithdrawAmount};
+    use crate::platform::{
+        FundAmount, MoveFor, MovePurpose, ReviewedMove, ShieldedMoveTo, WithdrawAmount,
+    };
+    let reviewed = ReviewedMove {
+        total_credits: 1,
+        expected_duffs: None,
+        transitions: 1,
+    };
     let f = super::topup_tests::fixture(true);
     let (session, dp) = (Arc::clone(&f.session), f.session.dashpay(f.wallet));
     *session.platform.move_checks.limit.lock().unwrap() = Some(Duration::from_millis(120));
@@ -7930,7 +7937,7 @@ fn only_the_checks_of_the_users_own_moves_have_a_limit() {
             ends!(dp.platform_fund(one, none(), Some(7))),
             ends!(dp.platform_shield(all, none(), Some(7))),
             ends!(to_core(MovePurpose::Own)),
-            ends!(moved(MoveFor::Own(None))),
+            ends!(moved(MoveFor::Own(reviewed))),
         ];
         assert_eq!(ended, ["platform.cancelled"; 5]);
         waits!(to_core(MovePurpose::Payment));

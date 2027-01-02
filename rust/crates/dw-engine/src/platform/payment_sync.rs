@@ -43,7 +43,7 @@ pub enum MoveFor {
     Purchase(PurchaseIntent),
     Payment,
     /// The user's own move, with what its review showed.
-    Own(Option<ReviewedMove>),
+    Own(ReviewedMove),
 }
 
 impl MoveFor {
@@ -51,7 +51,7 @@ impl MoveFor {
         match self {
             Self::Purchase(purchase) => (MovePurpose::Payment, Some(purchase), None),
             Self::Payment => (MovePurpose::Payment, None, None),
-            Self::Own(reviewed) => (MovePurpose::Own, None, reviewed),
+            Self::Own(reviewed) => (MovePurpose::Own, None, Some(reviewed)),
         }
     }
 }

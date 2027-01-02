@@ -1646,9 +1646,9 @@ commands! {
     /// `purchase`: the payment a move to the Dash wallet is for.
     /// `purpose` of any other: what is not said is a payment, refused while
     /// the sync is not running (`platform.sync_not_ready`) before `grant` is
-    /// used, as a gift card's is. `reviewed`: what the user's own move showed;
-    /// one that comes to anything else by now is `shielded.coins_changed`, its
-    /// `grant` not used.
+    /// used, as a gift card's is. `reviewed`: what the user's own move showed,
+    /// needed for one; a move that comes to anything else by now is
+    /// `shielded.coins_changed`, its `grant` not used.
     #[facade("DashPay::shielded_move")]
     fn shielded_move(
         state,
@@ -1664,7 +1664,7 @@ commands! {
     ) -> ShieldedMoveOutcome {
         let dashpay = state.dashpay(&wallet_id).await?;
         let credits = shielded::parse_credits(&credits)?;
-        let what = MovePurposeName::what(purpose, purchase, reviewed);
+        let what = MovePurposeName::what(purpose, purchase, reviewed)?;
         Ok(dashpay
             .shielded_move(
                 to.into(),

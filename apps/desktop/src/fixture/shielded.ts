@@ -1261,6 +1261,7 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
     refuseSpendsOff(ctx, walletId, "shielded_move");
     const rows = ctx.world.pending.shielded!.activity.length;
     const { quote, steps } = moveQuote(ctx, walletId, to, credits, "shielded_move");
+    if (!purchase && purpose === "own" && !reviewed) raise("invalid_argument", "an own move needs what its review showed");
     if (reviewed && (reviewed.totalCredits !== quote.totalCredits || reviewed.expectedDuffs !== quote.expectedDuffs || reviewed.transitions !== quote.transitions)) raise(SHIELDED_CODES.coinsChanged, "the fee, the payout or the number of steps changed since the quote");
     if (!steps) {
       const args = { walletId, credits, to: null, grant, confirmUnrecorded, progressId, purpose };

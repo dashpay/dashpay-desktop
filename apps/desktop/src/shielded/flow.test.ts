@@ -426,6 +426,22 @@ describe("the shielded flow", () => {
       await c.going;
     });
 
+    it("keeps Cancel when it was pressed before the engine knew the move, whatever it says first", async () => {
+      let answer!: (stopped: boolean) => void;
+      const c = await checking(() => new Promise((r) => (answer = r)));
+      c.flow.cancelCheck();
+      at(c.flow, c.id(), "checkTransfer");
+      answer(false);
+      await new Promise((r) => setTimeout(r));
+      expect([c.flow.canCancel, c.flow.cancelTooLate]).toEqual([true, false]);
+      c.flow.cancelCheck();
+      at(c.flow, c.id(), "checkTransfer", false);
+      answer(false);
+      await vi.waitFor(() => expect([c.flow.canCancel, c.flow.cancelTooLate]).toEqual([false, true]));
+      c.end(appError("platform.unavailable" as never));
+      await c.going;
+    });
+
     it("says that a cancel came too late, and changes nothing else", async () => {
       const c = await checking(async () => false);
       at(c.flow, c.id(), "checkTransfer");

@@ -1447,7 +1447,7 @@ mod tests {
             Some(MovePurposeName::Payment),
             Some(MovePurposeName::Own),
         ] {
-            let what = MovePurposeName::what(said, Some(order()), None);
+            let what = MovePurposeName::what(said, Some(order()), None).unwrap();
             assert_eq!(what, engine::MoveFor::Purchase(order().into()));
         }
         let reviewed = ReviewedMove {
@@ -1455,13 +1455,18 @@ mod tests {
             expected_duffs: Some(2),
             transitions: 1,
         };
+        let own = |reviewed| MovePurposeName::what(Some(MovePurposeName::Own), None, reviewed);
+        assert_eq!(
+            own(Some(reviewed)).unwrap(),
+            engine::MoveFor::Own(reviewed.into())
+        );
+        assert_eq!(
+            serde_json::to_value(own(None).unwrap_err()).unwrap()["code"],
+            "invalid_argument"
+        );
         for reviewed in [None, Some(reviewed)] {
-            let own = MovePurposeName::what(Some(MovePurposeName::Own), None, reviewed);
-            assert_eq!(own, engine::MoveFor::Own(reviewed.map(Into::into)));
-            assert_eq!(
-                MovePurposeName::what(None, None, reviewed),
-                engine::MoveFor::Payment
-            );
+            let payment = MovePurposeName::what(None, None, reviewed).unwrap();
+            assert_eq!(payment, engine::MoveFor::Payment);
         }
     }
 
@@ -1622,16 +1627,22 @@ impl MovePurposeName {
     }
 
     /// As [`Self::of`]; a purchase wins over what was said. `reviewed` is the
-    /// user's own move's.
+    /// user's own move's, which is refused without it.
     pub(super) fn what(
         said: Option<Self>,
         purchase: Option<PurchaseIntent>,
         reviewed: Option<ReviewedMove>,
-    ) -> engine::MoveFor {
-        match (purchase, Self::of(said)) {
-            (Some(order), _) => engine::MoveFor::Purchase(order.into()),
-            (None, engine::MovePurpose::Payment) => engine::MoveFor::Payment,
-            (None, engine::MovePurpose::Own) => engine::MoveFor::Own(reviewed.map(Into::into)),
+    ) -> Result<engine::MoveFor, AppError> {
+        match (purchase, Self::of(said), reviewed) {
+            (Some(order), ..) => Ok(engine::MoveFor::Purchase(order.into())),
+            (None, engine::MovePurpose::Payment, _) => Ok(engine::MoveFor::Payment),
+            (None, engine::MovePurpose::Own, Some(reviewed)) => {
+                Ok(engine::MoveFor::Own(reviewed.into()))
+            }
+            (None, engine::MovePurpose::Own, None) => Err(AppError::new(
+                EngineCode::InvalidArgument,
+                "an own move needs what its review showed",
+            )),
         }
     }
 }

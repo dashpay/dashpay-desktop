@@ -616,7 +616,7 @@ fn a_shield_whose_app_stood_still_in_its_proof_signs_nothing() {
         assert!(std::time::Instant::now() < until, "the proof began");
         std::thread::sleep(Duration::from_millis(5));
     }
-    checks.stood_still(wallet, 7, Duration::from_secs(61));
+    checks.stood_still(wallet, 7, Duration::from_secs(65));
     let ended = w.f.engine.block_on(call).unwrap();
     assert_eq!(ended.unwrap_err().code(), "platform.cancelled");
     assert!(w.net.sent().is_empty() && w.moves().is_empty());

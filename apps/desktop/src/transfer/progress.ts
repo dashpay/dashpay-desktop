@@ -66,10 +66,12 @@ export class MoveCheck {
     const id = this.id;
     if (id === undefined || this.asked) return;
     this.asked = true;
+    // One it did not know yet when it was asked: its `false` says nothing, whatever it said of the move since.
+    const { known } = this;
     const stopped = await this.api.cancelMoveCheck!(this.walletId, id).catch(() => null);
     if (this.id !== id) return;
     this.asked = stopped === true;
-    if (stopped === false && this.known) this.past = this.tooLate = true;
+    if (stopped === false && (known || this.past)) this.past = this.tooLate = true;
     changed();
   }
 
