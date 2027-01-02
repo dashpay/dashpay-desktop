@@ -3678,7 +3678,9 @@ select.verbatim,
 }
 
 :where(:root:not([data-layout="compact"])) .sheet-body {
-  padding: var(--dw-space-l) var(--dw-layout-page-padding-h) var(--dw-layout-page-padding-h);
+  /* The room under a sheet's last part, which a pinned foot covers. */
+  --sheet-end: var(--dw-layout-page-padding-h);
+  padding: var(--dw-space-l) var(--dw-layout-page-padding-h) var(--sheet-end);
   overflow: auto;
 }
 
@@ -5608,8 +5610,8 @@ select.verbatim,
   flex-direction: column;
   flex-shrink: 0;
   gap: var(--dw-space-l);
-  margin: calc(-1 * var(--dw-space-l)) calc(-1 * var(--dw-layout-page-padding-h)) calc(-1 * var(--dw-layout-page-padding-h));
-  padding: var(--dw-space-l) var(--dw-layout-page-padding-h) var(--dw-layout-page-padding-h);
+  margin: calc(-1 * var(--dw-space-l)) calc(-1 * var(--dw-layout-page-padding-h)) calc(-1 * var(--sheet-end));
+  padding: var(--dw-space-l) var(--dw-layout-page-padding-h) var(--sheet-end);
 }
 
 /* Not pinned, its parts are the sheet's own. */
@@ -5638,7 +5640,7 @@ select.verbatim,
 /* What follows it (a list of earlier withdrawals) keeps its own place, the form's gap below: at the end of the review
    it stands right below the sheet's edge. */
 .mg-sheet-body .pinned-foot:not(:last-child) {
-  bottom: calc(var(--dw-layout-form-field-gap) - var(--dw-layout-page-padding-h));
+  bottom: calc(var(--dw-layout-form-field-gap) - var(--sheet-end));
   margin-bottom: 0;
   padding-bottom: 0;
 }
@@ -5652,7 +5654,7 @@ select.verbatim,
   .pinned-foot {
     position: sticky;
     /* From inside the sheet's padding, which it covers. */
-    bottom: calc(-1 * var(--dw-layout-page-padding-h));
+    bottom: calc(-1 * var(--sheet-end));
     z-index: var(--z-raised);
   }
 
@@ -5685,7 +5687,8 @@ select.verbatim,
 
     .sheet-body {
       gap: var(--dw-space-sm);
-      padding-block: var(--dw-space-sm) var(--dw-space-m);
+      --sheet-end: var(--dw-space-m);
+      padding-block: var(--dw-space-sm) var(--sheet-end);
     }
 
     /* The buttons that end a sheet stay in view, what is above scrolls behind them. */
@@ -5696,10 +5699,10 @@ select.verbatim,
       > div > .sheet-actions:last-child,
       form > .sheet-actions:last-child {
         position: sticky;
-        bottom: calc(-1 * var(--dw-space-m));
+        bottom: calc(-1 * var(--sheet-end));
         z-index: var(--z-raised);
-        margin-block: calc(-1 * var(--dw-space-sm)) calc(-1 * var(--dw-space-m));
-        padding-block: var(--dw-space-sm) var(--dw-space-m);
+        margin-block: calc(-1 * var(--dw-space-sm)) calc(-1 * var(--sheet-end));
+        padding-block: var(--dw-space-sm) var(--sheet-end);
         background: linear-gradient(transparent, var(--dw-role-card) var(--dw-space-sm));
       }
     }
@@ -5715,10 +5718,9 @@ select.verbatim,
 
     .confirm > .pinned-foot,
     .sheet-body > .sheet-credential.pinned-foot {
-      bottom: calc(-1 * var(--dw-space-m));
       gap: var(--dw-space-s);
-      margin-block: calc(-1 * var(--dw-space-s)) calc(-1 * var(--dw-space-m));
-      padding-block: var(--dw-space-s) var(--dw-space-m);
+      margin-top: calc(-1 * var(--dw-space-s));
+      padding-top: var(--dw-space-s);
     }
 
     /* A review's passphrase step has its two buttons side by side, as the review had its own. */
@@ -12275,9 +12277,9 @@ details[open]:not(.row-menu) > summary::before,
 
 /* Down to the sheet's edge: nothing shows below it. A tablet draws the PIN step there. */
 :root:not([data-layout="compact"], [data-os="ios"], [data-os="android"]) .sheet .mg-sheet-footer-sticky {
-  bottom: calc(-1 * var(--dw-layout-page-padding-h));
-  margin-bottom: calc(-1 * var(--dw-layout-page-padding-h));
-  padding-bottom: calc(2 * var(--dw-layout-page-padding-h));
+  bottom: calc(-1 * var(--sheet-end));
+  margin-bottom: calc(-1 * var(--sheet-end));
+  padding-bottom: calc(var(--sheet-end) + var(--dw-layout-page-padding-h));
 }
 
 /* The passphrase, with the step's messages, rides in the sticky footer, on its own row above the

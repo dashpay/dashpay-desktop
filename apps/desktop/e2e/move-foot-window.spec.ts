@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { SHIPPED_LOCALES } from "../src/i18n/locales";
 import { fixtureUrl, openTransfer, type TransferRoute } from "./helpers";
 
-// A move between balances in the smallest window: its passphrase step stands whole in view under a review of any length
+// A move between balances in the lowest window zooming leaves (#3409): its passphrase step stands whole in view under a review of any length
 // (the slow-move line and the fee warning at once are the longest), in one place from its first frame on.
 
 // A WebKit just started takes most of 30 s to get to the step.
@@ -60,7 +60,7 @@ async function review(page: Page, route: TransferRoute, amount: string, go: stri
 
 for (const [name, route, amount, go] of MOVES) {
   test(`${name}: the passphrase, Authorize and Cancel stand in view, and never move`, async ({ page }) => {
-    await page.setViewportSize({ width: 920, height: 600 });
+    await page.setViewportSize({ width: 920, height: 450 });
     await page.goto(fixtureUrl("funded", "light"));
     await review(page, route, amount, go);
     if (route === "shieldedToCore") await expect(page.getByTestId("shielded-slow")).toBeVisible();
@@ -109,7 +109,7 @@ for (const [name, route, amount, go] of MOVES) {
 for (const { tag } of SHIPPED_LOCALES.filter((l) => ["de", "ru", "pl", "ar"].includes(l.tag)))
   test(`Shielded to Dash in ${tag}: the passphrase, Authorize and Cancel stand in view, with room for the review`, async ({ page }) => {
     const [, route, amount, go] = MOVES[1];
-    await page.setViewportSize({ width: 920, height: 600 });
+    await page.setViewportSize({ width: 920, height: 450 });
     await page.goto(fixtureUrl("funded", "light", `&lang=${tag}`));
     await review(page, route, amount, go);
     await page.getByTestId(go).click();

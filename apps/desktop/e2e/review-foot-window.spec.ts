@@ -3,7 +3,7 @@ import { SHIPPED_LOCALES } from "../src/i18n/locales";
 import { fixtureUrl } from "./helpers";
 import { PAYEE } from "./wallet";
 
-// The payment review in the smallest window: whatever its length, the passphrase, Cancel and Send are whole in view with
+// The payment review in the smallest window, and in the lowest one zooming leaves (#3409): whatever its length, the passphrase, Cancel and Send are whole in view with
 // Total above them, from the first frame on and in one place, whether the payment policy is read before the sheet has
 // settled or long after. Left to the browser, the field's focus scrolled WebKit's review to one of two places, one of
 // them with both buttons below the window's edge.
@@ -100,7 +100,7 @@ async function many(page: Page) {
 for (const [name, open] of [["a merchant's request", request], ["three people paid", many]] as const)
   for (const rule of ["at once", "after the sheet has settled"] as const)
     test(`${name}, the policy read ${rule}: the passphrase and the buttons stand in view, and never move`, async ({ page }) => {
-      await page.setViewportSize({ width: 920, height: 600 });
+      await page.setViewportSize({ width: 920, height: 450 });
       await page.goto(fixtureUrl("funded", "light"));
       await page.getByTestId("toolbar").waitFor();
       const review = await open(page);
@@ -226,7 +226,7 @@ test("a window made smaller and larger again under an open review keeps its butt
     await record(page);
     expectWhole((await frames(page)).at(-1)!, what);
   };
-  await page.setViewportSize({ width: 920, height: 600 });
+  await page.setViewportSize({ width: 920, height: 450 });
   await expect.poll(async () => (await room())[0], "too long for the small one").toBeGreaterThan(20);
   await expect.poll(async () => (await room())[1], "at its end").toBe(0);
   await inView("in the small window");
@@ -238,7 +238,7 @@ test("a window made smaller and larger again under an open review keeps its butt
   await page.setViewportSize({ width: 1280, height: 1000 });
   await expect.poll(() => paint(page), "all of it fits again").toBe("clear");
   await inView("in the large window");
-  await page.setViewportSize({ width: 920, height: 600 });
+  await page.setViewportSize({ width: 920, height: 450 });
   await expect.poll(async () => { const [size, left] = await room(); return size > 20 && left === 0; }, "at its end again").toBe(true);
   // Narrower than the app lets a window be: the phone's layout, with nothing of the window's left on it.
   await expect(page.locator(".sheet-body[data-above]")).toHaveCount(1);
