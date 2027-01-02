@@ -34,8 +34,10 @@ async function bitrefillPaid(page: Page, theme: "light" | "dark", noBarcode = fa
   await openGiftOnPhone(page, "pixel arcade");
   await page.getByTestId("gift-mode-fixed").tap();
   await page.getByTestId("gift-amount-2000").tap();
+  await page.getByTestId("gift-quote-submit").tap();
   await page.getByTestId("bitrefill-guest-email-input").fill("guest@example.invalid");
-  await pay(page);
+  await page.getByTestId("bitrefill-guest-buy").tap();
+  await confirm(page);
 }
 
 // Each test buys a card first: with its pictures more than 30 s in a WebKit just started.
@@ -43,6 +45,10 @@ test.slow();
 
 async function pay(page: Page) {
   await page.getByTestId("gift-quote-submit").tap();
+  await confirm(page);
+}
+
+async function confirm(page: Page) {
   await page.getByRole("button", { name: "Continue to Pay" }).tap();
   await page.getByTestId("pay-confirm").waitFor();
   const passphrase = page.getByTestId("pay-confirm-passphrase");

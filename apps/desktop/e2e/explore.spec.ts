@@ -313,12 +313,15 @@ test("a store's saving is one it sells; PiggyCards, before its sign-in, is offer
   await hudson.click();
   const buying = page.getByTestId("gift-purchase-pane");
   await expect(buying).toBeVisible();
-  const join = buying.getByTestId("gift-offer-piggy-join");
+  await buying.getByTestId("gift-provider-picker").click();
+  const join = buying.getByTestId("gift-offer-piggy");
   await expect(join).toContainText("PiggyCards");
   await expect(join).toContainText("Sign in for its price");
   await expect(join).not.toContainText("%");
   await join.click();
-  await expect(buying.getByTestId("piggy-account-panel")).toBeVisible();
+  await buying.getByRole("button", { name: "Sign in to PiggyCards" }).click();
+  await expect(page.getByTestId("gift-seller-step").getByTestId("piggy-account-panel")).toBeVisible();
+  await page.keyboard.press("Escape");
   // A store only PiggyCards sells: its seller row asks for the sign-in, with no figure and no "Best".
   await page.getByTestId("explore-merchant-row").filter({ hasText: "Paragon Cinemas" }).click();
   const sellers = page.getByTestId("explore-sellers");
@@ -507,8 +510,9 @@ test("another country lists its own cards and the ones that work anywhere, each 
   await expect(page.getByTestId("gift-works-in")).toHaveText("Works in: Germany");
   await expect(page.getByTestId("gift-amount-3000")).toHaveCount(0);
   await page.getByTestId("gift-amount-2500").click();
-  await page.getByTestId("bitrefill-guest-email-input").fill("guest@example.invalid");
   await page.getByTestId("gift-quote-submit").click();
+  await page.getByTestId("bitrefill-guest-email-input").fill("guest@example.invalid");
+  await page.getByTestId("bitrefill-guest-buy").click();
   await expect(page.getByTestId("gift-order-pane").getByTestId("gift-works-in")).toHaveText("Works in: Germany");
 });
 
