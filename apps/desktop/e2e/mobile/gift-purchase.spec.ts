@@ -153,6 +153,7 @@ for (const theme of THEMES) {
     await search.tap();
     await raiseKeyboard(page, os(), keyboardHeight(os(), full.height), full);
     await expect.poll(field).toBeLessThan(60);
+    await expect.poll(() => page.locator(".explore-sheet").evaluate((el) => el.getAnimations().length)).toBe(0);
     await expect(page.getByTestId("explore-my-cards")).toHaveCount(0);
     const up = await field();
     await search.fill("hudson");
@@ -180,6 +181,39 @@ for (const theme of THEMES) {
     await expect(page.getByTestId("explore-my-cards")).toBeVisible();
   });
 }
+
+// How far along the slide is when the keyboard comes is up to chance, so it comes several times, and the
+// rule that holds the list is read too.
+test("the keyboard coming while the list still slides leaves the list at the top", async ({ page }) => {
+  test.skip(os() === "android", "WebKit's scroll anchoring");
+  await stubMapTiles(page);
+  await openPhone(page, "funded", "light", "&network=mainnet", "ios");
+  await fromMore(page, "explore-spend");
+  await page.getByTestId("explore-location").tap();
+  await page.getByTestId("explore-place-input").fill("New");
+  await page.getByTestId("explore-place-results").getByRole("button", { name: "New York, New York" }).tap();
+  await expect(page.getByTestId("explore-merchant-row").first()).toBeVisible();
+  const full = page.viewportSize()!;
+  const search = page.getByTestId("explore-search");
+  const scroller = page.locator(".page").filter({ has: search });
+  const slides = () => page.locator(".explore-sheet").evaluate((el) => el.getAnimations().length);
+  let top = 0;
+  for (let i = 0; i < 10; i++) {
+    await search.tap();
+    await page.waitForTimeout(i * 20);
+    await raiseKeyboard(page, "ios", keyboardHeight("ios", full.height), full);
+    await expect(scroller).toHaveCSS("overflow-anchor", "none");
+    await expect.poll(slides).toBe(0);
+    const at = await scroller.evaluate((el) => el.scrollTop);
+    top ||= at;
+    expect(at, `search ${i + 1}`).toBe(top);
+    expect(at).toBeGreaterThan(150);
+    await search.press("Enter");
+    await raiseKeyboard(page, "ios", 0, full);
+    await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBe(0);
+    await expect.poll(slides).toBe(0);
+  }
+});
 
 test("the seller with an account is offered first though another saves more, and buys at once", async ({ page }) => {
   await openCard(page, "light");

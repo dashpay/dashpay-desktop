@@ -156,6 +156,11 @@
   min-height: calc(100svh - var(--dw-layout-compact-top-bar-height) - var(--safe-top));
 }
 
+/* WebKit's scroll anchoring would hold the list where the slide has it when the keyboard comes, short of the top. */
+[data-layout="compact"] .page:has(.explore-sheet[data-searching]) {
+  overflow-anchor: none;
+}
+
 /* Android's tab bar stays over a keyboard; while the list is searched its room is the matches'. */
 [data-layout="compact"][data-typing]:has(.explore-sheet[data-searching]) {
   --compact-chrome-bottom: 0px;
