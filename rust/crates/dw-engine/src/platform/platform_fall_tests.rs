@@ -260,6 +260,18 @@ impl World {
         self.store(&[moved]);
     }
 
+    /// The fund was recorded a day earlier.
+    fn funds_a_day_older(&self) {
+        let (s, id) = (Arc::clone(&self.f.s), self.f.wallet);
+        let older = async move {
+            let store = Store::of(&s, id)?;
+            let mut fund = store.funds().await?.remove(0);
+            fund.at -= FUND_WAIT_SECS;
+            store.commit(vec![fund_write(&fund)?]).await
+        };
+        self.f.engine.block_on(older).unwrap();
+    }
+
     /// The balances of the next read did not verify, which is accepted.
     fn next_read_is_unverified(&self) {
         (self.f.s.trust).set_mode(crate::platform::trust::TrustMode::Degraded);
@@ -776,6 +788,77 @@ fn a_payment_about_a_funds_size_is_not_listed_as_the_fund() {
         w.net.tick();
         assert_eq!(rows_of(&w, a), (10 * DASH + adds - 2 * fee, 0));
     }
+}
+
+/// Most of a fund's rise was read while it was open, and it is completed with its
+/// estimate: what comes after a restart is listed at once.
+#[test]
+fn a_fund_read_while_open_holds_no_later_payment_back() {
+    let (mut w, a) = listed_with_ten();
+    let (lock, off) = (2 * DASH, DASH / 200);
+    drop(w.fund_of_estimate(1, a, lock, lock - off));
+    w.net.fund(a, lock - off - off / 2);
+    w.net.tick();
+    assert_eq!(rows_of(&w, a), (10 * DASH, 0));
+    w.fund_ends(1, a, lock, (lock - off, true));
+    w.reopen();
+    w.net.tick();
+    w.net.fund(a, 3 * DASH);
+    let (received, gone) = rows_of(&w, a);
+    let all = 13 * DASH;
+    assert!(
+        (all - 2 * off..=all).contains(&received) && gone == 0,
+        "{received}"
+    );
+}
+
+/// A fund resumed a day after it was recorded: a node behind it is waited for, as
+/// what it shows is no part of the fund.
+#[test]
+fn a_fund_of_a_day_ago_waits_for_a_proof_that_shows_it() {
+    let (mut w, a) = listed_with_ten();
+    let hold = w.fund_of(1, a, 5 * DASH);
+    w.funds_a_day_older();
+    w.net.fund(a, DASH / 10);
+    let behind = w.platform();
+    w.net.tick();
+    w.net.fund(a, 5 * DASH);
+    w.fund_adds(1, a, 5 * DASH, 5 * DASH);
+    let now = w.platform();
+    drop(hold);
+    w.reopen();
+    w.answered_at(behind.0, &behind.1);
+    assert_eq!(rows_of(&w, a), (10 * DASH, 0), "behind");
+    w.answered_at(now.0, &now.1);
+    for _ in 0..2 {
+        assert_eq!(rows_of(&w, a), (10 * DASH + DASH / 10, 0));
+        w.net.tick();
+    }
+}
+
+/// The wait for a fund as small as its fee, which each restart begins again, is
+/// over a day after the fund.
+#[test]
+fn a_fund_as_small_as_its_fee_is_waited_for_a_day_at_most() {
+    let (mut w, a) = listed_with_ten();
+    let (lock, adds) = (DASH / 100, DASH / 200);
+    drop(w.fund_of_estimate(1, a, lock, adds));
+    w.net.fund(a, adds);
+    w.fund_ends(1, a, lock, (adds, true));
+    w.net.fund(a, DASH);
+    for _ in 0..3 {
+        w.reopen();
+        w.net.tick();
+        assert_eq!(rows_of(&w, a), (10 * DASH, 0));
+    }
+    w.funds_a_day_older();
+    w.reopen();
+    w.net.tick();
+    let (received, gone) = rows_of(&w, a);
+    assert!(
+        (11 * DASH - 2 * adds..=11 * DASH).contains(&received) && gone == 0,
+        "{received}"
+    );
 }
 
 /// A move lands after a later payment was listed, and an "Add from Dash wallet"

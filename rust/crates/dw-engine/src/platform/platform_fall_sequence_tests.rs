@@ -124,8 +124,8 @@ struct Wallet {
     /// What 1.0.3 listed beyond what arrived, which stays listed; what it recorded
     /// or read a fund to have added less than it did; and a fund it spent on a read
     /// from before it landed. Also what a fund whose outcome was lost added above
-    /// its estimate, all of which was read while it was open. Nothing shows these
-    /// later.
+    /// its estimate, all of which was read while it was open, or a payment of
+    /// its size a node behind it showed. Nothing shows these later.
     beyond: BTreeMap<String, u64>,
     /// Falls it spent that its read did not show, which are then listed as gone.
     lost: BTreeMap<String, u64>,
@@ -380,6 +380,19 @@ impl Wallet {
             .await
             .unwrap();
         }
+        if !self.earlier {
+            // A payment within a fee of a fund not landed yet was taken for it.
+            for (f, was) in self.adding.iter().zip(&before.1) {
+                let fund = self.funds.iter().find(|r| r.txid == f.txid).unwrap();
+                let off = (fund.duffs * CREDITS_PER_DUFF).saturating_sub(fund.credits);
+                let early = f.landed.is_none_or(|at| at > seen.height);
+                let spent = was.unseen > 0 && fund.unseen == 0;
+                if early && spent && fund.estimated && off < fund.credits {
+                    *self.beyond.entry(f.address.clone()).or_default() +=
+                        (f.adds + off).saturating_sub(fund.credits);
+                }
+            }
+        }
         let listed = self.listed().await;
         let by = if self.earlier { "1.0.3 read" } else { "read" };
         self.log.push(format!("{by} {seen:?}: {listed:?}"));
@@ -628,6 +641,9 @@ impl Wallet {
         let n = self.adding.len() as u8 + 1;
         let mut fund = FundRecord::pending(numbered_lock(n, lock), address.clone(), lock - FEE);
         fund.armed = true;
+        if lock > 2 * FEE && self.random.one_in(3) {
+            fund.at -= FUND_WAIT_SECS;
+        }
         self.adding.push(Adding {
             txid: fund.txid.clone(),
             was: self.chain[&address].1,
@@ -689,7 +705,11 @@ impl Wallet {
         if fund.estimated && fund.unseen == 0 {
             *self.beyond.entry(f.address.clone()).or_default() += unrecorded;
         }
-        if fund.state == PlatformActivityState::Done && self.earlier && !fund.estimated {
+        // Nor does a measure tell a fund's own from one a move and a payment of
+        // about its cost left between the estimate and the lock.
+        let measured = fund.state == PlatformActivityState::Done && !fund.estimated;
+        let about = fund.credits >= (fund.duffs * CREDITS_PER_DUFF).saturating_sub(FEE);
+        if measured && (self.earlier || about) {
             *self.beyond.entry(f.address.clone()).or_default() += unrecorded;
         }
         f.held = false;

@@ -4203,7 +4203,8 @@ async fn observe(
         }
         // Nor does a proof show all of an address's applied funds that shows it
         // risen by less, with no fall of a move still to be read there. No rise
-        // tells of funds no larger than their estimates may be off by.
+        // tells of funds no larger than their estimates may be off by: as the wait
+        // starts again with the app, a day after the last one it is over.
         let moved = |moves: &[MoveRecord], a: &str| {
             (moves.iter().flat_map(|m| &m.inputs)).any(|i| i.address == a && i.unseen > 0)
         };
@@ -4211,8 +4212,10 @@ async fn observe(
             let was = listed(baseline.as_ref(), address).unwrap_or(0);
             let is = credits_at(address);
             let applied = applied_to(funds, address);
-            let (off, all) = (off(&applied), applied.iter().map(|f| f.unseen).sum());
-            if (off >= all || is.saturating_sub(was).saturating_add(off) < all)
+            let risen = is.saturating_sub(was).saturating_add(off(&applied));
+            let less = risen < applied.iter().map(|f| f.unseen).sum();
+            let small = off(&applied) >= applied.iter().map(|f| f.credits).sum();
+            if (less || (small && applied.iter().any(|f| recent(f.at))))
                 && !moved(moves, address)
                 && store.may_be_behind(&applied, seen.height)
             {
