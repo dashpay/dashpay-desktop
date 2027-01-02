@@ -28,9 +28,9 @@ const ACCOUNT_USED: &str = "account.used";
 /// so it no longer says when this device made the wallet.
 const BIRTH_EDITED: &str = "account.birth_edited";
 
-/// How many accounts past the last one known to be used there can be. A
-/// restore stops looking after as many unused ones in a row, so it must never
-/// go down.
+/// How many accounts past the last one known to be used there can be: after
+/// as many unused ones in a row there are no more, so that "Add account"
+/// brings back every one after a restore. Never lowered.
 pub const ACCOUNT_GAP: u32 = 3;
 
 /// The wallet an account belongs to, and its number: the wallet itself is the

@@ -48,8 +48,6 @@ account (not one backup).
 |---|---|
 | vault | the account's phrase, empty passphrase and seed, as any wallet's (no new record kind) |
 | `settings_kv`, the account's local scope, `account.of` | `1:<wallet id>:<i>`: version, the wallet, the number |
-| `settings_kv`, the account's local scope, `account.hidden` | `1` while the account is only being looked at (§5) |
-| `settings_kv`, the wallet's local scope, `account.search` | `1:pending:<n>` while accounts up to `n` are looked for at least, then `1:done:<n>` |
 
 A local scope is never in a backup. **The link is only ever derived, never read from a file:** `account.of` is written
 when this device has derived the account's id from the wallet's seed and found them equal, and at no other time. A
@@ -60,7 +58,7 @@ ids of accounts 1 to 20 are derived for the wallet that came, and for each phras
 with the wallets registered:
 
 - a match gets its `account.of`, so an account restored before its wallet nests once the wallet is there, and one added
-  by its own 12 words does too. A hidden account whose own 12 words or backup were just added shows;
+  by its own 12 words does too;
 - **not** one that the wallet's phrase would not bring back whole: one with accounts of its own, or with a transaction
   from before `ACCOUNTS_FROM` (§4). It stays a wallet of its own, with its own phrase, and its number is taken;
 - a match without keys gets them, so the accounts of a wallet that lost its keys to another wallet's recovery can pay
@@ -71,13 +69,12 @@ Otherwise:
 - **No row, or the wallet or its phrase isn't here:** the account shows as a wallet of its own, fully usable, and its
   phrase sheet shows its own 12 words.
 - **1.0.3 and older** ignore the rows: each account is an ordinary wallet beside its wallet. Nothing is lost. Back in
-  1.0.4 they nest again. A hidden account shows there as an empty wallet.
+  1.0.4 they nest again.
 
 ## 4. Adding an account
 
-- **Which number:** the lowest hidden account, which then shows; without one, the lowest number not registered here or
-  registered without its keys.
-  So an account that was removed comes back at its number, with its history, and the app says that it is back.
+- **Which number:** the lowest one not registered here, or registered without its keys. So an account that was removed
+  comes back at its number, with its history.
 - **How far:** at most three past the highest account with **permanent evidence** of use (`ACCOUNT_GAP`), so that a
   restore finds every account. Evidence is what any later restore finds again, whatever happened since: a transaction in
   a ChainLocked block from `ACCOUNTS_FROM` on, an identity, a Shielded note, spent ones included. An unconfirmed payment
@@ -98,40 +95,32 @@ Otherwise:
 
 ## 5. After a restore
 
-A wallet added from its phrase, a Dash Core file with a phrase, or a backup has its accounts looked for; not one made
-here, and not an account. One restored before 1.0.4 isn't by itself: it has "Look for accounts".
+The restored wallet is there; its further accounts are not added by themselves. "Add account" brings them back one at a
+time, in their order, each with its balance and history, as it does for an account that was removed. The app says so
+where it matters: on the last screen of a restore, in Settings ▸ Wallets under a restored wallet without accounts, and
+where an account is added.
 
-- Accounts 1 to 3 are added as **hidden** wallets, which sync beside the restored one. Hidden: in no list, no total, no
-  automatic backup, not on the startup list. `wallet_infos`, `wallet_load_states` and everything built on them leave
-  them out.
-- An account counts as **used** with permanent evidence (§4), or a Platform address with a balance or a nonce. It then
-  shows at once, and the search goes on to three past it. Empty ones below it stay hidden.
-- An account counts as **unused** only when all of these were answered for it in one session: Core scanned to the tip;
-  Platform proved that its keys have no identity; a Platform address pass and a Shielded pass that included it ended
-  without error.
-- When every hidden account is proven unused, they are removed and the search is `done`. Anything else, offline
-  included, leaves it `pending`: it goes on at the next start, and the wallet says "Still looking for more accounts".
-  Adding the next hidden account, and removing one, need the open vault: a locked one waits for the next unlock.
-- **Removing a hidden account** needs no grant, as nobody asked for it: a path of its own, under the lifecycle lock,
-  that takes a wallet only while `account.hidden` is set, its id is derived again from its wallet's seed, and nothing of
-  it was ever used here (no history, no request or address-book entry, which an older build could have made). What
-  fails that shows instead.
-- **Once it ends**, the wallet's page says that empty accounts aren't shown and that "Add account" brings them back. A
-  payment that arrives later at an account nobody added is found by "Look for accounts again". Each time it looks three
-  numbers further than the last search did, so it also reaches one that another tool put money on past the gap.
+- The limit of §4 makes that complete: no account was ever added more than three past the last one with permanent
+  evidence of use. So three empty accounts in a row, each synced, mean that there are no more.
+- Nothing is ever said to be missing or empty on the strength of a search. An account that isn't added isn't spoken of.
+
+**Not yet: looking by itself.** The next three numbers could sync unseen beside a restored wallet, and show when they
+are found used. That needs, for each of them and in the same session, proof that Core scanned to the network's tip, that
+Platform knows no identity of its keys, and that a whole Platform address pass and a whole Shielded pass included it.
+Today's stored markers don't say that: some are from an earlier session, and an address proven absent is listed like a
+used one. It would also make every restored wallet sync three more wallets, for people who never had accounts as well.
 
 Two devices with one phrase derive the same accounts. Names stay on each device. A device doesn't hear of an account
-made on another one; "Add account" or "Look for accounts again" there brings it, with its history.
+made on another one; "Add account" there brings it, with its history.
 
 ## 6. Removing
 
 - **An account:** as a wallet today: its balance named (or that it isn't known yet, never 0), under a `Wipe` grant for
   it. The text says that the wallet's phrase still holds it and that "Add account" brings it back.
-- **A wallet with accounts:** one question that names every account with its balance, closed ones too; hidden ones go
-  silently. While a search is pending it says that there may be more. Everything that can refuse a removal is checked
-  for all of them first. One `Wipe` grant for the wallet covers its accounts: the vault derives each account's id from
-  the wallet's seed before it accepts that. Accounts go first, the wallet last, so that a stop in between leaves the
-  wallet, and with it the phrase, in place; removing it again goes on.
+- **A wallet with accounts:** one question that names every account with its balance. Everything that can refuse a
+  removal is checked for all of them first. One `Wipe` grant for the wallet covers its accounts: the vault derives each
+  account's id from the wallet's seed before it accepts that. Accounts go first, the wallet last, so that a stop in
+  between leaves the wallet, and with it the phrase, in place; removing it again goes on.
 
 ## 7. Recovery and backups
 
