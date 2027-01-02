@@ -379,17 +379,6 @@ export function tabbable(el: HTMLElement): boolean {
   return el.checkVisibility ? el.checkVisibility({ checkVisibilityCSS: true }) : el.getClientRects().length > 0;
 }
 
-/** Brings `part` of a form out from behind the buttons that stay in view over it (pinnedFoot.tsx StayingActions). The
- * browser leaves it there, as it counts it as in view. */
-export function showAboveActions(part: Element | null | undefined) {
-  const body = part?.closest(".sheet-body");
-  const row = body?.querySelector(".sheet-actions.is-staying");
-  if (!part || !body || !row || row.contains(part) || getComputedStyle(row).position !== "sticky") return;
-  // The row's soft edge covers nothing yet.
-  const under = part.getBoundingClientRect().bottom - row.getBoundingClientRect().top - parseFloat(getComputedStyle(row).paddingTop);
-  if (under > 0) body.scrollTop += Math.ceil(under);
-}
-
 /** Where focus starts in `panel`: a finished result's marked action, else `data-autofocus`, else the
  * first control. A disabled field takes no focus: the first control that can does, else the dialog
  * itself, so a screen reader says its title (a payment being sent has nothing to press). */
@@ -774,8 +763,6 @@ export function Sheet({
     const own = (e.target as Element).closest('[aria-modal="true"]') === panel.current;
     // A sheet opened from inside this one handles its own Tab: React bubbles it here through the portal.
     if (e.key !== "Tab" || e.defaultPrevented || !panel.current || !own) return;
-    // What Tab reaches isn't left behind a form's buttons.
-    requestAnimationFrame(() => showAboveActions(document.activeElement));
     const items = [...panel.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(tabbable);
     const active = document.activeElement;
     const at = items.indexOf(active as HTMLElement);

@@ -142,7 +142,7 @@ for (const [name, { button, go }] of Object.entries(APPROVALS))
         return { scrolled: body.scrollTop, by: top - b.getBoundingClientRect().top };
       });
       expect(moved.by).toBeCloseTo(moved.scrolled, 0);
-      if (button === "sign-approve") expect(moved.scrolled, "longer than its window").toBeGreaterThan(50);
+      if (button === "sign-approve" || size === LOW) expect(moved.scrolled, "longer than its window").toBeGreaterThan(button === "sign-approve" ? 50 : 10);
     });
 
 test("a problem that comes up in a form is not behind its buttons", async ({ page }) => {
@@ -156,6 +156,19 @@ test("a problem that comes up in a form is not behind its buttons", async ({ pag
   await expect.poll(async () => (await actions.boundingBox())!.y + 10 - ((await line.boundingBox())!.y + (await line.boundingBox())!.height)).toBeGreaterThanOrEqual(0);
 });
 
+for (const size of [SMALLEST, LOW])
+  test(`the field for another amount is whole as it opens at ${size.width} × ${size.height}`, async ({ page }) => {
+    await page.setViewportSize(size);
+    const { scenario, extra, go } = STATES["sheet-top-up"];
+    await page.goto(fixtureUrl(scenario, "light", extra ?? ""));
+    await page.getByTestId("toolbar").waitFor();
+    await go(page);
+    await page.getByTestId("topup-other").click();
+    await expect.poll(async () => (await read(page, ["topup-other-field", "topup-cancel", "topup-next"])).filter((p) => !p.seen).map((p) => p.id)).toEqual([]);
+    await page.getByTestId("topup-other-field").fill("0.07");
+    expect((await read(page, ["topup-other-field"]))[0].seen).toBe(true);
+  });
+
 test("a field the keyboard reaches is not behind the buttons", async ({ page }) => {
   await page.setViewportSize(LOW);
   const { scenario, extra, go } = STATES["sheet-top-up"];
@@ -163,8 +176,6 @@ test("a field the keyboard reaches is not behind the buttons", async ({ page }) 
   await page.getByTestId("toolbar").waitFor();
   await go(page);
   const actions = page.locator(".sheet-actions").filter({ has: page.getByTestId("topup-next") });
-  // Under the soft edge above the buttons nothing is hidden yet.
-  const EDGE = 10;
   for (let i = 0; i < 8; i++) {
     await page.keyboard.press("Tab");
     await expect
@@ -174,7 +185,7 @@ test("a field the keyboard reaches is not behind the buttons", async ({ page }) 
           return foot.contains(at) ? 0 : at.getBoundingClientRect().bottom - foot.getBoundingClientRect().top;
         }),
       )
-      .toBeLessThanOrEqual(EDGE);
+      .toBeLessThanOrEqual(0);
   }
 });
 

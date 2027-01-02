@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useRef, type ReactNode } from "react";
 import { device } from "../app/device";
 import { useCompact } from "../app/layout";
 import { ARM_MS } from "./arm";
-import { holdEnterRepeat, showAboveActions } from "./sheet";
+import { holdEnterRepeat } from "./sheet";
 
 /** Whether a sheet's foot can be pinned here: in a computer's window. */
 export function usePinsFeet(): boolean {
@@ -167,19 +167,48 @@ export function PinnedFoot({ wanted, opens, children }: { wanted?: boolean; open
   return here ? <div ref={foot} className="sheet-foot">{children}</div> : <>{children}</>;
 }
 
+/** What a focused field draws around itself, in px. */
+const FOCUS_RING = 4;
+
+/** Brings `part` of a form out from behind `row`, its buttons that stay in view. The browser leaves it there, as it counts
+ * it as in view. */
+function showAbove(row: HTMLElement, part: Element | undefined) {
+  const body = row.closest(".sheet-body");
+  if (!part || !body?.contains(part) || row.contains(part) || getComputedStyle(row).position !== "sticky") return;
+  const under = part.getBoundingClientRect().bottom + FOCUS_RING - row.getBoundingClientRect().top;
+  if (under > 0) body.scrollTop += Math.ceil(under);
+}
+
 /** The buttons of a form step that only goes on to its review (Cancel and Continue), in view in a low window while the
  * form scrolls behind them (`.is-staying`, app.css). Never a step that approves or sends: its button would stand ready
- * beside warnings nobody has scrolled to. A problem that comes up in the form is brought out from behind them. */
+ * beside warnings nobody has scrolled to. What takes the focus, a field that a choice brings and a problem that comes
+ * up are brought out from behind them. */
 export function StayingActions({ className, children }: { className?: string; children: ReactNode }) {
   const row = useRef<HTMLDivElement>(null);
   const said = useRef("");
+  const fields = useRef<Set<Element> | null>(null);
   const staying = usePinsFeet();
   useLayoutEffect(() => {
-    const problems = [...(row.current?.parentElement?.querySelectorAll<HTMLElement>(":scope > .form-problem") ?? [])].filter((p) => p.textContent);
+    const el = row.current;
+    const form = el?.parentElement;
+    if (!staying || !el || !form) return;
+    const problems = [...form.querySelectorAll<HTMLElement>(":scope > .form-problem")].filter((p) => p.textContent);
     const now = problems.map((p) => p.textContent).join("\n");
-    if (staying && now !== said.current) showAboveActions(problems.at(-1));
+    const there = new Set(form.querySelectorAll("input, textarea, select"));
+    const before = fields.current;
+    if (before) showAbove(el, [...there].findLast((field) => !before.has(field)));
+    if (now !== said.current) showAbove(el, problems.at(-1));
     said.current = now;
+    fields.current = there;
   });
+  useLayoutEffect(() => {
+    const el = row.current;
+    const body = el?.closest<HTMLElement>(".sheet-body");
+    if (!staying || !el || !body) return;
+    const focused = ({ target }: FocusEvent) => void requestAnimationFrame(() => target instanceof Element && showAbove(el, target));
+    body.addEventListener("focusin", focused);
+    return () => body.removeEventListener("focusin", focused);
+  }, [staying]);
   return (
     <div ref={row} className={`sheet-actions${staying ? " is-staying" : ""}${className ? ` ${className}` : ""}`}>
       {children}
