@@ -1171,7 +1171,7 @@ impl MixView {
 
     /// The first transaction mixing would make denominations with
     /// (`CreateDenominated`, client.cpp:2194-2224), the largest address first: one
-    /// after which there is something to mix, or its fee would buy nothing.
+    /// that makes something a queue takes, or its fee would buy nothing.
     fn denominate_plan(
         &self,
         network: dashcore::Network,
@@ -1201,17 +1201,21 @@ impl MixView {
                 settings.denoms_hard_cap,
                 FEE_PER_KB,
             )?;
-            let after = self.after(network, &coins, &plan);
-            let (needs, _) = mixing_amounts(after.balances, target_duffs(settings));
-            after.has_coins_to_mix(needs).then_some((coins, plan))
+            // What is being mixed already, or is locked, can be done first.
+            let made = (plan.outputs.iter().copied()).filter(|v| is_denominated(*v));
+            let made: Vec<u64> = made.collect();
+            let mut then = self.after(network, &coins, &plan).balances;
+            let unfinished = std::mem::replace(&mut then.mixable_unfinished, made.iter().sum());
+            then.fully_mixed += unfinished.saturating_sub(then.mixable_unfinished);
+            let (needs, _) = mixing_amounts(then, target_duffs(settings));
+            queue_amounts(&made, needs).map(|_| (coins, plan))
         })
     }
 
-    /// Whether a queue could take a denomination of this wallet that has rounds left.
-    fn has_coins_to_mix(&self, needs: i64) -> bool {
-        let values = || DENOMINATIONS.iter().flat_map(|d| self.ready_to_mix(*d));
-        let values: Vec<u64> = values().map(|c| c.value).collect();
-        needs > 0 && select_denominated_amounts(&values, needs as u64).is_some()
+    /// The denominations of this wallet a queue could be started for.
+    fn amounts_to_mix(&self, needs: i64) -> Option<BTreeSet<u64>> {
+        let values = self.coins.iter().filter(|c| c.to_mix());
+        queue_amounts(&values.map(MixViewCoin::value).collect::<Vec<_>>(), needs)
     }
 
     /// What a pass of mixing does with these coins. `conversions`: V24 is active, where
@@ -1244,7 +1248,7 @@ impl MixView {
                 true => PassStep::Wait,
                 false => self.collateral_step(network, settings, conversions),
             }
-        } else if rebalances.is_empty() && !self.has_coins_to_mix(needs) {
+        } else if rebalances.is_empty() && self.amounts_to_mix(needs).is_none() {
             PassStep::NoCoins
         } else {
             PassStep::Mix
@@ -1574,12 +1578,17 @@ fn compute_balances<'a>(
     };
     let (coinjoin_account, coinjoin_movable) = shown_and_moved(false);
     let (held_from_mixing, held_returnable) = shown_and_moved(true);
-    let in_account: Vec<u64> = (view.coins.iter())
-        .filter(|c| c.coin.coinjoin_account && !c.coin.dust_locked)
-        .map(MixViewCoin::value)
-        .collect();
-    let coinjoin_arrives = dw_coinjoin::recovery::plan_sweep(&in_account, FEE_PER_KB)
-        .iter()
+    // The coins held after mixing go back in a transaction of their own.
+    let coinjoin_arrives = [false, true]
+        .into_iter()
+        .flat_map(|held| {
+            let values: Vec<u64> = (view.coins.iter())
+                .filter(|c| c.coin.coinjoin_account && !c.coin.dust_locked)
+                .filter(|c| c.coin.coinjoin_handoff.is_some() == held)
+                .map(MixViewCoin::value)
+                .collect();
+            dw_coinjoin::recovery::plan_sweep(&values, FEE_PER_KB)
+        })
         .map(|c| c.amount.saturating_sub(crate::fees::LOCK_INPUT_FEE))
         .sum();
     (
@@ -3261,11 +3270,7 @@ impl NetworkSession {
         wallet_id: WalletId,
         busy: &HashSet<[u8; 32]>,
     ) -> Option<(PeerEntry, u32)> {
-        let values: Vec<u64> = DENOMINATIONS
-            .iter()
-            .flat_map(|d| view.ready_to_mix(*d).into_iter().map(|c| c.value))
-            .collect();
-        let Some(amounts) = select_denominated_amounts(&values, needs) else {
+        let Some(amounts) = view.amounts_to_mix(needs as i64) else {
             self.set_mix_status(wallet_id, StatusCode::NoCompatibleInputs);
             return None;
         };
@@ -5558,6 +5563,12 @@ impl NetworkSession {
     }
 }
 
+/// The denominations among `values` a queue could be started for while `needs` is to be
+/// mixed.
+fn queue_amounts(values: &[u64], needs: i64) -> Option<BTreeSet<u64>> {
+    select_denominated_amounts(values, u64::try_from(needs).ok()?)
+}
+
 fn mixing_amounts(b: CoinJoinBalances, target: i64) -> (i64, i64) {
     let mut needs = target - b.fully_mixed as i64;
     if needs < 0 {
@@ -6632,10 +6643,13 @@ mod tests {
             target_amount_dash: 12,
             ..CoinJoinSettings::default()
         };
-        let made = |of_the_smallest: usize| {
+        let made = |stock: [usize; 4], unfinished: bool| {
             let none = rounds::ROUNDS_NOT_DENOMINATED;
             let mut coins = vec![coin(99, 11 * DASH, false, none, false, A)];
-            let stock = [10, 10, 10, of_the_smallest];
+            if unfinished {
+                coins.push(coin(97, SMALLEST_DENOMINATION, true, 1, false, C));
+                coins.push(coin(98, 40_000, true, none, false, C));
+            }
             let values = (DENOMINATIONS[1..].iter().zip(stock))
                 .flat_map(|(value, n)| std::iter::repeat_n(*value, n));
             coins.extend((1..).zip(values).map(|(n, v)| coin(n, v, true, 4, true, C)));
@@ -6643,12 +6657,177 @@ mod tests {
             let plan = view.pass_plan(dashcore::Network::Testnet, &settings, None);
             match plan.step {
                 PassStep::Denominate(_, plan) => Some(plan.outputs),
-                PassStep::NotEnough => None,
+                PassStep::NotEnough => {
+                    assert!(!unfinished);
+                    None
+                }
+                PassStep::Mix => {
+                    assert!(unfinished, "nothing else to mix");
+                    None
+                }
                 _ => panic!("neither"),
             }
         };
-        assert_eq!(made(10), None);
-        assert!(made(9).unwrap().contains(&SMALLEST_DENOMINATION));
+        let full = [10; 4];
+        assert_eq!(made(full, false), None);
+        assert!(
+            made([10, 10, 10, 9], false)
+                .unwrap()
+                .contains(&SMALLEST_DENOMINATION)
+        );
+        assert_eq!(made(full, true), None, "only the old coin can be mixed");
+        let another = made([10, 10, 9, 10], true).unwrap();
+        assert!(another.contains(&DENOMINATIONS[3]), "{another:?}");
+    }
+
+    /// For random wallets with few coins of each denomination allowed: denominations are
+    /// made only where one of them can be mixed after everything that was there is, and
+    /// wherever that is so.
+    #[test]
+    fn a_denomination_that_is_paid_for_can_be_mixed_in_the_end() {
+        let network = dashcore::Network::Testnet;
+        let none = rounds::ROUNDS_NOT_DENOMINATED;
+        let mut seed = 5u64;
+        let mut next = |below: u64| {
+            seed = (seed.wrapping_mul(6_364_136_223_846_793_005)).wrapping_add(1);
+            (seed >> 33) % below
+        };
+        let mut met = [0; 4];
+        let mut walked = [0; 3];
+        for wallet in 0..6_000 {
+            let goal = 1 + next(4) as u32;
+            let settings = CoinJoinSettings {
+                denoms_goal: goal,
+                denoms_hard_cap: goal + next(3) as u32,
+                target_amount_dash: 2 + next(12) as u32,
+                ..CoinJoinSettings::default()
+            };
+            let dash = [0, 1, 1, 10, 20][next(5) as usize] * DASH;
+            let plain = 200_000 + dash + next(DASH);
+            let mut coins = vec![
+                coin(200, plain, false, none, false, A),
+                coin(201, 40_000, true, none, false, C),
+            ];
+            let mut n = 1;
+            for value in DENOMINATIONS {
+                for _ in 0..next(6) {
+                    let mixed = next(4) > 0;
+                    let rounds = if mixed { 4 } else { 1 };
+                    coins.push(coin(n, value, true, rounds, mixed, C));
+                    n += 1;
+                }
+            }
+            let view = view_of(coins);
+            let (_, to_denominate) = mixing_amounts(view.balances, target_duffs(&settings));
+            if to_denominate <= 0 {
+                continue;
+            }
+            // Whether a queue takes one of `plan`'s coins once all others are mixed.
+            let in_the_end = |plan: &TxPlan| {
+                let mut coins: Vec<MixViewCoin> = (view.coins[1..].iter().cloned())
+                    .map(|mut c| {
+                        if c.to_mix() {
+                            (c.rounds, c.fully_mixed) = (4, true);
+                        }
+                        c
+                    })
+                    .collect();
+                let new = plan.outputs.iter().filter(|v| is_denominated(**v));
+                coins.extend(
+                    (100..)
+                        .zip(new)
+                        .map(|(n, v)| coin(n, *v, true, 0, false, C)),
+                );
+                let then = view_of(coins);
+                let (needs, _) = mixing_amounts(then.balances, target_duffs(&settings));
+                let ready = DENOMINATIONS.iter().flat_map(|d| then.ready_to_mix(*d));
+                let values: Vec<u64> = ready.map(|c| c.value).collect();
+                needs > 0 && select_denominated_amounts(&values, needs as u64).is_some()
+            };
+            let could = planner::plan_denominations(
+                &tally_of(&[&view.coins[0]]),
+                to_denominate,
+                false,
+                view.denom_counts(),
+                settings.denoms_goal,
+                settings.denoms_hard_cap,
+                FEE_PER_KB,
+            );
+            let old = view.coins.iter().any(MixViewCoin::to_mix);
+            match view.pass_plan(network, &settings, None).step {
+                PassStep::Denominate(_, plan) => {
+                    assert!(in_the_end(&plan), "paid for nothing: {plan:?}");
+                    met[usize::from(old)] += 1;
+                }
+                _ => {
+                    let Some(could) = could else { continue };
+                    assert!(!in_the_end(&could), "it could have gone on: {could:?}");
+                    met[2 + usize::from(old)] += 1;
+                }
+            }
+            if wallet % 10 > 0 {
+                continue;
+            }
+            // Its passes, each queue finishing a coin and some taking the collateral,
+            // come to an end that isn't "mixing".
+            let (mut view, mut steps) = (view, 0u32);
+            let end = loop {
+                steps += 1;
+                assert!(steps < 500, "it goes on for ever");
+                let (needs, _) = mixing_amounts(view.balances, target_duffs(&settings));
+                let mut coins = match view.pass_plan(network, &settings, None).step {
+                    PassStep::Denominate(spent, plan) | PassStep::Collateral(spent, plan) => {
+                        view.after(network, &spent, &plan).coins
+                    }
+                    PassStep::Mix => {
+                        let amounts = view.amounts_to_mix(needs).expect("something to mix");
+                        let amount = amounts.iter().nth(next(amounts.len() as u64) as usize);
+                        let mut coins = view.coins.clone();
+                        let mixed = |c: &&mut MixViewCoin| c.to_mix() && Some(&c.value()) == amount;
+                        let mixed = coins.iter_mut().find(mixed).unwrap();
+                        (mixed.rounds, mixed.fully_mixed) = (4, true);
+                        if next(8) == 0 {
+                            coins.retain(|c| !c.collateral());
+                        }
+                        coins
+                    }
+                    PassStep::Wait => panic!("nothing is on its way"),
+                    PassStep::Done => break 0,
+                    PassStep::NotEnough => break 1,
+                    PassStep::NoCoins => break 2,
+                };
+                for (at, c) in coins.iter_mut().enumerate() {
+                    let id = Txid::from_byte_array([(at % 250) as u8; 32]);
+                    c.coin.utxo.outpoint = OutPoint::new(id, at as u32);
+                }
+                view = view_of(coins);
+            };
+            walked[end] += 1;
+        }
+        assert!(met.iter().all(|n| *n > 20), "each is met: {met:?}");
+        assert!(walked.iter().all(|n| *n > 5), "each end is met: {walked:?}");
+    }
+
+    /// The coins held after mixing and the others go back to the wallet in a transaction
+    /// each, which each have a fee.
+    #[test]
+    fn what_arrives_from_coinjoin_has_the_fees_of_both_returns() {
+        let free = coin(1, SMALLEST_DENOMINATION, true, 1, false, C);
+        let mut held = coin(2, 40_000, true, rounds::ROUNDS_NOT_DENOMINATED, false, C);
+        let arrives = |coins: &[&MixViewCoin]| {
+            view_of(coins.iter().map(|c| (*c).clone()).collect())
+                .balances
+                .coinjoin_arrives
+        };
+        let together = arrives(&[&free, &held]);
+        held.coin.reserved = true;
+        held.coin.coinjoin_handoff = Some(CoinJoinHandoff::Legacy);
+        assert_eq!(
+            arrives(&[&free, &held]),
+            arrives(&[&free]) + arrives(&[&held])
+        );
+        assert_eq!(arrives(&[&free, &held]), 71_801);
+        assert_eq!(together, 91_101);
     }
 
     /// Goal 10 (gap 5): ten fully mixed 0.01 coins and no 0.1 promote (ten
