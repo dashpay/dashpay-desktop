@@ -1045,6 +1045,7 @@ function WholeBalanceForm({ t, pools, why, network, walletId }: { t: TransferMod
     return T.fee(transactionFmt(creditsToDuffs(fees)), discreet ? shown.masked() : transactionFmt(quoted.expectedDuffs));
   };
   const movable = pools.platform?.duffs ?? null;
+  const whole = discreet ? shown.masked() : q ? fieldAmount(shown, creditsToDuffs(moveReviewRows(q).taken)) : movable !== null ? fieldAmount(shown, movable) : "";
   const refusal = quote.isError ? (platformHoldText(quote.error, false) ?? moveErrorText(quote.error, credits, activity.data)) : null;
   const ready = !blocked && !!q && !quote.isError;
   const p = pools.platform;
@@ -1100,7 +1101,15 @@ function WholeBalanceForm({ t, pools, why, network, walletId }: { t: TransferMod
       <div className="transfer-amount-row ph-amount-row">
         <label className="form-field ph-amount-track">
           {tr("transfer.amountIn", { unit: shown.name })}
-          <input data-testid="transfer-amount" readOnly aria-readonly="true" aria-describedby={`${id}-whole`} value={discreet ? shown.masked() : q ? fieldAmount(shown, creditsToDuffs(moveReviewRows(q).taken)) : movable !== null ? fieldAmount(shown, movable) : ""} />
+          <AmountInput
+            data-testid="transfer-amount"
+            unit={whole && (drawsGlyph(shown.name) ? <Glyph factor={0.78} /> : shown.name)}
+            readOnly
+            aria-readonly="true"
+            aria-describedby={`${id}-whole`}
+            value={whole}
+            onValue={() => undefined}
+          />
         </label>
         <DashButton variant="tintedBlue" size="medium" className="ph-amount-max" data-testid="transfer-max" aria-pressed="true" disabled why={T.wholeBalance} whyId={`${id}-whole`}>
           {T.max}

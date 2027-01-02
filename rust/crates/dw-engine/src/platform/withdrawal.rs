@@ -60,7 +60,8 @@ use dpp::document::{Document, DocumentV0, DocumentV0Getters};
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::core_script::CoreScript;
 use dpp::identity::identity_nonce::{
-    IDENTITY_NONCE_VALUE_FILTER, validate_identity_nonce_update, validate_new_identity_nonce,
+    IDENTITY_NONCE_VALUE_FILTER, MAX_MISSING_IDENTITY_REVISIONS, validate_identity_nonce_update,
+    validate_new_identity_nonce,
 };
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey};
@@ -286,6 +287,9 @@ fn settled(result: Result<StateTransitionProofResult, dash_sdk::Error>) -> Resul
 pub(crate) struct WithdrawalNonces {
     nonces: Mutex<HashMap<Identifier, Nonces>>,
     spent_disconnect_nonces: Mutex<HashSet<(Identifier, u64)>>,
+    /// The nonce the last key change of an identity was signed at, unless
+    /// nothing of it was sent.
+    key_changes: Mutex<HashMap<Identifier, u64>>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -375,6 +379,29 @@ impl WithdrawalNonces {
         });
     }
 
+    /// A key change of `id` is signed at `nonce`: it may execute from now on.
+    /// The nonce of the one before it, if any.
+    pub(super) fn key_change_signed(&self, id: Identifier, nonce: u64) -> Option<u64> {
+        let mut all = (self.key_changes.lock()).unwrap_or_else(PoisonError::into_inner);
+        all.insert(id, nonce)
+    }
+
+    /// Nothing of `id`'s last key change was sent: the `earlier` one is its last
+    /// again.
+    pub(super) fn key_change_unsent(&self, id: Identifier, earlier: Option<u64>) {
+        let mut all = (self.key_changes.lock()).unwrap_or_else(PoisonError::into_inner);
+        match earlier {
+            Some(nonce) => all.insert(id, nonce),
+            None => all.remove(&id),
+        };
+    }
+
+    /// The nonce of `id`'s last key change, used by now or not.
+    pub(super) fn key_change(&self, id: Identifier) -> Option<u64> {
+        let all = (self.key_changes.lock()).unwrap_or_else(PoisonError::into_inner);
+        all.get(&id).copied()
+    }
+
     pub(super) fn note_disconnect_nonce_spent(&self, id: Identifier, nonce: u64) {
         self.advance_floor(id, nonce);
         self.spent_disconnect_nonces
@@ -461,6 +488,13 @@ pub(crate) fn takes(state: u64, k: u64, id: Identifier) -> bool {
     } else {
         validate_identity_nonce_update(state, k, id).is_valid()
     }
+}
+
+/// Whether Drive executes a write at nonce `k`: [`takes`] also passes one exactly
+/// as far below the newest as the window is long, which storing the nonce refuses.
+pub(super) fn executes(state: u64, k: u64, id: Identifier) -> bool {
+    let tip = state & IDENTITY_NONCE_VALUE_FILTER;
+    takes(state, k, id) && tip.saturating_sub(k) < MAX_MISSING_IDENTITY_REVISIONS
 }
 
 /// Reads of a withdrawal's document before one recent enough decides: the
