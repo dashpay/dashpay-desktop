@@ -586,7 +586,6 @@ function AddAccountSheet({ wallets, onClose }: { wallets: WalletRow[]; onClose: 
         }}
       >
         <p className="sheet-text">{t("accounts.add.body")}</p>
-        <p className="field-hint">{t("accounts.add.back")}</p>
         {wallets.length > 1 && (
           <div className="form-field">
             <label htmlFor={`${id}-wallet`}>{t("accounts.add.wallet")}</label>
@@ -603,6 +602,11 @@ function AddAccountSheet({ wallets, onClose }: { wallets: WalletRow[]; onClose: 
           <label htmlFor={`${id}-name`}>{t("accounts.add.name")}</label>
           <input id={`${id}-name`} className="verbatim" data-testid="settings-account-name" data-autofocus autoComplete="off" maxLength={64} value={name} onChange={(e) => setName(e.target.value)} />
         </div>
+        {wallets.find((w) => w.walletId === walletId)?.restored && (
+          <p className="field-hint" data-testid="settings-account-earlier">
+            {t("accounts.add.earlier")}
+          </p>
+        )}
         <p className="field-hint">{t("accounts.add.otherApps")}</p>
         <Problem text={model.error} testId="settings-account-error" />
         <DashButton type="submit" variant="filledBlue" size="large" fill data-testid="settings-account-add" disabled={model.working || added !== null}>

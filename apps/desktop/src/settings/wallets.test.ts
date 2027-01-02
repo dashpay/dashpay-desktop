@@ -443,6 +443,13 @@ describe("accounts", () => {
     expect(model.error).toBe(t("accounts.add.empty"));
   });
 
+  it("says to wait, not that they are empty, while the last ones aren't synced", async () => {
+    const { wallet } = await nested();
+    const model = new AddAccountModel({ addAccount: () => Promise.reject(appError("accounts_not_synced")) });
+    await model.add(wallet.walletId, "");
+    expect(model.error).toBe(t("accounts.add.notSynced"));
+  });
+
   it("a wallet is removed with its accounts, closed ones too, and its own account alone", async () => {
     const { model, wallet, accounts } = await nested();
     await model.close(accounts[0].walletId);

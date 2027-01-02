@@ -72,6 +72,7 @@ export const SAME_AS: Partial<Record<ErrorCode, Known | null>> = {
   // Accounts under a wallet: no screen asks for one yet.
   no_accounts: null,
   empty_accounts: null,
+  accounts_not_synced: null,
   account_limit: null,
   account_closed: null,
   // `detailText` says it better where it can.

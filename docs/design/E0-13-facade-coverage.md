@@ -275,7 +275,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `NetworkSession::abandoned_payments` | dw-engine/src/seller_posts.rs | `ctx_gift_card_details`, `ctx_gift_card_post_due`, `ctx_gift_card_request_broadcast` |
 | `NetworkSession::account_wallets` | dw-engine/src/accounts.rs | excluded (vault): internal: an account's phrase backup fact is its wallet's |
 | `NetworkSession::account_xpub` | dw-engine/src/multiwallet.rs | `account_xpub` |
-| `NetworkSession::add_account` | dw-engine/src/accounts.rs | excluded (vault): dwcli only, until the app has its screens (docs/design/ACCOUNTS.md) |
+| `NetworkSession::add_account` | dw-engine/src/accounts.rs | `add_account` |
 | `NetworkSession::address_book` | dw-engine/src/labels.rs | `address_book` |
 | `NetworkSession::address_terms` | dw-engine/src/send/approval.rs | `authorize` |
 | `NetworkSession::addresses` | dw-engine/src/receive.rs | `addresses`, `cardsrelay_gift_card_purchase` |

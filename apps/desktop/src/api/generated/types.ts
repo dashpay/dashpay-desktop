@@ -1973,7 +1973,7 @@ export type EligibilityName = "ok" | "noDashPayKeys" | "isSelf" | "alreadyContac
 /**
  * `EngineError::code()`, and the common codes other domains share.
  */
-export type EngineCode = "invalid_config" | "invalid_argument" | "network_not_open" | "storage_in_use" | "storage" | "storage_too_new" | "storage_refused" | "storage_not_private" | "storage_restore" | "storage_retry" | "wallet_not_found" | "invalid_mnemonic" | "wallet_already_exists" | "no_accounts" | "empty_accounts" | "account_limit" | "account_closed" | "wallet" | "sdk" | "insufficient_credits" | "spv" | "io" | "not_implemented" | "spv_not_running" | "spv_running" | "rescan_in_progress" | "rescan_interrupted" | "invalid_xpub" | "hardware" | "tx_action_refused" | "no_peers" | "height_out_of_range" | "invalid_query" | "stale_cursor" | "tx_not_found" | "gap_limit" | "request_not_found" | "name_rejected" | "invalid_address" | "address_no_key" | "address_not_mine" | "internal" | "outpoint_not_found" | "stuck_funding" | "shielded_spend_unresolved" | "last_startup_wallet" | "restored" | "restore_only";
+export type EngineCode = "invalid_config" | "invalid_argument" | "network_not_open" | "storage_in_use" | "storage" | "storage_too_new" | "storage_refused" | "storage_not_private" | "storage_restore" | "storage_retry" | "wallet_not_found" | "invalid_mnemonic" | "wallet_already_exists" | "no_accounts" | "empty_accounts" | "accounts_not_synced" | "account_limit" | "account_closed" | "wallet" | "sdk" | "insufficient_credits" | "spv" | "io" | "not_implemented" | "spv_not_running" | "spv_running" | "rescan_in_progress" | "rescan_interrupted" | "invalid_xpub" | "hardware" | "tx_action_refused" | "no_peers" | "height_out_of_range" | "invalid_query" | "stale_cursor" | "tx_not_found" | "gap_limit" | "request_not_found" | "name_rejected" | "invalid_address" | "address_no_key" | "address_not_mine" | "internal" | "outpoint_not_found" | "stuck_funding" | "shielded_spend_unresolved" | "last_startup_wallet" | "restored" | "restore_only";
 
 /**
  * Every code a command can reject with, by domain. Serialised as the bare
@@ -7313,6 +7313,12 @@ keyLastVote: VoteOutcomeName | null, keyLastVoteTime: number | null, };
  */
 export type VotingUpdate = { "kind": "keep" } | { "kind": "keychain", index: number, } | { "kind": "address", address: string, } | { "kind": "next_unused" };
 
+/**
+ * The wallet an account belongs to, its number (1 is the first after the wallet itself) and that wallet's
+ * own name.
+ */
+export type WalletAccount = { walletId: string, index: number, walletName: string, };
+
 export type WalletConnectOrigin = { host: string, verified: boolean,
 /**
  * The wallet the session was approved for: the only one the sheet may
@@ -7560,9 +7566,3 @@ createdAt: number | null, updatedAt: number | null, };
 export type WithdrawalStatusName = "queued" | "pooled" | "broadcasted" | "complete" | "expired" | "failed" | "unknown";
 
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null;
-
-/**
- * The wallet an account belongs to, its number (1 is the first after the wallet itself) and the wallet's own name.
- */
-export type WalletAccount = { walletId: string, index: number, walletName: string, };
-

@@ -405,7 +405,7 @@ export class AddAccountModel extends Model {
     try {
       this.added = await this.api.addAccount(walletId, given);
     } catch (e) {
-      this.error = hasCode(e, "empty_accounts") ? t("accounts.add.empty") : hasCode(e, "account_limit") ? t("accounts.add.limit") : failureText(e);
+      this.error = hasCode(e, "empty_accounts") ? t("accounts.add.empty") : hasCode(e, "accounts_not_synced") ? t("accounts.add.notSynced") : hasCode(e, "account_limit") ? t("accounts.add.limit") : failureText(e);
     }
     this.working = false;
     this.changed();

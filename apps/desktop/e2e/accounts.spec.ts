@@ -63,7 +63,7 @@ test("a fourth empty account is refused in words", async ({ page }) => {
   }
   await page.getByTestId("settings-add-account").click();
   await page.getByTestId("settings-account-add").click();
-  await expect(page.getByTestId("settings-account-error")).toContainText("empty or still syncing");
+  await expect(page.getByTestId("settings-account-error")).toContainText("last three accounts in this wallet are empty");
 });
 
 test("a restored wallet says how its earlier accounts come back", async ({ page }) => {
@@ -75,7 +75,11 @@ test("a restored wallet says how its earlier accounts come back", async ({ page 
   });
   await openWallets(page);
   await expect(page.locator('[data-testid^="settings-wallet-"][data-testid$="-restored"]')).toHaveCount(1);
-  await expect(page.getByText("If this wallet had more accounts before")).toBeVisible();
+  await expect(page.getByText("Accounts this wallet had before don't come back by themselves.")).toBeVisible();
+  await page.getByTestId("settings-add-account").click();
+  await expect(page.getByTestId("settings-account-earlier")).toBeVisible();
+  await page.getByTestId("settings-account-wallet").selectOption({ index: 1 });
+  await expect(page.getByTestId("settings-account-earlier")).toHaveCount(0);
 });
 
 test("a watch-only or hardware wallet has no accounts to add", async ({ page }) => {

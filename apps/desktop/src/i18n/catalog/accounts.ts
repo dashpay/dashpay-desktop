@@ -9,9 +9,11 @@ export const accounts = {
     /** A button beside "Add wallet", and the title of its sheet. */
     title: "Add account",
     body: "An account has its own addresses, username, contacts and balance. It uses the same recovery phrase as its wallet, so there is nothing new to back up.",
-    /** Under the text above, and in Settings ▸ Wallets under a restored wallet without accounts. "Add account" is
-     * the button. They come back one at a time, in their order. */
-    back: "If this wallet had more accounts before, Add account brings back each one with its balance.",
+    /** In Settings ▸ Wallets, under a wallet restored from its phrase that has no further accounts here. "Add
+     * account" is the button. */
+    back: "Accounts this wallet had before don't come back by themselves. Add account brings them back one by one.",
+    /** In the sheet, under the text above, when the chosen wallet was restored from its phrase. */
+    earlier: "This may bring back an account the wallet had before, with its balance once it has synced. Its name doesn't come back. An empty account doesn't mean there are no more: add them one by one.",
     /** Under the text above. Other apps given the phrase show the first account only. */
     otherApps: "Other wallet apps show only the first account of a recovery phrase.",
     /** The choice of the wallet the account is added to, when there are several. */
@@ -20,8 +22,10 @@ export const accounts = {
     submit: "Add account",
     /** After it was added; `name` is "Account 2" or the user's name for it. */
     added: "{name} was added",
-    /** Refused: three accounts in a row without a confirmed use, or not synced yet, as right after a restore. */
-    empty: "Your last three accounts in this wallet are empty or still syncing. Use one of them first, or wait until they are synced.",
+    /** Refused: three accounts in a row were never used. */
+    empty: "Your last three accounts in this wallet are empty. Use one of them before you add another.",
+    /** Refused: the same, but they aren't all synced (or the app is offline), so it isn't known yet whether they were used. */
+    notSynced: "Your last three accounts in this wallet aren't all synced yet, so one of them may have been used before. Keep them open and the app online until they are synced, then try again.",
     limit: "This wallet has all the accounts it can have.",
   },
   remove: {
@@ -36,9 +40,9 @@ export const accounts = {
     unknown: "Balance not known yet",
   },
   /** In the recovery phrase sheet, for a wallet with several accounts. */
-  phrase: "This recovery phrase restores every account of {wallet} in this app. After a restore, Add account brings back each one.",
+  phrase: "This recovery phrase restores every account of {wallet} in this app. After a restore, add them one by one with Add account.",
   /** On the last screen after a wallet was restored from its phrase or a file. */
-  afterRestore: "Did this wallet have more accounts? Add account in Settings ▸ Wallets brings back each one with its balance.",
+  afterRestore: "Did this wallet have more accounts? They don't come back by themselves. Bring them back one by one with Add account in Settings ▸ Wallets.",
   /** Before sending from one of the user's accounts to another of the same wallet. */
   linked: "Both accounts are yours. Unless you send from Shielded, anyone can see this payment, and it ties the two accounts together.",
 } as const satisfies Tree;

@@ -1278,6 +1278,15 @@ export function importWallet(mnemonic: string, bip39Passphrase: string | null, o
 }
 
 /**
+ * Adds a wallet's next account, a wallet of its own whose seed comes from the wallet's recovery
+ * phrase (docs/design/ACCOUNTS.md): one removed before comes back at its number. Needs the
+ * unlocked wallet, as adding one does. Returns its wallet id.
+ */
+export function addAccount(walletId: string, name: string | null): Promise<string> {
+  return invoke<string>("add_account", { walletId, name });
+}
+
+/**
  * `path` is the account's on the device, such as `m/44'/5'/1'`; `null` the first Dash account's.
  */
 export function trezorAccount(operationId: string, path: string | null): Promise<TrezorAccount> {
@@ -1329,11 +1338,6 @@ export function importWatchOnly(xpub: string, options: WatchOnlyOptions): Promis
  */
 export function removeWallet(walletId: string, grantId: string): Promise<null> {
   return invoke<null>("remove_wallet", { walletId, grantId });
-}
-
-/** Adds a wallet's next account. Returns its wallet id. */
-export function addAccount(walletId: string, name: string | null): Promise<string> {
-  return invoke<string>("add_account", { walletId, name });
 }
 
 /**
@@ -6072,6 +6076,7 @@ export type CommandArgs = {
   wallet_scan_height: { walletId: string };
   create_wallet: { wordCount: number };
   import_wallet: { mnemonic: string; bip39Passphrase: string | null; options: ImportOptions };
+  add_account: { walletId: string; name: string | null };
   trezor_account: { operationId: string; path: string | null };
   trezor_prompt: { operationId: string };
   trezor_cancel: { operationId: string };
@@ -6082,7 +6087,6 @@ export type CommandArgs = {
   trezor_sign_message: { walletId: string; address: string; message: string; grantId: string; operationId: string };
   import_watch_only: { xpub: string; options: WatchOnlyOptions };
   remove_wallet: { walletId: string; grantId: string };
-  add_account: { walletId: string; name: string | null };
   rename_wallet: { walletId: string; name: string };
   wallet_load_states: {  };
   load_wallet: { walletId: string };
@@ -6742,6 +6746,7 @@ export type CommandResults = {
   wallet_scan_height: number | null;
   create_wallet: CreatedWallet;
   import_wallet: string;
+  add_account: string;
   trezor_account: TrezorAccount;
   trezor_prompt: TrezorPrompt | null;
   trezor_cancel: boolean;
@@ -6752,7 +6757,6 @@ export type CommandResults = {
   trezor_sign_message: string;
   import_watch_only: string;
   remove_wallet: null;
-  add_account: string;
   rename_wallet: null;
   wallet_load_states: Array<WalletLoadStatus>;
   load_wallet: null;
@@ -7414,6 +7418,7 @@ export const COMMANDS: Record<CommandName, string> = {
   wallet_scan_height: "wallets",
   create_wallet: "wallets",
   import_wallet: "wallets",
+  add_account: "wallets",
   trezor_account: "wallets",
   trezor_prompt: "wallets",
   trezor_cancel: "wallets",
@@ -7424,7 +7429,6 @@ export const COMMANDS: Record<CommandName, string> = {
   trezor_sign_message: "wallets",
   import_watch_only: "wallets",
   remove_wallet: "wallets",
-  add_account: "wallets",
   rename_wallet: "wallets",
   wallet_load_states: "wallets",
   load_wallet: "wallets",
@@ -8073,6 +8077,7 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "wallet_already_exists",
   "no_accounts",
   "empty_accounts",
+  "accounts_not_synced",
   "account_limit",
   "account_closed",
   "wallet",
