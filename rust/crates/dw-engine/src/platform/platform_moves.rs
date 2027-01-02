@@ -18,10 +18,11 @@
 //!
 //! **Activity.** platform-wallet keeps balances, not transfers. Each read
 //! compares the proved balances with the baseline the last read stored, at
-//! its proof height (a read older than the baseline decides nothing), and
-//! records a row for each address whose balance rose (`incoming`) or fell
-//! (`outgoing`). On a restored/imported wallet (neither `created_here` nor
-//! `generated_here`),
+//! its proof height (a read older than the baseline decides nothing; on a
+//! test network that was [`started_over`] it is the new baseline, and the moves
+//! done before it no longer say which nonces are used), and records a row for
+//! each address whose balance rose (`incoming`) or fell (`outgoing`). On a
+//! restored/imported wallet (neither `created_here` nor `generated_here`),
 //! the first read without a baseline seeds the current balances silently
 //! without emitting `incoming` rows, so pre-existing balances are never
 //! stamped with the sync time (deferring while a funded address is held).
@@ -146,6 +147,7 @@ use super::platform_addresses::{
 };
 use super::registration_flow::parse_identity;
 use super::requests::{leased, write_permit};
+use super::shielded::move_progress::while_checked;
 use super::shielded_pool;
 use super::signers::{VaultIdentitySigner, VaultPlatformAddressSigner};
 use super::trust::{self, Rule5};
@@ -405,7 +407,8 @@ pub(crate) struct MoveInput {
     pub(crate) nonce: u32,
     /// What the move withdraws from it.
     pub(crate) credits: u64,
-    /// Its proved balance when the move was planned.
+    /// Its proved balance when the move was planned; 0 when that is not known, as
+    /// no move is planned on nothing.
     #[serde(default)]
     pub(crate) before: u64,
     /// The fee is deducted from it.
@@ -423,6 +426,8 @@ pub(crate) struct MoveInput {
 pub(crate) struct Seen {
     pub(crate) height: u64,
     pub(crate) at: BTreeMap<String, Option<(u32, u64)>>,
+    /// Verified as a payment to a contact needs it ([`payouts_gated`]).
+    pub(crate) strict: bool,
 }
 
 impl Seen {
@@ -1552,7 +1557,7 @@ impl MoveRecord {
             && self.cancel_of.is_none()
             && self.to == to
             && match amount {
-                WithdrawAmount::All => self.fee_from_output,
+                WithdrawAmount::All | WithdrawAmount::QuotedAll { .. } => self.fee_from_output,
                 WithdrawAmount::Credits { credits } => {
                     !self.fee_from_output
                         && self.inputs.iter().map(|i| i.credits).sum::<u64>() == credits
@@ -1607,6 +1612,12 @@ impl MoveRecord {
         (moves.iter())
             .filter(|m| m.cancel_of.as_deref() == Some(self.id.as_str()) && m.holds())
             .max_by_key(|m| (m.at, m.id.clone()))
+    }
+
+    /// Whether it was done on a test network before that was started over: it
+    /// says nothing of what happened on this one.
+    pub(crate) fn on_old_chain(&self) -> bool {
+        self.seen_at == Some(OLD_CHAIN)
     }
 
     /// Its inputs at their signed nonces: two moves with one key cannot
@@ -1673,6 +1684,16 @@ impl MoveRecord {
         let fee = self.fee_taken.unwrap_or(self.fee_credits);
         for input in &mut self.inputs {
             input.unseen = input.credits + if input.fee_source { fee } else { 0 };
+        }
+    }
+
+    /// The done move's fee and its group's debit are not known, as the balances
+    /// read with it did not verify. What its inputs fell by stays that read's: the
+    /// same read explains the fall it shows.
+    fn debit_unknown(&mut self) {
+        self.fee_taken = None;
+        if let Some(group) = &mut self.group {
+            group.debit = None;
         }
     }
 
@@ -1862,7 +1883,9 @@ pub(crate) fn settle_with(moves: &mut [MoveRecord], seen: &Seen, exits: &Exits) 
         changed.extend(group);
     }
     for (i, m) in moves.iter_mut().enumerate() {
-        if !m.holds() {
+        // A payout's group has a way out only once a verified read shows its
+        // nonces unused.
+        if !m.holds() || (!seen.strict && paying.contains(&m.key())) {
             continue;
         }
         match m.seen_at {
@@ -1931,9 +1954,20 @@ pub(crate) fn payout_document(record: &MoveRecord, network: Network) -> Option<S
     withdrawal_id(record, network).map(|id| hex::encode(id.to_buffer()))
 }
 
-/// A restored payout's document `id` (hex) read under rule 5: `Some(true)`
-/// once Platform proves it, else `None` (absence proves nothing without
-/// the nonce it was signed at).
+/// Whether an answer that settles a move must be verified under `rule`: also
+/// when the session can't say.
+fn gated(session: &NetworkSession, rule: Rule5) -> bool {
+    rule == Rule5::Enforce && (session.live()).map_or(true, |l| l.provenance.fallback_used())
+}
+
+/// [`gated`] for what settles a payment to a contact, as its payee is.
+fn payouts_gated(session: &NetworkSession) -> bool {
+    gated(session, session.trust.strict_rule_5())
+}
+
+/// A restored payout's document `id` (hex), verified ([`payouts_gated`]):
+/// `Some(true)` once Platform proves it, else `None` (absence proves nothing
+/// without the nonce it was signed at).
 pub(crate) async fn restored_payout(
     session: &NetworkSession,
     net: &impl MoveNet,
@@ -1941,10 +1975,8 @@ pub(crate) async fn restored_payout(
 ) -> Option<bool> {
     let bytes: [u8; 32] = hex::decode(id).ok()?.try_into().ok()?;
     let id = dpp::prelude::Identifier::from(bytes);
-    let provenance = session.live().ok().map(|l| l.provenance);
     let (read, tally) = trust::scoped(net.withdrawal(id)).await;
-    let gated = session.trust.rule_5() == Rule5::Enforce
-        && provenance.as_ref().is_some_and(|p| p.fallback_used());
+    let gated = payouts_gated(session);
     match read {
         Ok((true, _)) if !gated || tally.verified() => Some(true),
         Ok(_) => None,
@@ -1957,9 +1989,10 @@ pub(crate) async fn restored_payout(
 
 /// The documents [`settle_payouts`] needs at `seen`: those of every member
 /// of a holding payout's group with a nonce `seen` shows taken. A read that
-/// fails or does not verify under rule 5 adds nothing, nor does an absence
-/// older than `seen`; a document present is final (the withdrawals
-/// contract owns it, so no user removes it).
+/// fails or does not verify ([`payouts_gated`]) adds nothing, nor does an
+/// absence older than `seen` or beside a `seen` that did not verify. A
+/// document present is final (the withdrawals contract owns it, so no user
+/// removes it).
 async fn documents(
     session: &NetworkSession,
     net: &impl MoveNet,
@@ -1967,7 +2000,6 @@ async fn documents(
     seen: &Seen,
 ) -> Documents {
     let network = session.vault.network();
-    let provenance = session.live().ok().map(|l| l.provenance);
     let mut docs = Documents::new();
     for key in paying_keys(moves) {
         let group = (moves.iter()).filter(|m| m.holds() && m.key() == key);
@@ -1982,11 +2014,10 @@ async fn documents(
         }
         for (id, members) in by_document {
             let (read, tally) = trust::scoped(net.withdrawal(id)).await;
-            let gated = session.trust.rule_5() == Rule5::Enforce
-                && provenance.as_ref().is_some_and(|p| p.fallback_used());
+            let gated = payouts_gated(session);
             match read {
                 Ok(_) if gated && !tally.verified() => {}
-                Ok((present, height)) if present || height >= seen.height => {
+                Ok((present, height)) if present || (seen.strict && height >= seen.height) => {
                     docs.extend(members.into_iter().map(|id| (id.clone(), present)));
                 }
                 Ok(_) => {}
@@ -2083,6 +2114,9 @@ pub(crate) fn settle_payouts(
             if unknown_winner.is_some() && present.contains(&i) {
                 moves[i].unattributed = true;
             }
+            if !seen.strict && moves[i].state == PlatformActivityState::Done {
+                moves[i].debit_unknown();
+            }
         }
         changed.extend(group);
     }
@@ -2097,6 +2131,59 @@ pub(crate) type Snapshot = BTreeMap<String, u64>;
 pub(crate) struct Baseline {
     pub(crate) height: u64,
     pub(crate) balances: Snapshot,
+}
+
+/// How far below the last read a read of the same chain cannot be: the SDK
+/// refuses a proof whose block is more than 31 minutes old (rs-sdk `sdk.rs`,
+/// `DEFAULT_METADATA_TIME_TOLERANCE_MS`), fewer blocks than these.
+const RESTART_BLOCKS: u64 = 2_000;
+
+/// [`MoveRecord::seen_at`] of a move done on a test network before it was
+/// started over.
+const OLD_CHAIN: u64 = u64::MAX;
+
+/// Whether `seen`, after a read at the height `last`, can only be of a test
+/// network that was started over: verified, far below it, with a nonce a done move
+/// used free again. Mainnet never is. A chain that has grown to near the old height
+/// is not told from the old one.
+fn restarted(network: Network, last: u64, moves: &[MoveRecord], seen: &Seen) -> bool {
+    network != Network::Mainnet
+        && seen.strict
+        && seen.height.saturating_add(RESTART_BLOCKS) < last
+        && behind(moves, seen).is_err()
+}
+
+/// Whether `moves` hold one of a test network before it was [`started_over`] that
+/// took `nonce` of `address`. One that does was recorded here, so what this wallet
+/// planned on its successor was too.
+fn took_on_old_chain(moves: &[MoveRecord], address: &str, nonce: u32) -> bool {
+    (moves.iter())
+        .filter(|m| m.on_old_chain())
+        .flat_map(|m| &m.inputs)
+        .any(|i| i.address == address && i.nonce == nonce)
+}
+
+/// Whether the network was [`restarted`] since the baseline: `seen` says so, and
+/// so does a second read, of another node.
+async fn started_over(
+    session: &NetworkSession,
+    net: &impl MoveNet,
+    wallet: WalletId,
+    (store, moves): (&Store, &[MoveRecord]),
+    (pool, seen): (&BTreeMap<PlatformAddress, DerivationPath>, &Seen),
+) -> Result<bool, PlatformError> {
+    let network = session.vault.network();
+    if network == Network::Mainnet {
+        return Ok(false);
+    }
+    let Some(last) = store.baseline().await?.map(|b| b.height) else {
+        return Ok(false);
+    };
+    if !restarted(network, last, moves, seen) {
+        return Ok(false);
+    }
+    let again = read(session, net, wallet, covered(pool, moves), None).await;
+    Ok(again.is_ok_and(|again| restarted(network, last, moves, &again)))
 }
 
 /// How long after a move an address waits for a pending fund, or a proof
@@ -2173,6 +2260,9 @@ impl Fall {
     /// The fall the balances show of an address that holds `is`, `arrived` of
     /// it applied funds', `off` by what at most, if the moves can have taken it.
     fn shown(&self, is: u64, arrived: u64, off: u64) -> Option<u64> {
+        if self.first.1 == 0 {
+            return None;
+        }
         let can = self.least.saturating_sub(off)..=self.most.saturating_add(off);
         (self.first.1.saturating_add(arrived).checked_sub(is)).filter(|shown| can.contains(shown))
     }
@@ -2484,6 +2574,14 @@ impl Plan {
                     && self.inputs.get(&self.fee_source) == other.inputs.get(&other.fee_source)))
     }
 
+    /// Whether `other` comes to what this plan showed: what is given, the
+    /// most it may take and the fee. Which addresses give it is no figure of
+    /// a review.
+    fn comes_to(&self, other: &Plan) -> bool {
+        let shown = |p: &Plan| (p.credits(), p.may_lose(), p.fee);
+        shown(self) == shown(other)
+    }
+
     fn fee_strategy(&self) -> AddressFundsFeeStrategy {
         if self.fee_from_output {
             return vec![AddressFundsFeeStrategyStep::ReduceOutput(0)];
@@ -2544,7 +2642,7 @@ pub(crate) fn plan(
         return Err(least);
     };
     let want = match amount {
-        WithdrawAmount::All => {
+        WithdrawAmount::All | WithdrawAmount::QuotedAll { .. } => {
             let all = (candidates.iter().map(|(_, c)| *c).sum::<u64>())
                 .saturating_sub(limits.keep(candidates.len()));
             if all < limits.min {
@@ -2859,16 +2957,26 @@ fn exit_possible(
 
 /// A read behind one this wallet already settled on: an input's nonce
 /// below one a done record signed. Planning on it would sign a nonce
-/// Platform already took, and the next read would show it "reached".
+/// Platform already took, and the next read would show it "reached". A move
+/// of an [`OLD_CHAIN`] says nothing of this one's nonces.
 fn behind(moves: &[MoveRecord], seen: &Seen) -> Result<(), PlatformError> {
     let stale = (moves.iter())
-        .filter(|m| m.state == PlatformActivityState::Done)
+        .filter(|m| m.state == PlatformActivityState::Done && !m.on_old_chain())
         .flat_map(|m| &m.inputs)
         .any(|i| seen.nonce(&i.address).is_some_and(|n| n < i.nonce));
     if stale {
         return Err(PlatformError::Unavailable);
     }
     Ok(())
+}
+
+/// A payment to a contact is planned on balances verified as its payee is: its
+/// fee is what they fall by.
+fn payout_verified(seen: &Seen) -> Result<(), PlatformError> {
+    if seen.strict {
+        return Ok(());
+    }
+    Err(Refusal::Unverified.platform())
 }
 
 /// An input-0 plan's refusal as the quote returns it.
@@ -3283,8 +3391,7 @@ async fn exits(
             continue;
         };
         let (read, tally) = trust::scoped(net.withdrawal_document(id)).await;
-        let gated = session.trust.rule_5() == Rule5::Enforce
-            && session.live().is_ok_and(|l| l.provenance.fallback_used());
+        let gated = gated(session, session.trust.rule_5());
         match read {
             Ok(_) if gated && !tally.verified() => {
                 tracing::info!(id = %exit.id, "an exit's document read was unverified");
@@ -3408,31 +3515,31 @@ async fn read_at_one_height(
 }
 
 /// `addresses` read once (module doc, Reads), converted for `network`. With
-/// `wait`, rule 5 applies: under an enforcing mode with the fallback latch
-/// set, the read repeats until its proofs used only SPV-verified quorum
-/// keys, within the gate's wait. Without, an unverified read is refused at
-/// once.
+/// `deadline`, rule 5 applies: under an enforcing mode with the fallback
+/// latch set, the read repeats until its proofs used only SPV-verified
+/// quorum keys, until then. Without, an unverified read is refused at once.
 async fn read(
     session: &NetworkSession,
     net: &impl MoveNet,
     wallet: WalletId,
     addresses: BTreeSet<PlatformAddress>,
-    wait: bool,
+    deadline: Option<tokio::time::Instant>,
 ) -> Result<Seen, PlatformError> {
     let network = session.vault.network();
     let provenance = session.live()?.provenance;
     let waits = session.platform.money_gate.waits();
-    let deadline = tokio::time::Instant::now() + waits.wait;
     let batches = read_batches(addresses, &published_fallbacks(session, wallet).await?);
-    let (height, infos) = loop {
+    let ((height, infos), strict) = loop {
         let (read, tally) = trust::scoped(read_at_one_height(net, &batches)).await;
         let read = read?;
         // Sampled after the read: the read itself may set the latch.
-        let gated = session.trust.rule_5() == Rule5::Enforce && provenance.fallback_used();
+        let used = provenance.fallback_used();
+        let gated = session.trust.rule_5() == Rule5::Enforce && used;
         if !gated || tally.verified() {
-            break read;
+            let payouts_gated = session.trust.strict_rule_5() == Rule5::Enforce && used;
+            break (read, !payouts_gated || tally.verified());
         }
-        if !wait || tokio::time::Instant::now() + waits.retry >= deadline {
+        if deadline.is_none_or(|end| tokio::time::Instant::now() + waits.retry >= end) {
             return Err(Refusal::Unverified.platform());
         }
         tokio::time::sleep(waits.retry).await;
@@ -3442,7 +3549,27 @@ async fn read(
         at: (infos.into_iter())
             .map(|(a, i)| (bech32m(&a, network), i))
             .collect(),
+        strict,
     })
+}
+
+/// [`read`] of `addresses` for a plan, under rule 5: once more when
+/// it is [`behind`]. One node a block or two late is common and the SDK asks
+/// another each time (#643); a second read behind is the caller's to refuse.
+/// Both share rule 5's one wait.
+async fn read_to_plan(
+    session: &NetworkSession,
+    net: &impl MoveNet,
+    wallet: WalletId,
+    addresses: BTreeSet<PlatformAddress>,
+    moves: &[MoveRecord],
+) -> Result<Seen, PlatformError> {
+    let deadline = Some(tokio::time::Instant::now() + session.platform.money_gate.waits().wait);
+    let seen = read(session, net, wallet, addresses.clone(), deadline).await?;
+    if behind(moves, &seen).is_ok() {
+        return Ok(seen);
+    }
+    read(session, net, wallet, addresses, deadline).await
 }
 
 /// One wallet's moves and activity reads, one at a time.
@@ -3518,6 +3645,13 @@ impl Store {
             .collect())
     }
 
+    /// Whether the move `id` has a record, also one that can't be read.
+    async fn has_move(&self, id: &str) -> Result<bool, PlatformError> {
+        let key = format!("{MOVE_PREFIX}{id}");
+        self.blocking(move |db, scope| db.setting(scope, &key).map(|v| v.is_some()))
+            .await
+    }
+
     async fn delete(&self, key: String) -> Result<(), PlatformError> {
         self.blocking(move |db, scope| db.set_setting_durable(scope, &key, None))
             .await
@@ -3568,8 +3702,10 @@ impl Store {
     }
 
     /// Whether this wallet's phrase was made on this device
-    /// (`Origin::CreatedHere`, `Origin::Generated`).
-    async fn created_here(&self) -> Result<bool, PlatformError> {
+    /// (`Origin::CreatedHere`, `Origin::Generated`). Only the first read of the
+    /// Platform addresses asks this: the search for an identity goes by
+    /// `CREATED_HERE_KEY` alone.
+    async fn phrase_made_here(&self) -> Result<bool, PlatformError> {
         self.blocking(|db, scope| {
             Ok(db
                 .setting(scope, super::bringup::CREATED_HERE_KEY)?
@@ -3582,7 +3718,7 @@ impl Store {
     /// Whether the next read is a restored wallet's first: what the
     /// addresses hold then is its baseline, and no incoming payment.
     async fn seeds_silently(&self, baseline: Option<&Baseline>) -> Result<bool, PlatformError> {
-        Ok(baseline.is_none() && !self.created_here().await?)
+        Ok(baseline.is_none() && !self.phrase_made_here().await?)
     }
 
     async fn funds(&self) -> Result<Vec<FundRecord>, PlatformError> {
@@ -3721,10 +3857,57 @@ async fn cached(wallet: &PlatformWallet) -> BTreeMap<PlatformAddress, u64> {
     .collect()
 }
 
-/// The payment account's addresses and their DIP-17 paths.
+/// The payment account's addresses and their DIP-17 paths: those its pool has
+/// derived, and those the library loaded a balance of from disk that lie past
+/// it, derived first. The library's own selection takes both
+/// (`candidate_address_set`), so a reopened wallet can spend from an address no
+/// sync has derived again yet (#588). One with credits is marked used, derived or
+/// not before, so Receive passes over it; a stored zero says nothing of that, as
+/// the library keeps one for every address it looked at. Balances and nonces are
+/// never read from here: every plan takes them from its proof.
 pub(crate) async fn pool(
     wallet: &PlatformWallet,
 ) -> Result<BTreeMap<PlatformAddress, DerivationPath>, PlatformError> {
+    let account = loaded_account(wallet).await?;
+    if account.missing.is_empty() && account.unmarked.is_empty() {
+        return Ok(account.derived);
+    }
+    let found = search(wallet, account.missing.keys().copied().collect()).await?;
+    let used: BTreeSet<u32> = (found.iter())
+        .filter(|(address, _)| account.missing[address] > 0)
+        .map(|(_, index)| *index)
+        .chain(account.unmarked)
+        .collect();
+    if found.is_empty() && used.is_empty() {
+        return Ok(account.derived);
+    }
+    // The pool may have grown since: it is taken as it is now, and an index names
+    // the same address in it.
+    with_payment_pool(wallet, |pool, source| {
+        if let Some(deepest) = found.values().max() {
+            let next = pool.highest_generated().map_or(0, |h| h + 1);
+            (pool.generate_addresses((deepest + 1).saturating_sub(next), source)).map_err(|e| {
+                PlatformError::Internal {
+                    detail: e.to_string(),
+                }
+            })?;
+        }
+        (used.into_iter()).try_for_each(|index| mark_index_used(pool, index))
+    })
+    .await?;
+    Ok(loaded_account(wallet).await?.derived)
+}
+
+/// What [`pool`] finds in the payment account.
+struct LoadedAccount {
+    derived: BTreeMap<PlatformAddress, DerivationPath>,
+    /// The stored balance of each address not derived.
+    missing: BTreeMap<PlatformAddress, u64>,
+    /// The derived ones with credits and still free to hand out.
+    unmarked: BTreeSet<u32>,
+}
+
+async fn loaded_account(wallet: &PlatformWallet) -> Result<LoadedAccount, PlatformError> {
     let wm = wallet.wallet_manager().read().await;
     let info = wm
         .get_wallet_info(&wallet.wallet_id())
@@ -3735,12 +3918,110 @@ pub(crate) async fn pool(
         .ok_or_else(|| PlatformError::Internal {
             detail: "the wallet has no Platform payment account".into(),
         })?;
-    Ok((account.addresses.addresses().values())
-        .filter_map(|a| {
-            let p2pkh = PlatformP2PKHAddress::from_address(&a.address).ok()?;
-            Some((PlatformAddress::P2pkh(p2pkh.to_bytes()), a.path.clone()))
-        })
-        .collect())
+    let mut missing: BTreeMap<PlatformAddress, u64> = (account.address_balances.iter())
+        .map(|(a, credits)| (PlatformAddress::P2pkh(a.to_bytes()), *credits))
+        .collect();
+    let (mut derived, mut unmarked) = (BTreeMap::new(), BTreeSet::new());
+    for (index, info) in account.addresses.addresses() {
+        let Ok(p2pkh) = PlatformP2PKHAddress::from_address(&info.address) else {
+            continue;
+        };
+        let address = PlatformAddress::P2pkh(p2pkh.to_bytes());
+        if missing.remove(&address).is_some_and(|credits| credits > 0) && info.is_available() {
+            unmarked.insert(*index);
+        }
+        derived.insert(address, info.path.clone());
+    }
+    Ok(LoadedAccount {
+        derived,
+        missing,
+        unmarked,
+    })
+}
+
+/// How far each address [`search`] did not find was looked for. An account's
+/// addresses never change, so nothing is derived for it again until the pool has
+/// grown past that.
+static NOT_FOUND: std::sync::Mutex<BTreeMap<WalletAddress, u32>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// An address looked for in a wallet of a network.
+type WalletAddress = (Network, [u8; 32], PlatformAddress);
+
+/// Moves the addresses `pool` holds from index `from` on out of `missing` into
+/// `found`, with their indices.
+fn take_found(
+    pool: &key_wallet::managed_account::address_pool::AddressPool,
+    from: u32,
+    missing: &mut BTreeSet<PlatformAddress>,
+    found: &mut BTreeMap<PlatformAddress, u32>,
+) {
+    for (index, info) in pool.addresses().range(from..) {
+        if let Ok(address) = PlatformAddress::try_from(info.address.clone())
+            && missing.remove(&address)
+        {
+            found.insert(address, *index);
+        }
+    }
+}
+
+/// The indices of `missing` past what the payment account has derived, on a copy
+/// of its pool and off the wallet's lock: round after round of
+/// [`SEARCH_WINDOW`](crate::restore::SEARCH_WINDOW) while each finds one. The
+/// rest are said in the log, and the account goes on without them.
+async fn search(
+    wallet: &PlatformWallet,
+    mut missing: BTreeSet<PlatformAddress>,
+) -> Result<BTreeMap<PlatformAddress, u32>, PlatformError> {
+    use crate::restore::SEARCH_WINDOW;
+    let id = wallet.wallet_id();
+    let (mut ahead, source) =
+        with_payment_pool(wallet, |pool, source| Ok((pool.clone(), source.clone()))).await?;
+    let (network, next) = (
+        ahead.network(),
+        ahead.highest_generated().map_or(0, |h| h + 1),
+    );
+    // The pool may have derived some since they were missing from it.
+    let mut found = BTreeMap::new();
+    take_found(&ahead, 0, &mut missing, &mut found);
+    let searched = {
+        let known = NOT_FOUND.lock().unwrap_or_else(|e| e.into_inner());
+        let far =
+            |a| (known.get(&(network, id, a))).is_some_and(|end| *end >= next + SEARCH_WINDOW);
+        missing.iter().all(|a| far(*a))
+    };
+    if searched {
+        return Ok(found);
+    }
+    let (found, missing, end) = tokio::task::spawn_blocking(move || {
+        let mut end = next;
+        loop {
+            ahead.generate_addresses(SEARCH_WINDOW, &source)?;
+            let before = found.len();
+            take_found(&ahead, end, &mut missing, &mut found);
+            end += SEARCH_WINDOW;
+            if missing.is_empty() || found.len() == before {
+                return Ok::<_, key_wallet::Error>((found, missing, end));
+            }
+        }
+    })
+    .await
+    .map_err(|e| PlatformError::Internal {
+        detail: e.to_string(),
+    })?
+    .map_err(|e| PlatformError::Internal {
+        detail: e.to_string(),
+    })?;
+    if !missing.is_empty() {
+        tracing::warn!(
+            lost = missing.len(),
+            end,
+            "addresses with a stored balance are not this account's as far as it was searched"
+        );
+        let mut known = NOT_FOUND.lock().unwrap_or_else(|e| e.into_inner());
+        known.extend(missing.into_iter().map(|a| ((network, id, a), end)));
+    }
+    Ok(found)
 }
 
 /// `DashPay::platform_addresses`: the cached balances; `movable_credits`
@@ -3830,7 +4111,8 @@ pub(crate) async fn sync(
 
 /// Settles `moves` against `seen` and records the activity it shows, all
 /// in one durable write (module doc), the addresses of `held_funds` not
-/// compared. Whether anything changed.
+/// compared. `over`: the network was [`started_over`] since the baseline.
+/// Whether anything changed.
 async fn observe(
     store: &Store,
     (moves, funds, shielded): (
@@ -3840,13 +4122,33 @@ async fn observe(
     ),
     held_funds: BTreeSet<String>,
     (seen, exits, docs): (&Seen, &Exits, &Documents),
+    over: bool,
 ) -> Result<bool, PlatformError> {
     let before = moves.to_vec();
     let funds_before = funds.to_vec();
     let shielded_before = shielded.to_vec();
+    let mut baseline = store.baseline().await?;
+    if over {
+        baseline = None;
+        for m in moves.iter_mut() {
+            // One made on the new chain already has its nonces used there.
+            let old = (m.inputs.iter()).any(|i| seen.nonce(&i.address).is_none_or(|n| n < i.nonce));
+            let done = m.state == PlatformActivityState::Done;
+            if done && old {
+                m.seen_at = Some(OLD_CHAIN);
+            }
+            for input in &mut m.inputs {
+                if done && old {
+                    input.unseen = 0;
+                } else if !done {
+                    // What it held on the old chain says nothing of this one.
+                    input.before = 0;
+                }
+            }
+        }
+    }
     settle_with(moves, seen, exits);
     settle_payouts(moves, seen, docs);
-    let baseline = store.baseline().await?;
     let seed_silently = store.seeds_silently(baseline.as_ref()).await?;
     let mut writes = Vec::new();
     let mut rows = 0;
@@ -4040,6 +4342,9 @@ async fn observe(
             }
         }
     }
+    if over && !writes.iter().any(|(key, _)| key == BASELINE_KEY) {
+        writes.push((BASELINE_KEY.to_owned(), None));
+    }
     let mut changed = rows > 0 || seeded;
     for (m, was) in moves.iter().zip(&before) {
         if m != was {
@@ -4096,7 +4401,9 @@ pub(crate) async fn proved_read(
     let network = session.vault.network();
     let pool = pool(wallet).await?;
     let moves = Store::of(session, wallet_id)?.moves().await?;
-    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
+    let seen = read_to_plan(session, net, wallet_id, covered(&pool, &moves), &moves).await?;
+    // As the registration will refuse it (#643).
+    behind(&moves, &seen)?;
     if let Some(m) = (moves.iter()).find(|m| m.holds() && !m.reached(&seen)) {
         return Err(CreditsError::MovePending { id: m.id.clone() });
     }
@@ -4190,7 +4497,11 @@ async fn activity_with(
     let completed = reconcile(&store, &mut funds, &ev, &held).await?;
     let (mut shielded, settled) = from_shielded(session, wallet_id, &store).await?;
     let pool = pool(wallet).await?;
-    let reading = read(session, net, wallet_id, covered(&pool, &moves), false);
+    let reading = async {
+        let seen = read(session, net, wallet_id, covered(&pool, &moves), None).await?;
+        let over = started_over(session, net, wallet_id, (&store, &moves), (&pool, &seen)).await;
+        Ok::<_, PlatformError>((seen, over))
+    };
     let ends_at_close = ends_at_close
         && !unsettled(&moves, &funds, &shielded)
         && !store
@@ -4208,11 +4519,12 @@ async fn activity_with(
         reading.await
     };
     let observed = match seen {
-        Ok(seen) => {
+        Ok((seen, over)) => {
+            let over = over?;
             let exits = exits(session, net, &moves, &seen).await;
             let docs = documents(session, net, &moves, &seen).await;
             let records = (&mut moves[..], &mut funds[..], &mut shielded[..]);
-            observe(&store, records, held, (&seen, &exits, &docs)).await?
+            observe(&store, records, held, (&seen, &exits, &docs), over).await?
         }
         Err(e) => {
             // Nothing is known: what is stored stands.
@@ -4517,6 +4829,20 @@ pub(super) fn sends_active(version: &PlatformVersion) -> Result<(), PlatformErro
     Ok(())
 }
 
+/// Settles `moves` in memory by `seen` and the evidence read for it, as
+/// [`observe`] does before it stores them.
+async fn settle_by_evidence(
+    session: &NetworkSession,
+    net: &impl MoveNet,
+    moves: &mut [MoveRecord],
+    seen: &Seen,
+) {
+    let evidence = exits(session, net, moves, seen).await;
+    let docs = documents(session, net, moves, seen).await;
+    settle_with(moves, seen, &evidence);
+    settle_payouts(moves, seen, &docs);
+}
+
 /// `DashPay::move_to_core_quote`.
 pub(crate) async fn quote(
     net: &impl MoveNet,
@@ -4526,14 +4852,19 @@ pub(crate) async fn quote(
     amount: WithdrawAmount,
 ) -> Result<MoveToCoreQuote, CreditsError> {
     let network = session.vault.network();
-    let moves = Store::of(session, wallet_id)?.moves().await?;
+    let mut moves = Store::of(session, wallet_id)?.moves().await?;
     held_exit_open_for(session, network, &moves)?;
     sends_active(net.sends_version().await)?;
     let pool = pool(wallet).await?;
-    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
+    let seen = read_to_plan(session, net, wallet_id, covered(&pool, &moves), &moves).await?;
+    // As the move will decide: settled by this read and its evidence, so a
+    // record proved unexecuted offers its exit with no Activity read before.
+    settle_by_evidence(session, net, &mut moves, &seen).await;
     if !(moves.iter()).any(|m| m.holds() && !m.reached(&seen)) {
         address_sends_open_for(session, network)?;
     }
+    // As the move will refuse it (#643).
+    behind(&moves, &seen)?;
     // A move, send, cancel, contact payment, top-up or registration's create
     // not settled: the move beside it takes exactly its inputs (C-routes
     // C3-9, #762, #1006), as `run` plans it, so Confirm shows that move; one
@@ -4665,10 +4996,12 @@ pub(crate) async fn cancel_quote(
     let moves = Store::of(session, wallet_id)?.moves().await?;
     new_cancel_open_for(session, network, &moves, of)?;
     let pool = pool(wallet).await?;
-    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
+    let seen = read_to_plan(session, net, wallet_id, covered(&pool, &moves), &moves).await?;
     let held = (moves.iter())
         .find(|m| m.id == of && m.kind.withdraws() && m.holds() && !m.reached(&seen))
         .ok_or(CreditsError::QuoteChanged)?;
+    // As the cancel will refuse it (#643).
+    behind(&moves, &seen)?;
     // As the cancel will decide: nothing pending, and it follows only
     // withdrawals at that key.
     if let Some(p) = (moves.iter()).find(|m| m.state == PlatformActivityState::Pending) {
@@ -4787,7 +5120,10 @@ pub(crate) async fn contact_quote(
     let network = session.vault.network();
     let pool = pool(wallet).await?;
     let moves = Store::of(session, wallet_id)?.moves().await?;
-    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
+    let seen = read_to_plan(session, net, wallet_id, covered(&pool, &moves), &moves).await?;
+    // As the payout will refuse it (#643).
+    behind(&moves, &seen)?;
+    payout_verified(&seen)?;
     if let Some(h) = (moves.iter()).find(|m| m.holds() && !m.reached(&seen)) {
         return Err(CreditsError::MovePending { id: h.id.clone() });
     }
@@ -4844,7 +5180,7 @@ pub(crate) async fn send_quote(
     let version = net.sends_version().await;
     sends_active(version)?;
     let moves = Store::of(session, wallet_id)?.moves().await?;
-    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
+    let seen = read_to_plan(session, net, wallet_id, covered(&pool, &moves), &moves).await?;
     let target = Target::Platform(address, None);
     let limits = target.limits(version)?;
     let to = bech32m(&address, network);
@@ -4857,6 +5193,11 @@ pub(crate) async fn send_quote(
         Some(id) => Some(retried(&moves, id, (&to, amount))?),
         None => moves.iter().find(|m| m.holds()),
     };
+    // As the send will refuse it (#643). A retry of a send that landed, or can
+    // no longer, is answered and never signed, whatever the read shows.
+    if held.is_none_or(MoveRecord::holds) {
+        behind(&moves, &seen)?;
+    }
     let (planned, retry_of) = match held {
         Some(h) if retry_of.is_some() || h.retried_by(&to, amount) => {
             if h.state == PlatformActivityState::Pending && !h.reached(&seen) {
@@ -4918,13 +5259,10 @@ pub(crate) async fn shield_quote(
     let network = session.vault.network();
     let pool = pool(wallet).await?;
     let mut moves = Store::of(session, wallet_id)?.moves().await?;
-    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
+    let seen = read_to_plan(session, net, wallet_id, covered(&pool, &moves), &moves).await?;
     // A shield signs no other record's terms, so any hold refuses it, as
     // the shield will decide it: settled by this read and its evidence.
-    let evidence = exits(session, net, &moves, &seen).await;
-    let docs = documents(session, net, &moves, &seen).await;
-    settle_with(&mut moves, &seen, &evidence);
-    settle_payouts(&mut moves, &seen, &docs);
+    settle_by_evidence(session, net, &mut moves, &seen).await;
     if let Some(h) = moves.iter().find(|m| m.holds()) {
         return Err(CreditsError::MovePending { id: h.id.clone() });
     }
@@ -5103,13 +5441,10 @@ pub(crate) async fn top_up_quote(
     let network = session.vault.network();
     let pool = pool(wallet).await?;
     let mut moves = Store::of(session, wallet_id)?.moves().await?;
-    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
+    let seen = read_to_plan(session, net, wallet_id, covered(&pool, &moves), &moves).await?;
     // A top-up signs no other record's terms, so any hold refuses it, as
     // the submit will decide it: settled by this read and its evidence.
-    let evidence = exits(session, net, &moves, &seen).await;
-    let docs = documents(session, net, &moves, &seen).await;
-    settle_with(&mut moves, &seen, &evidence);
-    settle_payouts(&mut moves, &seen, &docs);
+    settle_by_evidence(session, net, &mut moves, &seen).await;
     if let Some(h) = moves.iter().find(|m| m.holds()) {
         return Err(CreditsError::MovePending { id: h.id.clone() });
     }
@@ -5289,6 +5624,7 @@ fn retry_decision<'m>(
             (moves.iter())
                 .find(|m| {
                     m.state == PlatformActivityState::Done
+                        && !m.on_old_chain()
                         && m.key() == held.key()
                         && m.terms() == held.terms()
                 })
@@ -5338,7 +5674,8 @@ pub(crate) async fn run(
         .into());
     }
     let lock = wallet_lock(wallet_id);
-    let _one = lock.lock().await;
+    // The waits for an answer end with the move's check, and the lock with them.
+    let _one = (while_checked(lock.lock()).await).ok_or(PlatformError::Cancelled)?;
     let network = session.vault.network();
     let store = Store::of(session, wallet_id)?;
     let mut moves = store.moves().await?;
@@ -5347,13 +5684,17 @@ pub(crate) async fn run(
     // a read taken before it executed.
     let (mut shielded, _) = from_shielded(session, wallet_id, &store).await?;
     // Rule 5 and the one read every decision below rests on.
-    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
+    let seen = read_to_plan(session, net, wallet_id, covered(&pool, &moves), &moves);
+    let seen = (while_checked(seen).await).unwrap_or(Err(PlatformError::Cancelled))?;
     let mut funds = store.funds().await?;
     let held = fund_holds(session, wallet_id);
-    let evidence = exits(session, net, &moves, &seen).await;
-    let docs = documents(session, net, &moves, &seen).await;
+    let proofs = async {
+        let evidence = exits(session, net, &moves, &seen).await;
+        (evidence, documents(session, net, &moves, &seen).await)
+    };
+    let (evidence, docs) = (while_checked(proofs).await).ok_or(PlatformError::Cancelled)?;
     let records = (&mut moves[..], &mut funds[..], &mut shielded[..]);
-    if observe(&store, records, held, (&seen, &evidence, &docs)).await? {
+    if observe(&store, records, held, (&seen, &evidence, &docs), false).await? {
         session
             .hub
             .pump
@@ -5424,6 +5765,9 @@ pub(crate) async fn run(
     };
     // Every spend that may sign, before anything is planned (#533).
     behind(&moves, &seen)?;
+    if contact.is_some() {
+        payout_verified(&seen)?;
+    }
     let (held, planned) = match (target, named) {
         (Target::Platform(..), Some(id)) => {
             let held = (moves.iter()).find(|m| m.id == id);
@@ -5537,6 +5881,14 @@ pub(crate) async fn run(
             // A new send or a top-up signs the fee its Confirm showed or
             // nothing: the read since the quote may pick another fee source.
             if quoted.is_some_and(|q| !q.takes_fee_as(&planned)) {
+                return Err(CreditsError::QuoteChanged);
+            }
+            // Everything is planned anew here: no other figures than those
+            // that were approved, whether the balance grew or fell.
+            amount.check_quoted(planned.credits(), planned.may_lose())?;
+            if let (Target::Platform(..), WithdrawAmount::All, Some(q)) = (target, amount, quoted)
+                && !q.comes_to(&planned)
+            {
                 return Err(CreditsError::QuoteChanged);
             }
             (held, planned)
@@ -5728,9 +6080,8 @@ pub(crate) async fn run(
     let mut proved = match target {
         Target::Shielded(to) => {
             let claims = shield_claims(inputs.clone(), planned.fee);
-            let built = net
-                .prove_shield(to, planned.credits(), claims, version)
-                .await;
+            let proof = net.prove_shield(to, planned.credits(), claims, version);
+            let built = super::shielded::move_progress::proving(proof).await;
             Some(built.map_err(|e| check_refusal(e, target.kind(), version, proved_version))?)
         }
         _ => {
@@ -5927,12 +6278,9 @@ pub(crate) async fn run(
         }
         // Done only on its proved nonces, whatever the call answered.
         let signed = moves[at].inputs.iter().filter_map(|i| parse(&i.address));
-        match read(session, net, wallet_id, signed.collect(), false).await {
+        match read(session, net, wallet_id, signed.collect(), None).await {
             Ok(after) => {
-                let evidence = exits(session, net, &moves, &after).await;
-                let docs = documents(session, net, &moves, &after).await;
-                settle_with(&mut moves, &after, &evidence);
-                settle_payouts(&mut moves, &after, &docs);
+                settle_by_evidence(session, net, &mut moves, &after).await;
             }
             Err(e) => tracing::info!(id = %moves[at].id, "reading a move's nonces: {e}"),
         }
@@ -6042,6 +6390,8 @@ pub(crate) async fn next_receive(
 ) -> Result<(PlatformAddress, u32), PlatformError> {
     let _issue = session.address_issue.lock().await;
     let handed_out = retire_handed_out(session, wallet).await?;
+    // Marks the addresses with loaded credits used.
+    pool(wallet).await?;
     let key = key_wallet::account::account_collection::PlatformPaymentAccountKey {
         account: ACCOUNT,
         key_class: 0,

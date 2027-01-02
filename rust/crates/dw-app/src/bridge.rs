@@ -205,6 +205,9 @@ pub enum AppEvent {
         progress_id: u32,
         stage: MoveStage,
         status: MoveProgressStatus,
+        /// Whether `cancelMoveCheck` may still end it: nothing of it is
+        /// signed yet.
+        can_cancel: bool,
     },
     AppConnectProgress {
         network: String,
@@ -451,12 +454,14 @@ impl From<EngineEvent> for AppEvent {
                 progress_id,
                 stage,
                 status,
+                can_cancel,
             } => AppEvent::MoveProgress {
                 network: net(network),
                 wallet_id: wallet_id.to_string(),
                 progress_id,
                 stage: stage.into(),
                 status: status.into(),
+                can_cancel,
             },
             EngineEvent::AppConnectProgress {
                 network,
@@ -1209,6 +1214,7 @@ mod tests {
             tip_time: None,
             chainlock_height: None,
             connected_peers: peers,
+            peer_arrivals: peers.into(),
             caught_up,
             seconds_since_progress: None,
             stuck: false,
@@ -1561,11 +1567,13 @@ mod tests {
                 status: dw_engine::MoveProgressStatus::Failed {
                     code: "platform.unavailable".into(),
                 },
+                can_cancel: false,
             }),
             serde_json::json!({
                 "kind": "moveProgress", "network": "regtest", "walletId": wallet_id.to_string(),
                 "progressId": 42, "stage": "shieldedProof",
-                "status": { "kind": "failed", "code": "platform.unavailable" }
+                "status": { "kind": "failed", "code": "platform.unavailable" },
+                "canCancel": false
             })
         );
         assert_eq!(
@@ -1695,6 +1703,7 @@ mod tests {
                         tip_time: Some(u64::MAX),
                         chainlock_height: Some(u32::MAX),
                         connected_peers: u32::MAX,
+                        peer_arrivals: u64::MAX,
                         caught_up: true,
                         seconds_since_progress: Some(u64::MAX),
                         stuck: true,
@@ -1811,6 +1820,7 @@ mod tests {
                     status: dw_engine::MoveProgressStatus::Failed {
                         code: text(MAX_ID_BYTES),
                     },
+                    can_cancel: false,
                 },
                 EngineEvent::AppConnectProgress {
                     network: network(),

@@ -288,7 +288,7 @@ pub(crate) struct FakeWithdrawals {
     version: Mutex<&'static PlatformVersion>,
     /// The network's protocol version, which a proved read ratchets to.
     proved: &'static PlatformVersion,
-    balance: Mutex<Option<u64>>,
+    pub(crate) balance: Mutex<Option<u64>>,
     /// The identity's nonces Drive took.
     used: Mutex<BTreeSet<u64>>,
     /// The chain's height: each execution is a block.
@@ -1485,3 +1485,31 @@ fn recent_withdrawals_of_a_wallet_gone_from_the_manager_do_not_panic() {
 #[cfg(unix)]
 #[path = "withdrawal_tests/kill9.rs"]
 mod kill9;
+#[path = "withdrawal_tests/nonces.rs"]
+mod nonces;
+
+/// Everything withdrawn is signed as its quote showed it: unchanged it goes, and
+/// with more or less on the identity it is `credits.quote_changed`, nothing
+/// signed and the grant unused.
+#[test]
+fn everything_withdrawn_is_what_was_approved_or_nothing() {
+    for change in [0i64, 1, -1] {
+        let w = World::new(3 * DASH);
+        let q = w.quote(WithdrawAmount::All).unwrap();
+        let amount = WithdrawAmount::QuotedAll {
+            credits: q.credits,
+            max_credits: q.grant.max_credits,
+        };
+        let now = (3 * DASH).saturating_add_signed(change * DASH as i64);
+        *w.net.balance.lock().unwrap() = Some(now);
+        let grant = w.f.grant(q.grant.max_credits);
+        let signed = w.withdraw(amount, &grant);
+        if change == 0 {
+            assert_eq!(signed.unwrap().credits, q.credits);
+            continue;
+        }
+        assert_eq!(signed.unwrap_err().code(), "credits.quote_changed");
+        assert!(w.f.unused(&grant), "nothing redeemed");
+        assert!(w.net.sent.lock().unwrap().is_empty(), "nothing signed");
+    }
+}

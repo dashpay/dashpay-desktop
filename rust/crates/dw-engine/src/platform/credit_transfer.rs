@@ -105,8 +105,10 @@ impl TransferRules {
             available: balance,
         };
         match amount {
-            WithdrawAmount::All if max < self.min => Err(insufficient(self.min).into()),
-            WithdrawAmount::All => Ok(max),
+            WithdrawAmount::All | WithdrawAmount::QuotedAll { .. } => match max < self.min {
+                true => Err(insufficient(self.min).into()),
+                false => Ok(max),
+            },
             WithdrawAmount::Credits { credits } if credits < self.min => {
                 Err(CreditsError::WithdrawalOutOfRange { min: self.min, max })
             }
@@ -275,6 +277,7 @@ pub(crate) async fn transfer(
     let (credits, rules, identity_before) = plan(net, id, amount).await?;
     let version = net.version();
     let quote = credits + rules.fee;
+    amount.check_quoted(credits, quote)?;
     let nonces: &WithdrawalNonces = &session.withdrawal_nonces;
     let (nonce, height) = nonce_for(net, session, wallet_id, id, true).await?;
     let effect = Effect {

@@ -216,11 +216,42 @@ pub struct StuckTopUpFunding {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WithdrawAmount {
-    /// The balance less the fee reserve, in whole duffs.
+    /// The balance less the fee reserve, in whole duffs. Quote only: a move
+    /// signs it as [`Self::QuotedAll`].
     All,
     Credits {
         credits: u64,
     },
+    /// Everything, as the quote of [`Self::All`] showed it: `credits` moved,
+    /// `max_credits` its grant's cap. Planned again before the grant is spent;
+    /// when it comes to anything else, more or less, it is
+    /// `credits.quote_changed`, with nothing recorded and nothing signed.
+    QuotedAll {
+        credits: u64,
+        max_credits: u64,
+    },
+}
+
+impl WithdrawAmount {
+    /// For a call that signs: everything only as its quote showed it.
+    pub(crate) fn to_sign(self) -> Result<Self, CreditsError> {
+        match self {
+            Self::All => Err(CreditsError::QuoteChanged),
+            amount => Ok(amount),
+        }
+    }
+
+    /// Whether the plan that is about to be signed, of `credits` under a cap
+    /// of `max_credits`, is the one the quote showed.
+    pub(crate) fn check_quoted(self, credits: u64, max_credits: u64) -> Result<(), CreditsError> {
+        match self {
+            Self::QuotedAll {
+                credits: shown,
+                max_credits: cap,
+            } if (shown, cap) != (credits, max_credits) => Err(CreditsError::QuoteChanged),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// How much of the Core balance a shield or a fund moves.
@@ -551,7 +582,7 @@ impl DashPay {
             let payment = PlatformPayment::withdrawal(&identity, &to, amount)?;
             session.grant_pays(wallet_id, &grant, Some(&payment))?;
             let net = SdkWithdrawals(manager.sdk_arc());
-            let what = (to.as_str(), amount);
+            let what = (to.as_str(), amount.to_sign()?);
             withdrawal::withdraw(
                 &net,
                 &session,
@@ -594,7 +625,7 @@ impl DashPay {
         let wallet_id = self.wallet_id;
         self.on_wallet(move |session, manager, wallet| async move {
             let net = SdkWithdrawals(manager.sdk_arc());
-            let what = (to.as_str(), amount);
+            let what = (to.as_str(), amount.to_sign()?);
             let who = (wallet_id, identity.as_str());
             credit_transfer::transfer(&net, &session, &wallet, who, what, &grant).await
         })
@@ -640,7 +671,7 @@ impl DashPay {
                 sdk: manager.sdk_arc(),
                 wallet: Arc::clone(&wallet),
             };
-            let ask = (identity.as_str(), amount, fee_input.as_ref());
+            let ask = (identity.as_str(), amount.to_sign()?, fee_input.as_ref());
             platform_moves::top_up(&net, &session, &wallet, wallet_id, ask, &grant).await
         })
         .await

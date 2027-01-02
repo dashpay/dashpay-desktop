@@ -198,6 +198,8 @@ export const TRANSFER_COPY = {
 export interface Pools {
   /** Dash wallet funds eligible for asset locks; `null` until known. */
   core: number | null;
+  /** The coin list could not be read: it is asked for again, and `core` stays unknown meanwhile. */
+  coreFailed?: boolean;
   /** The duffs of coins that enable Core Max, including arriving coins locked in Coin Selection.
    * `null` while loading and `undefined` when the coin list can't be read and the balance decides. */
   coreCoins?: number | null;
@@ -213,16 +215,19 @@ export interface Pools {
    * was read as off or the phone never asked. Undefined means the setting is not known yet. */
   toMixing?: boolean;
   /** `null`: this dw-app has no Shielded commands; `undefined`: still being read. `duffs` is `null`
-   * while it is no reading. `spendsOff`: this build cannot spend from it (shielded/spends.ts). */
-  shielded: { active: boolean; syncing: boolean; wait?: ShieldedWait | null; duffs: number | null; spendsOff?: boolean } | null | undefined;
+   * while it is no reading. `spendsOff`: this build cannot spend from it (shielded/spends.ts). `updating`: it is being
+   * read again, and `duffs` is the last figure read, as Home shows it: to look at, never a bound (transfer/lastKnown.ts).
+   * `behind`: it was read, and a sync that is still to finish may change it. `failed`: its last read failed, and is made
+   * again. */
+  shielded: { active: boolean; syncing: boolean; wait?: ShieldedWait | null; duffs: number | null; spendsOff?: boolean; updating?: boolean; behind?: boolean; failed?: boolean } | null | undefined;
   /** What a move from Shielded to each end can take, in duffs, when it can't take every note (the
    * ceiling of transitions, or notes worth less than their fee); `null`: all of it; `undefined` or unset: not read. */
   shieldedMost?: { core: number | null | undefined; platform: number | null | undefined };
   /** What later moves would take after one move's most, in duffs, to each end; `null`: nothing, or not read. */
   shieldedRest?: { core: number | null; platform: number | null };
   /** `null`: this dw-app has no Platform addresses; `undefined`: still being read. `duffs`: what a
-   * move of everything would take. */
-  platform: { duffs: number | null; dust: boolean; dustText: string; block: MoveBlock | null; waitingText: string; mainnet?: MainnetOff } | null | undefined;
+   * move of everything would take. `behind`: it was read, and reading it again failed and is made again. */
+  platform: { duffs: number | null; dust: boolean; dustText: string; block: MoveBlock | null; waitingText: string; mainnet?: MainnetOff; updating?: boolean; behind?: boolean; failed?: boolean } | null | undefined;
   /** The wallet's Core sync is running and not caught up: a shield's funding waits for it. */
   coreSyncing?: boolean;
   /** Every coin is held until a rescan (app/rescanHold.ts): the Dash wallet offers nothing until then. */
@@ -297,7 +302,7 @@ export function offeredAsSource(pool: Pool, pools: Pools): boolean {
     case "mixed":
       return !!pools.mixed && (pools.mixed.duffs > 0 || pools.mixed.movable > 0);
     case "shielded":
-      return pools.shielded?.duffs !== 0;
+      return pools.shielded?.updating === true || pools.shielded?.duffs !== 0;
     case "platform": {
       const p = pools.platform;
       return !p || p.duffs !== 0 || p.dust || p.block !== null || !!p.mainnet?.held;
@@ -323,7 +328,11 @@ export function listedPools(pools: Pools, end: "from" | "to" = "from", from: Poo
 export function defaultRoute(pools: Pools): RouteId | null | undefined {
   if (pools.shielded?.active && !pools.shielded.spendsOff) {
     if (!pools.shielded.syncing && (pools.shielded.duffs ?? 0) > 0) {
-      if (pools.core === null) return undefined;
+      if (pools.core === null) {
+        // The coin list is unread. Home's Dash figure says as well that there is some, and nothing says that there is none.
+        const holds = (pools.coreBalance ?? 0) > 0 || (pools.mixed?.duffs ?? 0) > 0 || (pools.mixed?.movable ?? 0) > 0;
+        return holds || pools.coreFailed ? "coreToShielded" : undefined;
+      }
       const coreEmpty = pools.core === 0 && (pools.coreBalance === undefined || pools.coreBalance === 0);
       const mixedEmpty = !pools.mixed || (pools.mixed.duffs === 0 && pools.mixed.movable === 0);
       if (coreEmpty && mixedEmpty) {
@@ -452,6 +461,28 @@ export function routeWhy(route: RouteId, pools: Pools, flows: Omit<Flows, "mix">
   }
 }
 
+/** Whether what holds `route` back ends by itself, with a read or the sync: the amount can be typed meanwhile, and only
+ * Continue waits. */
+export function routeWaits(route: RouteId, pools: Pools): boolean {
+  const s = pools.shielded;
+  const shielded = s === undefined || (!!s?.active && !s.spendsOff && s.syncing && (s.wait ?? "syncing") === "syncing");
+  const platform = pools.platform === undefined || pools.platform?.block === "checking";
+  switch (route) {
+    case "coreToShielded":
+      return shielded || (!!s?.active && !s.spendsOff && !s.syncing && pools.coreSyncing === true);
+    case "shieldedToCore":
+    case "shieldedToPlatform":
+      return shielded;
+    case "coreToPlatform":
+    case "platformToCore":
+      return platform;
+    case "platformToShielded":
+      return platform || (!!pools.platform && shielded);
+    case "coreToMixing":
+      return false;
+  }
+}
+
 /** A quote's answer or refusal. */
 export type Settled<Q> = { ok: true; quote: Q } | { ok: false; error: unknown };
 
@@ -520,6 +551,15 @@ export class QuoteLine<Q> extends Model {
       this.state = { kind: "quoting" };
       this.schedule(this.delayMs);
     }
+    this.changed();
+  }
+
+  /** Quotes the same amount again: its refusal was of a balance that was not read yet. */
+  again() {
+    if (this.maxing || this.target === null || this.state.kind !== "refused") return;
+    this.timers.clear(this.timer);
+    this.state = { kind: "quoting" };
+    this.schedule(0);
     this.changed();
   }
 
@@ -815,13 +855,20 @@ export class TransferModel extends Model {
 
   private readonly wholeQuote: Record<WholeRouteId, () => Promise<ShieldQuote | PlatformFundQuote | PlatformShieldQuote>>;
   /** What each Max filled, in duffs, the source balance it read and what else bounds that figure (`bound`: from the
-   * Dash wallet the coins it takes, from Shielded the most one move takes; `null` while it is not read). */
-  private readonly maxAt: Partial<Record<AmountRouteId, { duffs: number; basis: number; bound: string | null }>> = {};
+   * Dash wallet the coins it takes, from Shielded the most one move takes; `null` while it is not read).
+   * `mixedDuffs`: the CoinJoin coins in it. */
+  private readonly maxAt: Partial<Record<AmountRouteId, { duffs: number; basis: number; bound: string | null; mixedDuffs: number }>> = {};
 
   /** The field of `route` still holds the amount its Max filled: Continue sends a whole-source Max. */
   isMax(route: WholeRouteId): boolean {
     const filled = this.maxText[route];
     return filled !== undefined && filled === this.flowOf(route).text;
+  }
+
+  /** The CoinJoin coins in the Max that `route` holds, as its quote said: they move first, in a step of their own.
+   * None where the account holds only coins too small for the move. */
+  mixedInMax(route: CoreRouteId): number {
+    return this.isMax(route) ? (this.maxAt[route]?.mixedDuffs ?? 0) : 0;
   }
 
   /** Max holds on `route`: the field holds `text`, what Max filled, for the same source balance (`basis`) and `bound`.
@@ -999,6 +1046,7 @@ export class TransferModel extends Model {
 
   /** Platform → Dash wallet: Continue shows the move's own confirmation. */
   review() {
+    this.flows.move.notice = null;
     this.reviewed = true;
     this.changed();
   }
@@ -1148,6 +1196,8 @@ export class TransferModel extends Model {
    * (a card's Finish) is shown at its route. */
   private onFlow() {
     const open = this.flowRoute();
+    // The Platform balance moves as a whole and has no form of its own: sent back, its review goes.
+    if (this.reviewed && this.flows.move.notice === "changed") this.reviewed = false;
     if (this.begun && open !== this.begun && !this.flowIsOpen(this.begun)) {
       this.begun = null;
       if (this.open) {
@@ -1199,15 +1249,21 @@ export class TransferModel extends Model {
    * amount in duffs) only from the last quote that took it; `text` is how the field shows that amount. */
   async max(route: AmountRouteId, probe: number, fill: (duffs: number) => void, text?: (duffs: number) => string, bound: string | null = null): Promise<void> {
     const line = this.lineOf(route);
+    let mixedDuffs = 0;
     const got = isWholeRoute(route)
-      ? await line.maxWhole(probe, this.wholeQuote[route], (q) => (route === "platformToShielded" ? Number(BigInt((q as PlatformShieldQuote).credits) / CREDITS_PER_DUFF) : (q as ShieldQuote | PlatformFundQuote).duffs))
+      ? await line.maxWhole(probe, this.wholeQuote[route], (q) => {
+          if (route === "platformToShielded") return Number(BigInt((q as PlatformShieldQuote).credits) / CREDITS_PER_DUFF);
+          const core = q as ShieldQuote | PlatformFundQuote;
+          mixedDuffs = core.max?.mixedDuffs ?? 0;
+          return core.duffs;
+        })
       : await line.max(probe, MAX_DERIVE[route] as (answer: Settled<unknown>, amount: number) => number | null, SHIELDED_MAX_QUOTES);
     if (got === null) return;
     if (text) {
       this.maxText[route] = this.maskText[route] = text(got);
       this.changed();
     }
-    this.maxAt[route] = { duffs: got, basis: probe, bound };
+    this.maxAt[route] = { duffs: got, basis: probe, bound, mixedDuffs };
     fill(got);
   }
 }

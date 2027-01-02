@@ -139,6 +139,17 @@ pub(super) fn fixture_in(
     encrypted: bool,
     opts: crate::SessionOptions,
 ) -> Fixture {
+    fixture_after(dir, encrypted, opts, |_, _| {})
+}
+
+/// [`fixture_in`] with `first` done in the new session before its wallet is
+/// imported.
+pub(super) fn fixture_after(
+    dir: tempfile::TempDir,
+    encrypted: bool,
+    opts: crate::SessionOptions,
+    first: impl FnOnce(&Engine, &Arc<NetworkSession>),
+) -> Fixture {
     let engine = engine_at(dir.path());
     let session = engine
         .block_on(engine.open_network(DashNetwork::Regtest, opts))
@@ -147,6 +158,7 @@ pub(super) fn fixture_in(
     engine
         .block_on(session.vault_op(move |v| v.create(pass)))
         .unwrap();
+    first(&engine, &session);
     let wallet = engine
         .block_on(session.import_wallet(
             Zeroizing::new(PHRASE.as_bytes().to_vec()),
@@ -324,7 +336,7 @@ impl Fixture {
 
     fn fee_bound(&self) -> u64 {
         self.engine
-            .block_on(self.session.fee_bound_worst(self.wallet))
+            .block_on(self.session.fee_bound_worst(self.wallet, DUFFS))
             .unwrap()
     }
 
@@ -797,8 +809,8 @@ impl TopUpLib for Fake {
         Ok(self.w().spendable)
     }
 
-    async fn fee_bound(&self) -> Result<u64, PlatformError> {
-        self.session().fee_bound_worst(self.wallet).await
+    async fn fee_bound(&self, duffs: u64) -> Result<u64, PlatformError> {
+        self.session().fee_bound_worst(self.wallet, duffs).await
     }
 
     fn funding_hold(&self) -> Option<RegistrationWait> {
@@ -2938,8 +2950,8 @@ fn a_replay_holds_asset_lock_funding_until_it_reaches_its_target() {
     f.engine.block_on(lib.fence()).unwrap();
 }
 
-/// 0.1.x row 62: a top-up's lock that needs 51 coins (60,000 duffs each
-/// for 3,000,000 duffs: 50 reach the amount, the fee needs the 51st),
+/// 0.1.x row 62: a top-up's lock that needs 51 coins (74,000 duffs each
+/// for 3,000,000 duffs: 41 reach the amount, with its fee it needs the 51st),
 /// funded through the real `PwLib` and library. The capped signer refuses
 /// the selection when the builder shows it, before any signature: nothing
 /// is released, so the call ends `Cancelled` with its Funding charge
@@ -2950,8 +2962,8 @@ fn a_replay_holds_asset_lock_funding_until_it_reaches_its_target() {
 fn a_top_up_lock_of_51_needed_coins_is_refused_before_its_first_signature() {
     use super::flows::BudgetPurpose;
     use super::lease::FlowOutcome;
-    const COIN_DUFFS: u64 = 60_000;
-    const DUFFS: u64 = 50 * COIN_DUFFS;
+    const COIN_DUFFS: u64 = 74_000;
+    const DUFFS: u64 = 3_000_000;
     let f = fixture(false);
     let (engine, session, wallet) = (&f.engine, &f.session, f.wallet);
     let pw = engine.block_on(session.wallet(&wallet)).unwrap();
@@ -2992,6 +3004,13 @@ fn a_top_up_lock_of_51_needed_coins_is_refused_before_its_first_signature() {
     let s = Arc::clone(session);
     let (funded, released, outcome, budget, stuck, next) = engine.block_on(async move {
         let (_, lib) = PwLib::open(&s, wallet).await.unwrap();
+        // The quote refuses it already.
+        match TopUpLib::fee_bound(&lib, DUFFS).await {
+            Err(PlatformError::InvalidArgument { detail }) => {
+                assert!(detail.contains("51 coins"), "{detail}")
+            }
+            other => panic!("{other:?}"),
+        }
         let lease = (s.begin_lease(wallet, FlowKind::TopUp, &[grant]).await).unwrap();
         let before = lease.available(BudgetPurpose::Funding).unwrap();
         assert!(s.leases.refresh_funding(wallet).await);

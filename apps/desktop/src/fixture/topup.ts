@@ -13,10 +13,10 @@ import { FIXTURE_NOW } from "./wallet";
 import { classifyAddress, fundingHeld, refusesFunding } from "./send";
 import { IDENTITY, type DashPayWorld } from "./dashpay";
 import type { Ctx, Handlers } from "./handlers";
-import { fundable } from "./registration";
+import { fundable, lockPaidBy } from "./registration";
 import type { FixtureGrant, FixtureWallet, World } from "./scenarios";
 import type { PlatformAddressRow, TopUpFromPlatformOutcome } from "../api/generated/types";
-import { nextRowAt, preCheck, type PlatformWorld } from "./pending";
+import { asQuoted, nextRowAt, preCheck, type PlatformWorld } from "./pending";
 import { isHeldOp } from "../platform/move";
 import { PLATFORM_ADDRESS_SENDS } from "../platform/mainnetOff";
 import { EXP, experimentalOverride } from "../settings/experimental";
@@ -68,9 +68,6 @@ export const withdrawPayout = (credits: bigint) => Number(credits / 1000n) - WIT
 /** A withdrawal document id (Base58, 44 characters). */
 export const withdrawalId = (n: number) => `Wd${String(n).padStart(4, "0")}`.padEnd(44, "x");
 
-/** The fee bound a top-up's funding pays (duffs), as the registration quote's. */
-export const TOP_UP_FEE_DUFFS = 2_260;
-
 /** A top-up funding step, as the engine names it (`topup/<index>-<k>/funding`). */
 export const topUpStep = (index: number, k: number) => `topup/${index}-${k}/funding`;
 
@@ -118,7 +115,7 @@ function derivedContest(dp: DashPayWorld, identity: string, label: string): Cont
  * duffs, capped at the maximum; an explicit amount must lie in the range and leave the fee. */
 function withdrawPlan(balance: bigint, amount: WithdrawAmount): bigint {
   const R = WITHDRAW_RULES;
-  if (amount.kind === "all") {
+  if (amount.kind !== "credits") {
     const free = balance > R.fee ? balance - R.fee : 0n;
     const whole = free - (free % 1000n);
     const credits = whole < R.max ? whole : R.max;
@@ -154,7 +151,7 @@ function fromPlatformPlan(addresses: readonly PlatformAddressRow[], amount: With
   const R = FROM_PLATFORM_RULES;
   const ordered = [...addresses].sort((a, b) => (a.address < b.address ? -1 : 1)).filter((a) => BigInt(a.credits) > 0n);
   const usable = ordered.reduce((n, a) => n + BigInt(a.credits), 0n);
-  const wanted = amount.kind === "all" ? null : BigInt(amount.credits);
+  const wanted = amount.kind === "credits" ? BigInt(amount.credits) : null;
   if (wanted !== null && wanted < R.min) throw fail("credits.send_out_of_range", "below the minimum", { kind: "creditMinimum", min: String(R.min) });
   let count = 1;
   for (;;) {
@@ -238,14 +235,15 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
     if (duffs < d.costs.topUpMinDuffs) throw fail("credits.below_minimum", "below the minimum", { kind: "limit", duffs: d.costs.topUpMinDuffs });
     const pending = c.pending.find((p) => p.identityIndex === me.index);
     if (pending) throw fail("credits.top_up_pending", "a top-up is pending", { kind: "txid", txid: pending.txid });
-    const totalDuffs = duffs + TOP_UP_FEE_DUFFS;
+    const { feeDuffs, totalDuffs, refusal } = lockPaidBy(d.wallet(world, walletId), duffs);
+    if (refusal) throw fail("invalid_argument", refusal);
     const available = fundable(d.wallet(world, walletId));
     if (available < totalDuffs) {
       const held = fundingHeld(world, d.wallet(world, walletId));
       throw fail("credits.funding_insufficient", "funding insufficient", { kind: "duffs", needed: totalDuffs, available, ...held });
     }
     if (d.wallet(world, walletId).coins.some(refusesFunding)) throw fail("credits.coins_locked", "coins locked");
-    return { dp, me, c, totalDuffs };
+    return { dp, me, c, feeDuffs, totalDuffs };
   }
 
   /** A top-up from Platform's refusals before the grant, in the engine's order. */
@@ -272,8 +270,8 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
       return set && set.label === label ? set : derivedContest(dp, identity, label);
     },
     credits_top_up_quote: ({ walletId, identity, duffs }, { world }) => {
-      const { totalDuffs } = check(world, walletId, identity, duffs);
-      return { feeDuffs: TOP_UP_FEE_DUFFS, totalDuffs, credits: String(creditsFor(duffs)), grant: { maxDuffs: totalDuffs, maxCredits: "0" } };
+      const { feeDuffs, totalDuffs } = check(world, walletId, identity, duffs);
+      return { feeDuffs, totalDuffs, credits: String(creditsFor(duffs)), grant: { maxDuffs: totalDuffs, maxCredits: "0" } };
     },
     credits_top_up: ({ walletId, identity, duffs, grant }, ctx) => {
       const { world } = ctx;
@@ -328,6 +326,7 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
       // As the engine: the fee source and its claim Confirm showed, or nothing (before the grant).
       if (feeInput && (inputs[0]?.address !== feeInput.address || inputs[0]?.credits !== feeInput.credits))
         throw fail("credits.quote_changed", "the fee input changed since this top-up was quoted");
+      asQuoted(amount, String(credits), String(debit));
       preCheck(p);
       const g = d.grant(world, grant, walletId, ["platformOp"]);
       if (g?.grant.purpose.kind !== "platformOp") throw fail("platform.grant_invalid", "grant invalid");
@@ -385,6 +384,7 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
         throw fail("invalid_argument", "not a Dash address of the network", { kind: "reason", reason: "not a Dash address of the network" });
       const credits = withdrawPlan(BigInt(me.balance ?? "0"), amount);
       const total = credits + WITHDRAW_RULES.fee;
+      asQuoted(amount, String(credits), String(total));
       const expectedDuffs = withdrawPayout(credits);
       const c = creditsOf(dp);
       // D24: the unconfirmed one is read back before the grant; it went through, so nothing is sent.

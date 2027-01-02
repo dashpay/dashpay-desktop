@@ -286,6 +286,9 @@ fn settled(result: Result<StateTransitionProofResult, dash_sdk::Error>) -> Resul
 pub(crate) struct WithdrawalNonces {
     nonces: Mutex<HashMap<Identifier, Nonces>>,
     spent_disconnect_nonces: Mutex<HashSet<(Identifier, u64)>>,
+    /// The nonce the last key change of an identity was signed at, unless
+    /// nothing of it was sent.
+    key_changes: Mutex<HashMap<Identifier, u64>>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -373,6 +376,29 @@ impl WithdrawalNonces {
         self.update(id, |n| {
             n.floor = n.floor.max(nonce.saturating_add(1));
         });
+    }
+
+    /// A key change of `id` is signed at `nonce`: it may execute from now on.
+    /// The nonce of the one before it, if any.
+    pub(super) fn key_change_signed(&self, id: Identifier, nonce: u64) -> Option<u64> {
+        let mut all = (self.key_changes.lock()).unwrap_or_else(PoisonError::into_inner);
+        all.insert(id, nonce)
+    }
+
+    /// Nothing of `id`'s last key change was sent: the `earlier` one is its last
+    /// again.
+    pub(super) fn key_change_unsent(&self, id: Identifier, earlier: Option<u64>) {
+        let mut all = (self.key_changes.lock()).unwrap_or_else(PoisonError::into_inner);
+        match earlier {
+            Some(nonce) => all.insert(id, nonce),
+            None => all.remove(&id),
+        };
+    }
+
+    /// The nonce of `id`'s last key change, used by now or not.
+    pub(super) fn key_change(&self, id: Identifier) -> Option<u64> {
+        let all = (self.key_changes.lock()).unwrap_or_else(PoisonError::into_inner);
+        all.get(&id).copied()
     }
 
     pub(super) fn note_disconnect_nonce_spent(&self, id: Identifier, nonce: u64) {
@@ -777,7 +803,7 @@ impl Rules {
             available: balance,
         };
         match amount {
-            WithdrawAmount::All => {
+            WithdrawAmount::All | WithdrawAmount::QuotedAll { .. } => {
                 let free = balance.saturating_sub(self.fee);
                 let credits = (free - free % CREDITS_PER_DUFF).min(self.max);
                 if credits < self.min {
@@ -1026,6 +1052,7 @@ pub(crate) async fn withdraw(
     let version = net.version();
     let expected = expected_duffs(credits, version)?;
     let quote = credits + rules.fee;
+    amount.check_quoted(credits, quote)?;
     let nonces = &session.withdrawal_nonces;
     let (nonce, _) = nonce_for(net, session, wallet_id, id, false).await?;
     let signs = (index, &me);

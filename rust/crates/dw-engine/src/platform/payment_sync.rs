@@ -42,15 +42,43 @@ pub enum MoveFor {
     /// by it again after a restart.
     Purchase(PurchaseIntent),
     Payment,
-    Own,
+    /// The user's own move, with what its review showed.
+    Own(ReviewedMove),
 }
 
 impl MoveFor {
-    pub(super) fn split(self) -> (MovePurpose, Option<PurchaseIntent>) {
+    pub(super) fn split(self) -> (MovePurpose, Option<PurchaseIntent>, Option<ReviewedMove>) {
         match self {
-            Self::Purchase(purchase) => (MovePurpose::Payment, Some(purchase)),
-            Self::Payment => (MovePurpose::Payment, None),
-            Self::Own => (MovePurpose::Own, None),
+            Self::Purchase(purchase) => (MovePurpose::Payment, Some(purchase), None),
+            Self::Payment => (MovePurpose::Payment, None, None),
+            Self::Own(reviewed) => (MovePurpose::Own, None, Some(reviewed)),
+        }
+    }
+}
+
+/// What the quote the user approved takes and brings, and in how many parts. A
+/// move that would come to anything else by now, more or less, is refused
+/// before its grant is spent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReviewedMove {
+    pub total_credits: u64,
+    /// What reaches the Dash wallet; `None` for a move to Platform.
+    pub expected_duffs: Option<u64>,
+    /// In how many transitions.
+    pub transitions: u32,
+}
+
+impl ReviewedMove {
+    pub(super) fn check(self, now: &super::ShieldedSpendQuote) -> Result<(), super::ShieldedError> {
+        let now = Self {
+            total_credits: now.total_credits,
+            expected_duffs: now.expected_duffs,
+            transitions: now.transitions,
+        };
+        if self == now {
+            Ok(())
+        } else {
+            Err(super::ShieldedError::CoinsChanged)
         }
     }
 }
@@ -284,9 +312,10 @@ impl NetworkSession {
         self.payment_is_being_sent() || self.waiting(|_| true)
     }
 
-    /// Whether a payment is handed to the network now.
+    /// Whether a payment is handed to the network now, or one in two steps waits for
+    /// its answer.
     fn payment_is_being_sent(&self) -> bool {
-        self.platform.broadcasts.load(Ordering::SeqCst) > 0
+        self.platform.broadcasts.load(Ordering::SeqCst) > 0 || self.hand_over.answer_is_awaited()
     }
 
     /// Whether anything is on its way that a restart of the sync could cost its

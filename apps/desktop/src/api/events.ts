@@ -19,6 +19,7 @@ import { forgetUnsent } from "../screens/pay/unsent";
 import { announceReceived, forgetReceived, LOOKUP_TIMEOUT_MS, nextLookupOrder, sealReceived } from "../payments/received";
 import { recordSendProgress } from "../payments/sendSteps";
 import { recordPlatformFundProgress } from "../platform/fund";
+import { recordPlatformShieldProgress } from "../platform/shield";
 import { onMoveSettled, recordPlatformWithdrawalProgress } from "../platform/move";
 import { onRecoverySettled } from "../recovery/model";
 import { forgetFirstPassphrase } from "../settings/firstPassphrase";
@@ -442,6 +443,7 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
       recordSendProgress(event);
       recordPlatformFundProgress(event);
       recordPlatformWithdrawalProgress(event);
+      recordPlatformShieldProgress(event);
       return;
     }
     if (event.kind === "appConnectProgress") {

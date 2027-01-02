@@ -145,6 +145,11 @@ pub struct ShieldedSyncInfo {
     /// an operation of it: before it is `established`, that balance is worth
     /// waiting for. `null` while the records can't be read.
     pub used: Option<bool>,
+    /// A pass scanned all of the account on this device, in this session or
+    /// an earlier one. Absent while that can't be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub looked_before: Option<bool>,
     /// A pass is running.
     pub syncing: bool,
     pub scan: Option<ShieldedScanProgress>,
@@ -166,6 +171,7 @@ impl From<engine::ShieldedSyncInfo> for ShieldedSyncInfo {
             account,
             established,
             used,
+            looked_before,
             syncing,
             scan,
             last_pass_failed,
@@ -177,6 +183,7 @@ impl From<engine::ShieldedSyncInfo> for ShieldedSyncInfo {
             account: account.map(Into::into),
             established,
             used,
+            looked_before,
             syncing,
             scan: scan.map(Into::into),
             last_pass_failed,
@@ -643,7 +650,7 @@ impl From<&dw_engine::EngineError> for ShieldRepairBlocked {
     }
 }
 
-/// Repair's payment of every coin of a stuck move back to the wallet.
+/// Repair's payment of a stuck move's coins back to the wallet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ShieldRepairCost {
@@ -1440,12 +1447,27 @@ mod tests {
             Some(MovePurposeName::Payment),
             Some(MovePurposeName::Own),
         ] {
-            let what = MovePurposeName::what(said, Some(order()));
+            let what = MovePurposeName::what(said, Some(order()), None).unwrap();
             assert_eq!(what, engine::MoveFor::Purchase(order().into()));
         }
-        let own = MovePurposeName::what(Some(MovePurposeName::Own), None);
-        assert_eq!(own, engine::MoveFor::Own);
-        assert_eq!(MovePurposeName::what(None, None), engine::MoveFor::Payment);
+        let reviewed = ReviewedMove {
+            total_credits: 3,
+            expected_duffs: Some(2),
+            transitions: 1,
+        };
+        let own = |reviewed| MovePurposeName::what(Some(MovePurposeName::Own), None, reviewed);
+        assert_eq!(
+            own(Some(reviewed)).unwrap(),
+            engine::MoveFor::Own(reviewed.into())
+        );
+        assert_eq!(
+            serde_json::to_value(own(None).unwrap_err()).unwrap()["code"],
+            "invalid_argument"
+        );
+        for reviewed in [None, Some(reviewed)] {
+            let payment = MovePurposeName::what(None, None, reviewed).unwrap();
+            assert_eq!(payment, engine::MoveFor::Payment);
+        }
     }
 
     #[test]
@@ -1604,12 +1626,51 @@ impl MovePurposeName {
         }
     }
 
-    /// As [`Self::of`]; a purchase wins over what was said.
-    pub(super) fn what(said: Option<Self>, purchase: Option<PurchaseIntent>) -> engine::MoveFor {
-        match (purchase, Self::of(said)) {
-            (Some(order), _) => engine::MoveFor::Purchase(order.into()),
-            (None, engine::MovePurpose::Payment) => engine::MoveFor::Payment,
-            (None, engine::MovePurpose::Own) => engine::MoveFor::Own,
+    /// As [`Self::of`]; a purchase wins over what was said. `reviewed` is the
+    /// user's own move's, which is refused without it.
+    pub(super) fn what(
+        said: Option<Self>,
+        purchase: Option<PurchaseIntent>,
+        reviewed: Option<ReviewedMove>,
+    ) -> Result<engine::MoveFor, AppError> {
+        match (purchase, Self::of(said), reviewed) {
+            (Some(order), ..) => Ok(engine::MoveFor::Purchase(order.into())),
+            (None, engine::MovePurpose::Payment, _) => Ok(engine::MoveFor::Payment),
+            (None, engine::MovePurpose::Own, Some(reviewed)) => {
+                Ok(engine::MoveFor::Own(reviewed.into()))
+            }
+            (None, engine::MovePurpose::Own, None) => Err(AppError::new(
+                EngineCode::InvalidArgument,
+                "an own move needs what its review showed",
+            )),
+        }
+    }
+}
+
+/// What the review of the user's own move out of Shielded showed: the quote's
+/// `totalCredits`, `expectedDuffs` and `transitions`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewedMove {
+    #[ts(type = "string")]
+    #[serde(with = "crate::dto::credits")]
+    pub total_credits: u64,
+    #[ts(type = "number | null")]
+    pub expected_duffs: Option<u64>,
+    pub transitions: u32,
+}
+
+impl From<ReviewedMove> for engine::ReviewedMove {
+    fn from(r: ReviewedMove) -> Self {
+        let ReviewedMove {
+            total_credits,
+            expected_duffs,
+            transitions,
+        } = r;
+        Self {
+            total_credits,
+            expected_duffs,
+            transitions,
         }
     }
 }

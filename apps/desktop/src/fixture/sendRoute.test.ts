@@ -32,6 +32,22 @@ const passphrase = { kind: "passphrase" as const, passphrase: FIXTURE_PASSPHRASE
 const refusal = (reason: string) => expect.objectContaining({ code: "send.route_refused", data: { kind: "reason", reason } });
 
 describe("fixture two-step payment", () => {
+  it("hands a refusal that came while the answer was held to its caller alone", async () => {
+    install("two-step-unknown");
+    const stray = vi.fn();
+    process.on("unhandledRejection", stray);
+    try {
+      const release = fixture.hold("send_route_cancel");
+      const cancelled = backend.sendRouteCancel(W, "route-1", "another").catch((e: unknown) => e);
+      await new Promise((later) => setTimeout(later, 20));
+      release();
+      expect(await cancelled).toEqual(refusal("unsure"));
+      expect(stray).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", stray);
+    }
+  });
+
   it("pays a started payment a moment later as the engine does, with its history event, and leaves a seeded one as it is", async () => {
     vi.useFakeTimers();
     try {
@@ -165,7 +181,10 @@ describe("fixture coin control to a Shielded address", () => {
     expect(new Set([any.paymentPlan, one.paymentPlan, other.paymentPlan, both.paymentPlan]).size).toBe(4);
     expect(both.paymentPlan).toBe((await backend.shieldPaymentQuote(W, TO, AMOUNT, [first.outpoint, second.outpoint])).paymentPlan);
     expect(one.duffs).toBe(any.duffs);
-    expect(both.feeDuffs).toBeGreaterThan(one.feeDuffs);
+    // One of them pays it; an amount neither pays alone takes both.
+    expect(both.feeDuffs).toBe(one.feeDuffs);
+    const more = Math.max(first.amount, second.amount) + 1_000_000;
+    expect((await backend.shieldPaymentQuote(W, TO, more, [first.outpoint, second.outpoint])).feeDuffs).toBeGreaterThan(one.feeDuffs);
     expect(one.totalDuffs).toBe(one.duffs + one.feeDuffs);
   });
 

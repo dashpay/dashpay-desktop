@@ -42,7 +42,7 @@ import { tokenHandlers } from "./tokens";
 import { walletConnectHandlers } from "./walletconnect";
 import { addedVoters, masternodesHandlers, staleAddedVoter } from "./masternodes";
 import { sharedHandlers } from "./shared";
-import { advance, checkRegistration, checkUsername, claimPlan, dpnsUsernameValid, costs, CREATE_CREDITS, existingNameQuote, failRun, fundable, invitationOf, newNamesCost, platformQuote, registerNameCredits, registrationHandlers, shieldedOff, shieldedQuote, shieldedSpendsOff } from "./registration";
+import { advance, checkRegistration, checkUsername, claimPlan, dpnsUsernameValid, costs, CREATE_CREDITS, existingNameQuote, failRun, fundable, invitationOf, lockPaidBy, newNamesCost, platformQuote, registerNameCredits, registrationHandlers, shieldedOff, shieldedQuote, shieldedSpendsOff } from "./registration";
 import { connectHandlers, connectRoute, takeConnect } from "./connect";
 import { signHandlers, signRoute, takeSign } from "./sign";
 import { intake, routeLink, stashRoute } from "./links";
@@ -1625,6 +1625,7 @@ export const HANDLERS: Handlers = {
         remainingCredits: String(BigInt(held * 1000) - plan.credits),
         writesCredits: String(plan.credits),
         availableDuffs: 0,
+        tooManyCoins: false,
         grant: { maxDuffs: 0, maxCredits: String(plan.credits) },
         readiness: null,
         platform: null,
@@ -1642,7 +1643,8 @@ export const HANDLERS: Handlers = {
     if (funding.kind === "existingIdentity") return existingNameQuote(dashpay(world, walletId), request);
     if (funding.kind === "platformAddresses") return platformQuote(label, world.pending.platform, !isExperimentalEnabled(world.settings.ui, world.launch.network, EXP.platformRegistration), dashpay(world, walletId), request.temporaryLabel);
     if (funding.kind === "coreBalance" && wallet(world, walletId).coins.some(refusesFunding)) throw fail("registration.coins_locked", "coins locked");
-    const { contested, lockDuffs, feeDuffs, totalDuffs } = costs(label, request.temporaryLabel);
+    const { contested, lockDuffs } = costs(label, request.temporaryLabel);
+    const { feeDuffs, totalDuffs, refusal } = lockPaidBy(wallet(world, walletId), lockDuffs);
     const credits = request.identityOnly ? CREATE_CREDITS : newNamesCost(label, request.temporaryLabel).credits;
     return {
       contested,
@@ -1652,6 +1654,7 @@ export const HANDLERS: Handlers = {
       remainingCredits: String(BigInt(lockDuffs * 1000) - credits),
       writesCredits: String(credits),
       availableDuffs: funding.kind === "coreBalance" ? fundable(wallet(world, walletId)) : 0,
+      tooManyCoins: funding.kind === "coreBalance" && refusal !== null,
       // D30: one duff past the total for a lock, the identity step's proof authority (registration.rs).
       grant: { maxDuffs: funding.kind === "coreBalance" ? totalDuffs + 1 : totalDuffs, maxCredits: String(credits) },
       readiness: null,

@@ -6,7 +6,7 @@ import type { SendRouteView } from "../../api/generated/types";
 import { fakeVault } from "../../tools/testApi";
 import { appError } from "../../onboarding/testWorld";
 import { routeOpen } from "../../api/pending";
-import { autoRefusalText, finishCap, refusesFigures, routeErrorText, routeProgress, routeText, routeWaitsForSync, SendRouteFlow, type SendRouteApi } from "./sendRouteFlow";
+import { autoRefusalText, finishCap, refusalAdds, refusesFigures, routeErrorText, routeProgress, routeText, routeWaitsForSync, SendRouteFlow, type SendRouteApi } from "./sendRouteFlow";
 
 const view = (state: SendRouteView["state"], source: SendRouteView["source"] = "platform"): SendRouteView => ({
   id: "r1",
@@ -22,6 +22,7 @@ const view = (state: SendRouteView["state"], source: SendRouteView["source"] = "
   state,
   arrivedDuffs: 0,
   step1Known: true,
+  cancelWaits: false,
   acceptEarlier: [],
   auto: { kind: "off" },
 });
@@ -31,7 +32,7 @@ const refused = (reason: string) => appError("send.route_refused", { kind: "reas
 describe("a refusal of the figures", () => {
   it("is one of the total or the Dash wallet's coins; not of the network, the sync, another payment or another balance", () => {
     const changed = (reason: string) => appError("send.route_refused", { kind: "reason", reason });
-    const codes = ["platform.grant_invalid", "platform.grant_exceeded", "send.grant_invalid", "send.grant_exceeded", "shielded.coins_changed", "shielded.funding_insufficient", "shielded.coins_locked", "shielded.too_many_inputs"] as const;
+    const codes = ["platform.grant_invalid", "platform.grant_exceeded", "send.grant_invalid", "send.grant_exceeded", "shielded.coins_changed", "shielded.funding_insufficient", "shielded.coins_locked", "shielded.too_many_inputs", "shielded.earlier_step"] as const;
     for (const e of [...codes.map((c) => appError(c)), changed("changed")]) expect(refusesFigures(e), e.code).toBe(true);
     const others = ["platform.unavailable", "platform.timeout", "platform.feature_off", "platform.broadcast_unknown", "platform.lease_revoked", "platform.sync_not_ready", "shielded.not_synced", "shielded.shield_pending", "shielded.move_running", "shielded.spend_pending", "platform.insufficient_credits", "shielded.insufficient_funds", "shielded.too_many_notes", "vault.locked", "internal"] as const;
     for (const e of [...others.map((c) => appError(c)), changed("open"), new Error("lost"), null, undefined]) expect(refusesFigures(e), JSON.stringify(e)).toBe(false);
@@ -110,6 +111,7 @@ describe("two-step payment words", () => {
     expect(routeErrorText(refused("changed"), "start", fmt)).toBe("The fees changed. Check the amounts and start again.");
     expect(routeErrorText(refused("moving"), "finish", fmt)).toBe("Payment pending. This can take a few minutes.");
     expect(routeErrorText(refused("sent"), "cancel", fmt)).toBe("Payment sent.");
+    expect(routeErrorText(refused("busy"), "cancel", fmt)).toBe("Not cancelled: another payment was still being sent. Try again.");
     expect(routeErrorText(refused("whatever"), "finish", fmt)).toBe("Payment unavailable. Try again in a moment.");
   });
 
@@ -307,6 +309,21 @@ describe("SendRouteFlow", () => {
     }
   });
 
+  it("is not sent where an earlier step into Shielded refused it, and may have been where its own result is unknown", async () => {
+    const quote = { source: "core", recipient: "tdash1z...", amountDuffs: 1000, totalDuffs: 2000, paymentPlan: "ab".repeat(32), grant: { maxDuffs: 2000, maxCredits: "0" }, coins: null } as const;
+    const paid = async (e: unknown) => {
+      const { api } = fakeVault({ encrypted: false });
+      const flow = new SendRouteFlow({ ...api, shieldPayment: vi.fn().mockRejectedValue(e) } as unknown as SendRouteApi, "wallet");
+      return [await flow.start(quote), flow.error?.error ?? null];
+    };
+    for (const sending of [false, true]) {
+      const earlier = appError("shielded.earlier_step", { kind: "earlierStep", artifact: "shield/0/funding", sending });
+      expect(await paid(earlier)).toEqual([null, earlier]);
+    }
+    for (const code of ["platform.broadcast_unknown", "platform.will_be_sent"] as const)
+      expect(await paid(appError(code, { kind: "artifact", artifact: "shield/pay-1/funding" }))).toEqual(["unknown", null]);
+  });
+
   it("does not offer a second payment when a Core to Shielded reply is lost", async () => {
     const { api, calls } = fakeVault({ encrypted: false });
     const shieldPayment = vi.fn().mockRejectedValue(new Error("connection lost"));
@@ -417,6 +434,32 @@ describe("SendRouteFlow", () => {
     await vi.waitFor(() => expect(after).toHaveBeenCalledTimes(3));
     expect(flow.forgetting).toBeNull();
     expect(flow.error).toEqual({ id: "r1", call: "dismiss", error: refused("open") });
+  });
+
+  it("says of a refused call how the payment stood then only while it stands so", () => {
+    const states: SendRouteView["state"][] = [{ kind: "moving" }, { kind: "ready" }, { kind: "sending", txid: "ab" }, { kind: "sent", txid: "ab" }, { kind: "unknown", txid: "ab", held: true }, { kind: "notMoved" }, { kind: "cancelled", moved: true }];
+    const shown = (reason: string) => states.filter((state) => refusalAdds(view(state), refused(reason))).map((state) => state.kind);
+    for (const stood of ["sent", "cancelled", "moving", "notMoved", "ready"]) expect(shown(stood), stood).toEqual([stood]);
+    expect(shown("unsure")).toEqual(["unknown"]);
+    for (const other of ["busy", "changed", "open"]) expect(shown(other), other).toEqual(states.map((state) => state.kind));
+  });
+
+  it("keeps why a Cancel was refused past other calls, and says so while it fits the payment", async () => {
+    const sendRouteCancel = vi.fn();
+    const api = { sendRouteCancel, sendRouteDismiss: vi.fn(async () => null), sendRouteResume: vi.fn(async () => view({ kind: "unknown", txid: "ab", held: true })) } as unknown as SendRouteApi;
+    const flow = new SendRouteFlow(api, "w");
+    const unknown = view({ kind: "unknown", txid: "ab", held: true });
+    const other = { ...view({ kind: "notMoved" }), id: "r2" };
+    for (const [error, says] of [[refused("sent"), false], [refused("busy"), true], [appError("spv_not_running"), true]] as const) {
+      sendRouteCancel.mockRejectedValueOnce(error);
+      await flow.cancel(unknown);
+      expect(flow.refusalOf("r1")).toEqual({ id: "r1", call: "cancel", error });
+      await flow.dismiss(other);
+      expect(flow.refusalOf("r1")).toEqual({ call: "cancel", error });
+      expect(refusalAdds(unknown, error)).toBe(says);
+    }
+    await flow.resume(unknown);
+    expect(flow.refusalOf("r1")).toBeNull();
   });
 
   it("runs one call at a time and keeps a refusal for its route", async () => {

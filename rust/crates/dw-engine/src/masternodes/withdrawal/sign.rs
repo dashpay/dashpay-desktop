@@ -244,6 +244,12 @@ async fn plan(
     // Under the lock, from the final look's proved balance (P11).
     let balance = identity.balance();
     let rules = Rules::at(net.version())?;
+    let WithdrawAmount::Credits { .. } = req.amount else {
+        return Err(crate::EngineError::InvalidArgument(
+            "a withdrawal names the amount its review showed".into(),
+        )
+        .into());
+    };
     let credits = rules.credits(balance, req.amount)?;
     Ok(Plan {
         key: view.key,

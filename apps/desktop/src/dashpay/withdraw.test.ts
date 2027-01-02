@@ -37,9 +37,9 @@ function setup(lock = { encrypted: false }) {
   const api = {
     ...vault.api,
     creditsWithdraw: vi.fn(
-      (_walletId: string, identity: string, to: string, a: { kind: string; credits?: string }, grant: string) =>
+      (_walletId: string, identity: string, to: string, a: { kind: string; credits?: string; maxCredits?: string }, grant: string) =>
         new Promise<WithdrawOutcome>((resolve) => {
-          calls.push(`withdraw ${identity} ${to} ${a.kind === "all" ? "all" : a.credits} ${grant}`);
+          calls.push(`withdraw ${identity} ${to} ${a.kind === "credits" ? a.credits : `${a.kind} ${a.credits}/${a.maxCredits}`} ${grant}`);
           answer = resolve;
         }),
     ),
@@ -49,7 +49,7 @@ function setup(lock = { encrypted: false }) {
 }
 
 const OUTCOME: WithdrawOutcome = { credits: "184099000000", expectedDuffs: 184_098_810, remainingCredits: "1000000", withdrawal: "Wd" };
-const GRANT = { maxDuffs: 0, maxCredits: "184499000000" };
+const QUOTE = { credits: "184099000000", grant: { maxDuffs: 0, maxCredits: "184499000000" } };
 
 const doc = (id: string, status: Withdrawal["status"], patch: Partial<Withdrawal> = {}): Withdrawal => ({
   id,
@@ -88,11 +88,12 @@ describe("the withdraw sheet (DP6-02)", () => {
     flow.setMax(true);
     flow.next({ kind: "all" }, TO);
     expect(flow.step).toBe("confirm");
-    const going = flow.withdraw(GRANT);
+    const going = flow.withdraw(QUOTE);
     await vi.waitFor(() => expect(flow.step).toBe("running"));
-    expect(vault.calls.authorize[0]).toMatchObject({ purpose: { kind: "platformOp", maxDuffs: 0, maxCredits: "184499000000", to: { kind: "withdrawal", identity: "A", to: TO, amount: { kind: "all" } } }, walletId: WALLET_A });
-    await flow.withdraw(GRANT);
-    expect(calls).toEqual([`withdraw A ${TO} all grant-1`]);
+    expect(vault.calls.authorize[0]).toMatchObject({ purpose: { kind: "platformOp", maxDuffs: 0, maxCredits: "184499000000", to: { kind: "withdrawal", identity: "A", to: TO, amount: { kind: "quotedAll", credits: "184099000000", maxCredits: "184499000000" } } }, walletId: WALLET_A });
+    await flow.withdraw(QUOTE);
+    // Everything as the quote showed it, never planned anew after the approval.
+    expect(calls).toEqual([`withdraw A ${TO} quotedAll 184099000000/184499000000 grant-1`]);
     // Closed while it runs, reopened to its result, which the page offers meanwhile.
     flow.close();
     expect([flow.open, flow.unseenFor("A")]).toEqual([false, false]);
@@ -115,20 +116,20 @@ describe("the withdraw sheet (DP6-02)", () => {
     api.creditsWithdraw.mockRejectedValueOnce(appError("platform.broadcast_unknown", { kind: "artifact", artifact: "Wd" }));
     flow.begin("A");
     flow.next({ kind: "credits", credits: "5000000000" }, TO);
-    await flow.withdraw(GRANT);
+    await flow.withdraw(QUOTE);
     expect(flow.unconfirmedFor("A")).toBe("Wd");
     // Another identity's success says nothing of A's.
     api.creditsWithdraw.mockResolvedValueOnce(OUTCOME);
     flow.close();
     flow.begin("B");
     flow.next({ kind: "credits", credits: "5000000000" }, TO);
-    await flow.withdraw(GRANT);
+    await flow.withdraw(QUOTE);
     expect([flow.step, flow.unconfirmedFor("A")]).toEqual(["done", "Wd"]);
     api.creditsWithdraw.mockResolvedValueOnce(OUTCOME);
     flow.close();
     flow.begin("A");
     flow.next({ kind: "credits", credits: "5000000000" }, TO);
-    await flow.withdraw(GRANT);
+    await flow.withdraw(QUOTE);
     expect([flow.step, flow.unconfirmedFor("A")]).toEqual(["done", null]);
   });
 
@@ -139,7 +140,7 @@ describe("the withdraw sheet (DP6-02)", () => {
     api.creditsWithdraw.mockRejectedValueOnce(appError("platform.broadcast_unknown", { kind: "artifact", artifact: "Wd" }));
     flow.begin("A");
     flow.next({ kind: "credits", credits: "5000000000" }, TO);
-    await flow.withdraw(GRANT);
+    await flow.withdraw(QUOTE);
     await Promise.resolve();
     expect(flow.step).toBe("refused");
     // An unknown outcome is never retried from here: a second withdrawal could double it (D7).
@@ -152,18 +153,18 @@ describe("the withdraw sheet (DP6-02)", () => {
     expect(flow.unconfirmedFor("A")).toBe("Wd");
     expect(unknownDocument(appError("platform.broadcast_unknown"))).toBeNull();
     expect(unknownDocument(appError("platform.timeout", { kind: "artifact", artifact: "Wd" }))).toBeNull();
-    for (const c of ["credits.withdrawal_out_of_range", "platform.insufficient_credits", "platform.grant_exceeded", "invalid_argument"] as const)
+    for (const c of ["credits.withdrawal_out_of_range", "platform.insufficient_credits", "platform.grant_exceeded", "credits.quote_changed", "invalid_argument"] as const)
       expect(amountCanChange(appError(c)), c).toBe(true);
     flow.next({ kind: "credits", credits: "5000000000" }, TO);
     api.creditsWithdraw.mockRejectedValueOnce(appError("platform.insufficient_credits"));
-    await flow.withdraw(GRANT);
+    await flow.withdraw(QUOTE);
     expect(flow.unconfirmedFor("A")).toBe("Wd");
     flow.back();
     expect([flow.step, flow.error]).toEqual(["form", null]);
     // D24: the next one found the unconfirmed one went through; nothing is pending any more.
     api.creditsWithdraw.mockRejectedValueOnce(appError("credits.withdrawal_landed", { kind: "artifact", artifact: "Wd" }));
     flow.next({ kind: "credits", credits: "5000000000" }, TO);
-    await flow.withdraw(GRANT);
+    await flow.withdraw(QUOTE);
     expect([flow.step, refusalDocument(flow.error), unknownDocument(flow.error), flow.unconfirmedFor("A")]).toEqual(["refused", "Wd", null, null]);
     expect(amountCanChange(flow.error)).toBe(false);
     expect(refusalDocument(appError("platform.broadcast_unknown", { kind: "artifact", artifact: "Wu" }))).toBe("Wu");
@@ -176,7 +177,7 @@ describe("the withdraw sheet (DP6-02)", () => {
     const stop = onWithdrawSettled(settled);
     flow.begin("A");
     flow.next({ kind: "all" }, TO);
-    const going = flow.withdraw(GRANT);
+    const going = flow.withdraw(QUOTE);
     await vi.waitFor(() => expect(flow.grants.pending).not.toBeNull());
     flow.grants.cancel();
     await going;
@@ -190,6 +191,7 @@ describe("the withdraw sheet (DP6-02)", () => {
     expect(withdrawErrorText(appError("credits.withdrawal_out_of_range", { kind: "creditRange", min: "1190000", max: "50000000000000" }), credits)).toBe(
       "Withdraw between 0.0000119 tDASH and 500 tDASH.",
     );
+    expect(withdrawErrorText(appError("credits.quote_changed"), credits)).toBe("Your balance or the fee changed. Nothing was sent. Check the amount, then continue.");
     expect(withdrawErrorText(appError("credits.withdrawal_out_of_range"), credits)).toBe("Dash Platform does not take a withdrawal of this amount.");
     expect(withdrawErrorText(appError("platform.insufficient_credits", { kind: "credits", needed: "401190000", available: "4000000" }), credits)).toBe(
       "Not enough Dash: 0.0040119 tDASH needed with the fee, 0.00004 tDASH available.",

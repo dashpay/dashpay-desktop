@@ -332,7 +332,7 @@ describe("the top-up from Platform (C-routes D-C3, C3-8)", () => {
     flow.next(null);
     // Max: what Confirm showed, never "everything" read again after the click.
     await flow.payFromPlatform({ credits: "39997000000", grant: { maxDuffs: 0, maxCredits: "40000000000" }, inputs: [INPUT_0] });
-    expect(calls[1]).toBe('fromPlatform A {"kind":"credits","credits":"39997000000"} fee tdash1a:4999999999 grant-2');
+    expect(calls[1]).toBe('fromPlatform A {"kind":"quotedAll","credits":"39997000000","maxCredits":"40000000000"} fee tdash1a:4999999999 grant-2');
   });
 
   it("Confirm & pay of the Dash wallet never pays from Platform, nor the reverse", async () => {
@@ -368,6 +368,23 @@ describe("the top-up from Platform (C-routes D-C3, C3-8)", () => {
     expect(fromPlatformErrorText(flow.error, (d) => `${d}`)).toBe("What you can pay from Platform changed. Review it again.");
     flow.back();
     expect([flow.step, flow.error]).toEqual(["amount", null]);
+  });
+
+  it("a top-up whose fee or coins changed since its review offers Back to a new one", async () => {
+    for (const [code, text] of [
+      ["credits.coins_changed", "Your Dash wallet changed since this was worked out. Review the amount again."],
+      ["platform.grant_exceeded", "The fee went above what you approved."],
+    ] as const) {
+      const { flow, api } = setup();
+      api.creditsTopUp.mockRejectedValueOnce(appError(code));
+      flow.begin("A");
+      flow.next(5_000_000);
+      await flow.pay({ maxDuffs: 5_041_200, maxCredits: "0" });
+      expect([flow.step, amountCanChange(flow.error)], code).toEqual(["refused", true]);
+      expect(topUpErrorText(flow.error, (d) => `${d}`)).toBe(text);
+      flow.back();
+      expect([flow.step, flow.error]).toEqual(["amount", null]);
+    }
   });
 });
 

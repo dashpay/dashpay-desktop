@@ -66,7 +66,9 @@ pub mod keys_policy;
 #[cfg(test)]
 mod known_wallets_tests;
 pub mod lease;
-mod lock_inputs;
+#[cfg(test)]
+mod lock_fee_regtest_tests;
+pub(crate) mod lock_inputs;
 mod marketplace;
 pub(crate) mod money_gate;
 #[cfg(test)]
@@ -246,7 +248,7 @@ pub use names::{
 };
 pub use notifications::{DashPayEvent, EventKind, EventPage, MAX_NEWS};
 pub use old_identity::OldIdentityCheck;
-pub use payment_sync::{MoveFor, MovePurpose, PaymentSync, Waiting};
+pub use payment_sync::{MoveFor, MovePurpose, PaymentSync, ReviewedMove, Waiting};
 pub use payments::{
     ActivityDirection, ActivityFilter, ActivityItem, ActivityPage, ContactPayOutcome,
     ContactPayQuote, Counterparty, LockResolution, PaymentLock, PaymentSource, PayoutState,
