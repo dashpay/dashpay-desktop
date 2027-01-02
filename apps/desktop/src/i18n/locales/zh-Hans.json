@@ -287,7 +287,7 @@
   "app.link.failed": "无法打开链接：{error}",
   "app.link.integration": "不支持交易所链接",
   "app.link.notALink": "DashPay Desktop 无法打开此链接",
-  "app.link.notSaved": "无法保存此邀请。请在 DashPay Desktop 启动后重新打开链接。",
+  "app.link.notSaved": "无法保存此邀请。请在钱包准备就绪后重新打开链接。",
   "app.link.payment.doubleSlash": "此付款链接以 dash:// 开头，而 Dash 链接只以 dash: 开头",
   "app.link.payment.invalidAddress": "此付款链接中的地址在当前网络上无效",
   "app.link.payment.invalidAmount": "此付款链接中的金额无效",
