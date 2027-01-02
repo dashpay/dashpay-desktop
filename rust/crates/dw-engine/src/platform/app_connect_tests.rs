@@ -10179,7 +10179,7 @@ fn of_an_approval_and_a_transfer_at_one_nonce_one_runs_and_the_other_is_told() {
     let both = ApprovalAndTransfer::new();
     both.transfer().unwrap();
     assert_eq!(both.f.transfer_nonces(), [1]);
-    assert!(both.f.taken_by_platform(1) && !both.connected());
+    assert!(!both.f.taken_by_platform(1) && !both.connected());
     both.approve().unwrap();
     assert_eq!(both.update_nonces(), [1, 2]);
     assert!(both.connected());

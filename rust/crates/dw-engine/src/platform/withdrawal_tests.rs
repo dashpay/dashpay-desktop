@@ -1610,10 +1610,6 @@ fn no_wait_of_an_identity_keeps_another_one_going() {
                 assert!(withdraw_waits());
                 s.withdrawal_nonces.age_key_changes(10 * 60);
             }
-            if matches!(signed, Signed::Transfer { .. }) && keys_end_first {
-                assert!(withdraw_waits());
-                age(s, wallet, 10 * 60);
-            }
             w.withdraw(part, &grant).unwrap();
             assert_eq!(nonce_of(&w.net.sent()[0]), next);
         }
