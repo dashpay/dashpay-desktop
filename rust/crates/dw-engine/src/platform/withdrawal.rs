@@ -99,6 +99,7 @@ use super::money_gate::Subject;
 use super::registration_flow::parse_identity;
 use super::requests::{flow_signer, leased, write_lease, write_permit};
 use super::unconfirmed::{self, Row, Undelivered, Write};
+use crate::events::unix_now;
 use crate::{NetworkSession, WalletId};
 
 /// The Core fee rate the withdrawal asks for, in duffs per byte: Platform's
@@ -300,9 +301,9 @@ pub(crate) struct WithdrawalNonces {
     /// stay.
     undelivered: Mutex<HashSet<(WalletId, Identifier, u64)>>,
     spent_disconnect_nonces: Mutex<HashSet<(Identifier, u64)>>,
-    /// The nonce the last key change of an identity was signed at, unless
-    /// nothing of it was sent.
-    key_changes: Mutex<HashMap<Identifier, u64>>,
+    /// The nonce the last key change of an identity was signed at and when, in unix
+    /// seconds, unless nothing of it was sent.
+    key_changes: Mutex<HashMap<Identifier, (u64, u64)>>,
 }
 
 /// A write signed at an identity nonce: a withdrawal, by its document and
@@ -466,8 +467,10 @@ pub(super) async fn key_change_nonce(
                 {
                     return Err(KeyChangeWaits::Behind);
                 }
+                // Its own record keeps one nonce alone: signed at another one, the
+                // earlier update could still be charged at this.
+                own_free = own_free.or(own.filter(|k| *k == held));
                 if held <= next {
-                    own_free = own_free.or(own.filter(|k| *k == held));
                     retired = Some(retired.map_or(held, |k| k.min(held)));
                 }
             }
@@ -529,17 +532,17 @@ impl WithdrawalNonces {
 
     /// A key change of `id` is signed at `nonce`: it may execute from now on.
     /// The nonce of the one before it, if any.
-    pub(super) fn key_change_signed(&self, id: Identifier, nonce: u64) -> Option<u64> {
+    pub(super) fn key_change_signed(&self, id: Identifier, nonce: u64) -> Option<(u64, u64)> {
         let mut all = (self.key_changes.lock()).unwrap_or_else(PoisonError::into_inner);
-        all.insert(id, nonce)
+        all.insert(id, (nonce, unix_now()))
     }
 
     /// Nothing of `id`'s last key change was sent: the `earlier` one is its last
     /// again.
-    pub(super) fn key_change_unsent(&self, id: Identifier, earlier: Option<u64>) {
+    pub(super) fn key_change_unsent(&self, id: Identifier, earlier: Option<(u64, u64)>) {
         let mut all = (self.key_changes.lock()).unwrap_or_else(PoisonError::into_inner);
         match earlier {
-            Some(nonce) => all.insert(id, nonce),
+            Some(signed) => all.insert(id, signed),
             None => all.remove(&id),
         };
     }
@@ -547,7 +550,26 @@ impl WithdrawalNonces {
     /// The nonce of `id`'s last key change that is not known to have executed.
     pub(super) fn key_change(&self, id: Identifier) -> Option<u64> {
         let all = (self.key_changes.lock()).unwrap_or_else(PoisonError::into_inner);
-        all.get(&id).copied()
+        all.get(&id).map(|(nonce, _)| *nonce)
+    }
+
+    /// Whether that one was signed so lately that it may still arrive at a nonce that
+    /// `state` shows open, and that this session did not see used.
+    fn key_change_waits(&self, id: Identifier, state: u64) -> bool {
+        let all = (self.key_changes.lock()).unwrap_or_else(PoisonError::into_inner);
+        (all.get(&id)).is_some_and(|(nonce, at)| {
+            takes(state, *nonce, id)
+                && !self.disconnect_nonce_spent(id, *nonce)
+                && unconfirmed::waits_since(*at)
+        })
+    }
+
+    /// The last key change was signed `secs` seconds earlier.
+    #[cfg(test)]
+    pub(super) fn age_key_changes(&self, secs: u64) {
+        for (_, at) in self.key_changes.lock().unwrap().values_mut() {
+            *at -= secs;
+        }
     }
 
     pub(super) fn note_disconnect_nonce_spent(&self, id: Identifier, nonce: u64) {
@@ -868,6 +890,11 @@ pub(super) async fn nonce_for(
     if had_spent_disconnect {
         super::app_connect::clear_spent_conflict_nonces(session, wallet_id, id, state).await;
     }
+    if nonces.key_change_waits(id, state) {
+        return Err(CreditsError::MovePending {
+            id: id.to_string(Encoding::Base58),
+        });
+    }
     let mut open = None;
     for row in unconfirmed::rows(session, wallet_id, id).await? {
         let k = row.nonce;
@@ -908,8 +935,8 @@ pub(super) async fn nonce_for(
             }
         }
     }
-    if open.is_some() && tip + 1 < nonces.floor(id) {
-        // From before a nonce this session saw used: it may be that one.
+    if open.is_some_and(|k| tip + 1 < nonces.floor(id) || nonces.disconnect_nonce_spent(id, k)) {
+        // From before a nonce this session saw used: it may be, or is, that one.
         return Err(PlatformError::Unavailable.into());
     }
     let next = open

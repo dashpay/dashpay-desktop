@@ -56,7 +56,7 @@ use crate::{NetworkSession, WalletId};
 
 #[path = "requests_net.rs"]
 mod net;
-pub(super) use net::{RequestNet, SdkRequests, UpdateFailed, update_identity};
+pub(super) use net::{RequestNet, SdkRequests, UpdateFailed, signed_update, update_identity};
 
 /// One call's sides: one of the wallet's identities and another user.
 #[derive(Debug, Clone, Copy)]

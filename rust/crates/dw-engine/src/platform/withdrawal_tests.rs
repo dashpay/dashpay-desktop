@@ -1500,11 +1500,11 @@ fn recent_withdrawals_of_a_wallet_gone_from_the_manager_do_not_panic() {
     );
 }
 
-/// A withdrawal takes the nonce after Platform's newest whatever a request kept
-/// in DashPay Sign or a change of the keys of unknown outcome holds: only one
-/// write at a nonce can execute. Mutant: sign past them.
+/// A withdrawal waits ten minutes for a change of the keys of unknown outcome, its approval
+/// unused, then takes its nonce, as it does whatever a request kept in DashPay Sign holds:
+/// only one write at a nonce can execute. Mutants: don't wait; sign past them.
 #[test]
-fn a_withdrawal_signs_at_the_next_nonce_beside_what_may_still_execute() {
+fn a_withdrawal_takes_the_next_nonce_once_no_key_change_may_arrive_there() {
     use super::super::app_sign::HeldNonce;
     let w = World::new(5 * DASH);
     let next = (w.net.state() & IDENTITY_NONCE_VALUE_FILTER) + 1;
@@ -1516,8 +1516,38 @@ fn a_withdrawal_signs_at_the_next_nonce_beside_what_may_still_execute() {
     w.f.s.platform.app_sign.keep(w.f.wallet, id(ME), kept);
     w.f.s.withdrawal_nonces.key_change_signed(id(ME), next);
     let part = WithdrawAmount::Credits { credits: DASH };
-    w.withdraw(part, &w.f.grant(2 * DASH)).unwrap();
+    let grant = w.f.grant(2 * DASH);
+    for aged in [0, 10 * 60 - 30] {
+        w.f.s.withdrawal_nonces.age_key_changes(aged);
+        let waits = w.withdraw(part, &grant).unwrap_err();
+        assert_eq!(waits.code(), "credits.move_pending");
+        assert!(w.f.unused(&grant) && w.net.sent().is_empty());
+    }
+    w.f.s.withdrawal_nonces.age_key_changes(30);
+    w.withdraw(part, &grant).unwrap();
     assert_eq!(nonce_of(&w.net.sent()[0]), next);
+}
+
+/// A Disconnect quoted again is signed at the nonce its own record holds, also where that is
+/// past the next one, which another app's holds: signed there, the earlier one could be
+/// charged too. Any other change takes the one at the next nonce. Mutant: hold no own one
+/// past the next.
+#[test]
+fn a_disconnect_quoted_again_keeps_its_own_nonce() {
+    use super::super::app_connect::DisconnectNonceKind;
+    let w = World::new(DASH);
+    let held = |nonce| {
+        let kind = DisconnectNonceKind::Reserved {
+            observed_tip: Some(29),
+            observed_height: Some(1),
+        };
+        (nonce, String::new(), kind)
+    };
+    for (own, nonce) in [(Some(31), 31), (Some(30), 30), (None, 30)] {
+        let all = (vec![held(30), held(31)], own);
+        let chosen = key_change_nonce(&w.f.s, w.f.wallet, id(ME), 0, (29, 1), all);
+        assert_eq!(w.f.engine.block_on(chosen).unwrap(), nonce, "{own:?}");
+    }
 }
 
 #[cfg(unix)]

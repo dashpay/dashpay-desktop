@@ -17,7 +17,7 @@ use dpp::block::extended_epoch_info::ExtendedEpochInfo;
 use dpp::block::extended_epoch_info::v0::ExtendedEpochInfoV0Getters;
 use dpp::contract_group::ContractGroupInfo;
 use dpp::data_contract::DataContract;
-use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
+use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, Purpose};
 use dpp::platform_value::Value;
 use dpp::prelude::Identifier;
@@ -25,8 +25,6 @@ use dpp::serialization::{
     PlatformDeserializableTrusted, PlatformSerializable, PlatformSerializableWithPlatformVersion,
 };
 use dpp::state_transition::StateTransition;
-use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
-use dpp::state_transition::identity_update_transition::methods::IdentityUpdateTransitionMethodsV0;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::system_data_contracts::app_connect_contract;
 use platform_wallet::PlatformWallet;
@@ -409,23 +407,17 @@ impl ConnectNet for SdkConnect {
         nonce: u64,
         signer: &VaultIdentitySigner,
     ) -> Result<Vec<u8>, PlatformError> {
-        let mut updated = identity.clone();
-        updated.set_revision(identity.revision() + 1);
-        let transition = IdentityUpdateTransition::try_from_identity_with_signer(
-            &updated,
-            &master_key_id,
-            Vec::new(),
-            disable,
-            nonce,
-            0,
-            signer,
+        let keys = (Vec::new(), disable);
+        let transition = requests::signed_update(
             self.0.version(),
-            None,
+            identity,
+            master_key_id,
+            keys,
+            nonce,
+            signer,
         )
         .await
-        .map_err(|e| PlatformError::Internal {
-            detail: format!("sign identity update: {e}"),
-        })?;
+        .map_err(UpdateFailed::error)?;
         transition
             .serialize_to_bytes()
             .map_err(|e| PlatformError::Internal {
