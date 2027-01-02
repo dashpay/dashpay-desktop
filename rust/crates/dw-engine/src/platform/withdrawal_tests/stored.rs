@@ -1,6 +1,7 @@
 //! What is stored of a withdrawal or a transfer whose outcome is not known, and
 //! how it is decided after a restart.
 
+use super::super::super::credits::WithdrawToPlatformOutcome;
 use super::super::super::platform_moves::parse;
 use super::super::super::requests::tests::keys;
 use super::super::super::unconfirmed;
