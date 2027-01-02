@@ -1042,13 +1042,11 @@ fn a_removal_finds_an_account_that_only_the_vaults_file_has() {
 #[test]
 fn an_account_added_during_an_edit_of_the_birth_height_is_scanned_from_before() {
     let fx = Fx::new();
-    let options = ImportOptions {
-        birth_height: Some(500),
-        ..Default::default()
-    };
     let words = Zeroizing::new(ABANDON.as_bytes().to_vec());
+    let options = ImportOptions::default();
     let made = (fx.s).import_generated_wallet(words, Zeroizing::new(Vec::new()), options);
     let wallet = fx.engine.block_on(made).unwrap();
+    assert!(fx.engine.block_on(fx.s.made_here(wallet)).unwrap());
     let (at_birth, reached) = std::sync::mpsc::channel();
     let (go_on, edited) = std::sync::mpsc::channel::<()>();
     *fx.s.at_account_birth.lock().unwrap() = Some(Box::new(move || {
@@ -1066,5 +1064,8 @@ fn an_account_added_during_an_edit_of_the_birth_height_is_scanned_from_before() 
     go_on.send(()).unwrap();
     let account = fx.engine.block_on(adding).unwrap().unwrap();
     let birth = |id| fx.s.wallet_info(&id).unwrap().birth_height;
-    assert_eq!((birth(wallet), birth(account)), (Some(900), Some(0)));
+    assert_eq!(birth(account), Some(0));
+    let manager = fx.s.manager().unwrap();
+    let edited = crate::keys::birth_checkpoint(&manager, wallet);
+    assert_eq!(fx.engine.block_on(edited), 899, "the edit was stored");
 }
