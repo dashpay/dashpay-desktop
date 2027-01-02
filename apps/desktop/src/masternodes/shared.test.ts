@@ -505,7 +505,7 @@ describe("Abandon", () => {
 
   it("offers Abandon only while the recovery read lists it", () => {
     const out = participantSession("funding_signed", { txid: "7e".repeat(32), discardable: false });
-    expect(out.abandonCharge, "one reserved coin spent whole").toBe(193);
+    expect(out.abandonCharge, "one reserved coin spent whole").toBe(19_300);
     expect(canAbandon(out)).toBe(true);
     expect(canAbandon({ ...out, abandonCharge: null }), "no Abandon listed").toBe(false);
   });

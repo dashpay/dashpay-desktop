@@ -568,6 +568,7 @@ export function toolsHandlers(deps: ToolsDeps): Handlers {
         ...(world.pending.platform?.fundUnknown === "recorded" ? [{ step: FUND_STEP, state: "maybeSent" as const, repair: null, blocked: { reason: "ownLockUnconfirmed" as const, retryLater: true } }] : []),
         ...(world.pending.platform?.fundUnknown === "stopped" ? [{ step: FUND_STEP, state: "maybeSent" as const, repair: null, blocked: { reason: "coinsChecked" as const, retryLater: true } }] : []),
         ...(world.pending.platform?.fundUnknown === "uncounted" ? [{ step: FUND_STEP, state: "maybeSent" as const, repair: null, blocked: { reason: "coinsUncounted" as const, retryLater: true } }] : []),
+        ...(world.pending.platform?.fundUnknown === "abandonable" ? [{ step: FUND_STEP, state: "maybeSent" as const, repair: null, blocked: { reason: "spendAbandonable" as const, retryLater: true } }] : []),
       ];
     },
     resolve_stuck_funding: ({ walletId, step, grant: grantId }, { world }) => {

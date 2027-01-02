@@ -47,7 +47,7 @@ use crate::send::plan::{
     INPUT_SIZE, MAX_INPUTS, dust_threshold, fee_for, output_size, varint_size,
 };
 use crate::send::{
-    CoinSource, MAX_TX_FEE, MIN_FEE_PER_KB, PreparedInput, PreparedOutput, PreparedSummary,
+    CoinSource, MAX_TX_FEE, PreparedInput, PreparedOutput, PreparedSummary, RECOMMENDED_FEE_PER_KB,
     SendFailure, l1_address,
 };
 use crate::session::Manager;
@@ -80,16 +80,16 @@ pub(crate) fn tx_size(inputs: usize, outputs: &[usize], payload: usize) -> usize
 }
 
 /// Largest-first selection over `candidates` for `outputs` and a payload of
-/// `payload` bytes, at the relay minimum (D22). Change pays a script of
+/// `payload` bytes, at the rate every payment uses (D22). Change pays a script of
 /// `change_len` bytes; a remainder at or below its dust threshold goes to
-/// the fee, as `send::plan` does.
+/// the fee, as `send::plan` does, unless it is the only output.
 pub(crate) fn plan_funding(
     candidates: &[Utxo],
     outputs: &[TxOut],
     payload: usize,
     change_len: usize,
 ) -> Result<Funding, SendFailure> {
-    let rate = FeeRate::new(MIN_FEE_PER_KB);
+    let rate = FeeRate::new(RECOMMENDED_FEE_PER_KB);
     let target: u64 = outputs.iter().map(|o| o.value).sum();
     let lens: Vec<usize> = outputs.iter().map(|o| o.script_pubkey.len()).collect();
     let mut with_change = lens.clone();
@@ -115,12 +115,16 @@ pub(crate) fn plan_funding(
         let change = total
             .checked_sub(target.saturating_add(fee))
             .filter(|c| *c > dust_threshold(change_len));
+        // The change is then the only output, and no transaction goes without one.
+        if change.is_none() && outputs.is_empty() {
+            continue;
+        }
         let fee = match change {
             Some(_) => fee,
             None => total - target,
         };
         // Core's `-maxtxfee` (`CreateTransaction`), as the wallet's send:
-        // never reached at the relay minimum within `MAX_INPUTS`.
+        // never reached at this rate within `MAX_INPUTS`.
         if fee > MAX_TX_FEE {
             return Err(SendFailure::AbsurdFee { fee });
         }
@@ -130,7 +134,12 @@ pub(crate) fn plan_funding(
             change,
         });
     }
-    let fee = fee_for(rate, tx_size(chosen.len().max(1), &lens, payload)).unwrap_or(0);
+    let least = if outputs.is_empty() {
+        &with_change
+    } else {
+        &lens
+    };
+    let fee = fee_for(rate, tx_size(chosen.len().max(1), least, payload)).unwrap_or(0);
     Err(if available < target {
         SendFailure::AmountExceedsBalance { available }
     } else {
@@ -256,7 +265,7 @@ pub(crate) fn summarize(
     PreparedSummary {
         txid: tx.txid().to_string(),
         fee,
-        fee_rate_per_kb: MIN_FEE_PER_KB,
+        fee_rate_per_kb: RECOMMENDED_FEE_PER_KB,
         size_bytes: size,
         inputs: tx
             .input
@@ -1124,15 +1133,36 @@ mod tests {
         let f = plan_funding(&coins, std::slice::from_ref(&collateral), 200, 25).unwrap();
         assert_eq!(f.inputs.len(), 1);
         assert_eq!(f.inputs[0].value(), 2_000_000);
-        let size = tx_size(1, &[25, 25], 200) as u64;
-        assert_eq!(f.fee, size);
-        assert_eq!(f.change, Some(2_000_000 - 1_000_000 - size));
+        let fee = tx_size(1, &[25, 25], 200) as u64 * 100;
+        assert_eq!(f.fee, fee);
+        assert_eq!(f.change, Some(2_000_000 - 1_000_000 - fee));
 
         // Exactly enough but for dust: no change, the remainder is fee.
-        let bare = tx_size(1, &[25], 200) as u64;
+        let bare = tx_size(1, &[25], 200) as u64 * 100;
         let tight = [coin(4, 0, 1_000_000 + bare + 100)];
         let f = plan_funding(&tight, std::slice::from_ref(&collateral), 200, 25).unwrap();
         assert_eq!((f.change, f.fee), (None, bare + 100));
+
+        // Without another output the change is never left out: one coin that pays
+        // the fee alone takes a second, or is refused.
+        let bare = tx_size(1, &[], 200) as u64 * 100;
+        let with_change = tx_size(1, &[25], 200) as u64 * 100 + dust_threshold(25);
+        for value in [bare, bare + 1, with_change] {
+            let refused = plan_funding(&[coin(6, 0, value)], &[], 200, 25).unwrap_err();
+            assert!(
+                matches!(refused, SendFailure::AmountWithFeeExceedsBalance { .. }),
+                "{value}: {refused:?}"
+            );
+            let two = [coin(6, 0, value), coin(7, 0, value)];
+            let f = plan_funding(&two, &[], 200, 25).unwrap();
+            assert_eq!(f.inputs.len(), 2);
+            assert!(f.change.is_some(), "{value}");
+        }
+        let f = plan_funding(&[coin(6, 0, with_change + 1)], &[], 200, 25).unwrap();
+        assert_eq!(
+            (f.inputs.len(), f.change),
+            (1, Some(dust_threshold(25) + 1))
+        );
 
         let none = plan_funding(&[], std::slice::from_ref(&collateral), 200, 25).unwrap_err();
         assert_eq!(none, SendFailure::AmountExceedsBalance { available: 0 });

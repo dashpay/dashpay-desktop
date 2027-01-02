@@ -1178,7 +1178,6 @@ fn reopen_with(
     session: Arc<NetworkSession>,
     no_platform: bool,
 ) -> Arc<NetworkSession> {
-    *session.close_load_wait.lock().unwrap() = Some(super::LOAD_WAIT);
     drop(session);
     assert!(
         engine

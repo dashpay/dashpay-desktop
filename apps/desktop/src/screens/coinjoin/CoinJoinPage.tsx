@@ -183,9 +183,11 @@ function InCoinJoinRow({ walletId, network, status, shown }: { walletId: string;
       <p className="coinjoin-in-amount" data-testid="coinjoin-in-amount">
         <span className="coinjoin-in-figure">{figure}</span> <span className="coinjoin-in-label">{label}</span>
       </p>
-      <DashButton variant="tintedBlue" size="small" data-testid="coinjoin-return-open" onClick={() => (money.held > 0 ? back.begin() : move.begin("wallet"))}>
-        {COINJOIN_FREE_ACTION.label}
-      </DashButton>
+      {money.free + money.held > 0 && (
+        <DashButton variant="tintedBlue" size="small" data-testid="coinjoin-return-open" onClick={() => (money.held > 0 ? back.begin() : move.begin("wallet"))}>
+          {COINJOIN_FREE_ACTION.label}
+        </DashButton>
+      )}
       <MoveMixedSheet flow={move} network={network} />
       <ReturnToCoreSheet flow={back} network={network} />
     </section>
@@ -345,8 +347,8 @@ function MoveMixedCard({ walletId, network, status }: { walletId: string; networ
   const wait = moveShieldWait(shieldedStatus.data);
   // The plan itself says what there is to move.
   if (!showsMoveCard(status, flow, returnFlow)) return null;
-  const hasFree = status.balances.coinjoinAccount > 0 || flow.open || flow.running || flow.step === "done";
-  const hasHeld = status.balances.heldFromMixing > 0 || returnFlow.open || returnFlow.running || returnFlow.step === "done";
+  const hasFree = status.balances.coinjoinMovable > 0 || flow.open || flow.running || flow.step === "done";
+  const hasHeld = status.balances.heldReturnable > 0 || returnFlow.open || returnFlow.running || returnFlow.step === "done";
   return (
     <section
       className="coinjoin-move card-l1"
@@ -357,9 +359,9 @@ function MoveMixedCard({ walletId, network, status }: { walletId: string; networ
       <h2 className="card-title" id={`${id}-title`}>
         {hasFree ? MOVE_COPY.card.title : RETURN_COPY.settingsTitle}
       </h2>
-      {status.balances.heldFromMixing > 0 && (
+      {status.balances.heldReturnable > 0 && (
         <p className="field-hint" data-testid="coinjoin-held-note">
-          {RETURN_COPY.cardHeld(shownAmount(status.balances.heldFromMixing))}
+          {RETURN_COPY.cardHeld(shownAmount(status.balances.heldReturnable))}
         </p>
       )}
       <div className="coinjoin-move-actions">

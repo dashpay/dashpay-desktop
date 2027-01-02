@@ -215,7 +215,6 @@ pub(super) fn setting(session: &Arc<NetworkSession>, scope: &str, key: &str) -> 
 /// Closes the network; returns its directory.
 pub(super) fn close(engine: &Engine, session: Arc<NetworkSession>) -> std::path::PathBuf {
     let dir = session.data_dir().to_path_buf();
-    *session.close_load_wait.lock().unwrap() = Some(LOAD_WAIT);
     drop(session);
     assert!(
         engine

@@ -148,6 +148,7 @@ const IMPLEMENTED: &[&str] = &[
     "DashPay.withdraw_quote",
     "DashPay.withdraw",
     "DashPay.withdrawals",
+    "DashPay.withdrawal_delivered",
     // C-routes C6a-1: credits to an own Platform address.
     "DashPay.withdraw_to_platform_quote",
     "DashPay.withdraw_to_platform",
@@ -485,7 +486,9 @@ const NOT_FACADE: &[&str] = &[
     "topup_tests.rs",
     "trust.rs",
     "trust_tests.rs",
+    "unconfirmed.rs",
     "unfinished_auto.rs",
+    "unfinished_auto_tests.rs",
     "unfinished_conformance.rs",
     "unfinished_funds.rs",
     "unfinished_locks.rs",
@@ -1324,6 +1327,8 @@ fn error_codes_match_the_contract() {
             CreditsError::WithdrawalLanded {
                 artifact: String::new(),
             },
+            CreditsError::EarlierWithdrawalUnknown,
+            CreditsError::EarlierUnknown,
             CreditsError::MovePending { id: String::new() },
             CreditsError::RecipientInvalid {
                 reason: dw_engine::platform::RecipientProblem::Own,
@@ -1977,6 +1982,8 @@ fn every_unimplemented_call_returns_not_implemented_with_its_name() {
         ] {
             assert_eq!(refused.unwrap_err().code(), "wallet_not_found");
         }
+        let no_receipt = dp.withdrawal_delivered(s()).await;
+        assert_eq!(no_receipt.unwrap_err().code(), "invalid_argument");
 
         // Release 0.1 (lane E2): the Platform addresses refuse an unknown
         // wallet.

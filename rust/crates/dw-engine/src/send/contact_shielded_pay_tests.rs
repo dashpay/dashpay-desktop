@@ -45,6 +45,11 @@ impl Fixture {
     /// The payment's call, under `grant` issued for it.
     fn call(&self, to: u8, credits: u64, grant: &str, confirm: bool) -> PayCall {
         self.approve_from(grant, to, credits, PaymentSource::Shielded);
+        self.call_as_is(to, credits, grant, confirm)
+    }
+
+    /// The payment's call under `grant`, whatever that was issued for.
+    fn call_as_is(&self, to: u8, credits: u64, grant: &str, confirm: bool) -> PayCall {
         PayCall {
             identity: b58(ME),
             contact: b58(to),
@@ -67,6 +72,20 @@ impl Fixture {
     ) -> tokio::task::JoinHandle<Result<ContactPayOutcome, ContactError>> {
         let (s, w, lib) = (Arc::clone(&self.session), self.wallet, Arc::clone(lib));
         (self.session.rt).spawn(async move { shielded_payout::pay(&s, w, &*lib, call).await })
+    }
+
+    /// Waits until `paying` is among the payments being sent, which it stays
+    /// until something lets it go on.
+    fn until_sending(
+        &self,
+        paying: &tokio::task::JoinHandle<Result<ContactPayOutcome, ContactError>>,
+    ) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(180);
+        while self.session.platform.sends.lock().unwrap().is_empty() {
+            assert!(!paying.is_finished(), "it did not wait");
+            assert!(std::time::Instant::now() < until, "it did not start");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 
     pub(super) fn shielded(
@@ -429,8 +448,9 @@ fn a_payout_takes_only_its_own_flows_lease() {
     assert_eq!(lib.spent_fvks(), [fvk], "the wallet's shielded spend key");
 }
 
-/// A Platform payout's flow lease holds no shielded spend key: a Shielded
-/// payout under it fails closed before anything is signed, the row
+/// A Platform payout's flow lease pays no Shielded payout: refused before a row is
+/// written or an address taken. Were it issued for one all the same, it holds no
+/// shielded spend key: that fails closed before anything is signed, the row
 /// settles not sent and the address goes back with the pair.
 #[test]
 fn a_platform_flow_lease_fails_closed_at_the_shielded_spend_key() {
@@ -445,6 +465,11 @@ fn a_platform_flow_lease_fails_closed_at_the_shielded_spend_key() {
             (s.begin_flow(f.wallet, flow, grants, Some(PaymentSource::Platform))).await
         })
         .unwrap();
+    let as_is = f.call_as_is(BOB, credits(), &lease, false);
+    let refused = f.engine.block_on(f.spawn_shielded(&lib, as_is)).unwrap();
+    assert_eq!(code(&refused.unwrap_err()), "platform.grant_invalid");
+    assert!(f.payout_rows().is_empty() && f.reserved(BOB).is_none());
+
     let refused = f.shielded(&lib, BOB, &lease).unwrap_err();
     assert_eq!(code(&refused), "platform.needs_grant", "{refused:?}");
     assert!(lib.spent_fvks().is_empty(), "nothing signed");
@@ -969,13 +994,14 @@ fn a_payout_whose_dispatch_was_not_recorded_is_not_sent_with_its_address_consume
 #[test]
 fn a_payment_by_username_waits_for_the_one_to_the_contact() {
     let f = fixture(false);
+    *f.session.look_limit.lock().unwrap() = Some(std::time::Duration::from_secs(180));
     let lib = f.hooked();
     let held = crate::platform::shielded_pool::wallet_lock(&f.session, f.wallet);
     let held = f.engine.block_on(async move { held.lock_owned().await });
     let call = f.call(BOB, credits(), &f.credits_grant(), false);
     let paying = f.spawn_shielded(&lib, call);
+    f.until_sending(&paying);
     let (s, w) = (Arc::clone(&f.session), f.wallet);
-    std::thread::sleep(std::time::Duration::from_millis(200));
     let new = f.session.rt.spawn(async move {
         let to = crate::platform::abandoned_payment::To {
             identity: Some(b58(BOB)),
@@ -995,6 +1021,7 @@ fn a_payment_by_username_waits_for_the_one_to_the_contact() {
 #[test]
 fn a_payment_to_a_contact_waits_for_the_one_started_before() {
     let f = fixture(false);
+    *f.session.look_limit.lock().unwrap() = Some(std::time::Duration::from_secs(180));
     let lib = f.hooked();
     let payee = crate::platform::ShieldPayee {
         identity: b58(BOB),
@@ -1006,10 +1033,7 @@ fn a_payment_to_a_contact_waits_for_the_one_started_before() {
     let paying = f.spawn_shielded(&lib, call);
     // It waits without the wallet's lock, which the other one needs.
     let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
-    while f.session.platform.sends.lock().unwrap().is_empty() {
-        assert!(!paying.is_finished(), "it did not wait");
-        pause(5);
-    }
+    f.until_sending(&paying);
     pause(100);
     let lock = crate::platform::shielded_pool::wallet_lock(&f.session, f.wallet);
     let free = (0..40).any(|_| {

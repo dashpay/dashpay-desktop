@@ -40,7 +40,7 @@ export interface CreditsWorld {
   /** What the next `withdraw` comes to: Platform's answer, an unanswered broadcast whose document
    * is not found (`unknown`), or one whose document is (`landed`); `lostLanded`: unanswered and not
    * found, then it executes before the next withdrawal, which reads it back and is refused (D24). */
-  nextWithdraw: "applied" | "unknown" | "landed" | "lostLanded";
+  nextWithdraw: "applied" | "unknown" | "landed" | "lostLanded" | "earlierWithdrawal" | "earlierMove";
   /** `lostLanded`'s withdrawal, executing unseen, and what it takes. */
   lost: { doc: Withdrawal; total: bigint } | null;
 }
@@ -374,12 +374,16 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
       const credits = withdrawPlan(BigInt(me.balance ?? "0"), amount);
       return { credits: String(credits), feeCredits: String(WITHDRAW_RULES.fee), expectedDuffs: withdrawPayout(credits), grant: { maxDuffs: 0, maxCredits: String(credits + WITHDRAW_RULES.fee) } };
     },
-    // The engine's order (m4 §2.8): the destination, the plan on the balance, the grant, then the
-    // broadcast. Platform's fee is the reserve here; the real one is metered and lower.
+    // The engine's order (m4 §2.8): what the grant was issued for, the destination, the plan on the
+    // balance, the grant's budget, then the broadcast. Platform's fee is the reserve here; the real one
+    // is metered and lower.
     credits_withdraw: ({ walletId, identity, to, amount, grant }, ctx) => {
       const { world } = ctx;
       const dp = d.dashpay(world, walletId, identity);
       const me = dp.identities.find((i) => i.identity === identity)!;
+      if (amount.kind === "all") throw fail("credits.quote_changed", "everything is withdrawn as its quote showed it");
+      const g = d.grant(world, grant, walletId, ["platformOp"]);
+      d.named(g, { kind: "withdrawal", identity, to, amount });
       if (classifyAddress(world.launch.network.dirName, to).kind !== "core")
         throw fail("invalid_argument", "not a Dash address of the network", { kind: "reason", reason: "not a Dash address of the network" });
       const credits = withdrawPlan(BigInt(me.balance ?? "0"), amount);
@@ -396,8 +400,12 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
         apply(d, ctx, walletId, dp, identity, -lost.total);
         throw fail("credits.withdrawal_landed", "the earlier withdrawal went through", { kind: "artifact", artifact: lost.doc.id });
       }
-      const g = d.grant(world, grant, walletId, ["platformOp"]);
-      d.named(g, { kind: "withdrawal", identity, to, amount });
+      // Nobody can tell what became of an earlier one: said once, before the grant.
+      if (c.nextWithdraw === "earlierWithdrawal" || c.nextWithdraw === "earlierMove") {
+        const code = c.nextWithdraw === "earlierMove" ? "credits.earlier_unknown" : "credits.earlier_withdrawal_unknown";
+        c.nextWithdraw = "applied";
+        throw fail(code, "an earlier withdrawal may have gone through");
+      }
       if (g?.grant.purpose.kind !== "platformOp") throw fail("platform.grant_invalid", "grant invalid");
       if (BigInt(g.grant.purpose.maxCredits) < total)
         throw fail("platform.grant_exceeded", "grant exceeded", { kind: "budget", purpose: "credits", needed: String(total), remaining: g.grant.purpose.maxCredits });
@@ -410,9 +418,13 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
         throw fail("platform.broadcast_unknown", "withdrawal outcome unknown", { kind: "artifact", artifact: id });
       c.withdrawals = [{ id, credits: String(credits), expectedDuffs, to: to.trim(), status: "queued", createdAt: at, updatedAt: at }, ...c.withdrawals];
       const remaining = apply(d, ctx, walletId, dp, identity, -total);
-      return { credits: String(credits), expectedDuffs, remainingCredits: c.nextWithdraw === "landed" ? null : remaining, withdrawal: id } satisfies WithdrawOutcome;
+      return { credits: String(credits), expectedDuffs, remainingCredits: c.nextWithdraw === "landed" ? null : remaining, withdrawal: id, receipt: `${identity}/${c.withdrawals.length}/${id}` } satisfies WithdrawOutcome;
     },
     credits_withdrawals: ({ walletId, identity }, { world }) => creditsOf(d.dashpay(world, walletId, identity)).withdrawals,
+    credits_withdrawal_received: ({ receipt }) => {
+      if (receipt.split("/").length !== 3) throw fail("invalid_argument", "no receipt of a withdrawal or transfer", { kind: "reason", reason: "no receipt of a withdrawal or transfer" });
+      return null;
+    },
     credits_resolve_top_up: ({ walletId, txid }, ctx) => {
       const c = creditsOf(d.dashpay(ctx.world, walletId));
       const row = c.pending.find((p) => p.txid === txid && p.proved);

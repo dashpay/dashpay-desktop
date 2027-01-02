@@ -148,6 +148,8 @@ codes! {
         TopUpPending = "credits.top_up_pending",
         WithdrawalOutOfRange = "credits.withdrawal_out_of_range",
         WithdrawalLanded = "credits.withdrawal_landed",
+        EarlierWithdrawalUnknown = "credits.earlier_withdrawal_unknown",
+        EarlierUnknown = "credits.earlier_unknown",
         MovePending = "credits.move_pending",
         RecipientInvalid = "credits.recipient_invalid",
         SendOutOfRange = "credits.send_out_of_range",
@@ -818,6 +820,8 @@ impl From<CreditsError> for AppError {
                 CreditsCode::WithdrawalLanded,
                 Some(ErrorData::Artifact { artifact }),
             ),
+            C::EarlierWithdrawalUnknown => (CreditsCode::EarlierWithdrawalUnknown, None),
+            C::EarlierUnknown => (CreditsCode::EarlierUnknown, None),
             C::MovePending { id } => (
                 CreditsCode::MovePending,
                 Some(ErrorData::Artifact { artifact: id }),
@@ -1054,6 +1058,8 @@ mod tests {
             CreditsError::TopUpPending { txid: s() },
             CreditsError::WithdrawalOutOfRange { min: 1, max: 2 },
             CreditsError::WithdrawalLanded { artifact: s() },
+            CreditsError::EarlierWithdrawalUnknown,
+            CreditsError::EarlierUnknown,
             CreditsError::MovePending { id: s() },
             CreditsError::RecipientInvalid {
                 reason: RecipientProblem::Network,

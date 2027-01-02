@@ -54,8 +54,39 @@ pub fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
     }
 }
 
+/// A loopback port that refuses every connection for as long as this lives: bound,
+/// but not listened on. One that is only given back can be the next that another
+/// server gets, of this test or of one that runs beside it.
+pub struct ClosedPort(socket2::Socket);
+
+impl ClosedPort {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)
+            .expect("a socket");
+        let any = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
+        socket.bind(&any.into()).expect("a free port");
+        Self(socket)
+    }
+
+    pub fn addr(&self) -> std::net::SocketAddr {
+        let addr = self.0.local_addr().expect("its address");
+        addr.as_socket().expect("an IP address")
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_closed_port_refuses_and_is_given_to_nobody_else() {
+        let closed = super::ClosedPort::new();
+        for _ in 0..2 {
+            let refused = std::net::TcpStream::connect(closed.addr()).unwrap_err();
+            assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
+            assert!(std::net::TcpListener::bind(closed.addr()).is_err());
+        }
+    }
+
     #[test]
     fn a_directory_in_use_is_copied_without_its_lock_files_and_shared_memory() {
         let dir = super::private_tempdir();

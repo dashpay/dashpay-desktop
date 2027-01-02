@@ -927,8 +927,12 @@ pub enum StuckFundingRefusalName {
     CallRunning,
     JournalUnavailable,
     /// This transaction spends the wallet's coins and is not ChainLocked
-    /// yet: wait for its ChainLock, or abandon it.
+    /// yet: wait for its ChainLock.
     SpendUnsettled {
+        txid: String,
+    },
+    /// The same of one that is in no block, and whose Abandon Activity offers.
+    SpendAbandonable {
         txid: String,
     },
     /// Every coin this asset lock spends is already spent.
@@ -974,6 +978,7 @@ impl From<dw_engine::platform::lease::StuckFundingRefusal> for StuckFundingRefus
             R::SpendUnsettled(t) | R::OwnLockUnfinalized(t) | R::OwnLockUnconfirmed(t) => {
                 Self::SpendUnsettled { txid: txid(t) }
             }
+            R::SpendAbandonable(t) => Self::SpendAbandonable { txid: txid(t) },
             R::LockInputsSpent(t) => Self::LockInputsSpent { txid: txid(t) },
             R::LockCoinsUncounted(t) => Self::LockCoinsUncounted { txid: txid(t) },
             R::LockAbandoned(t) => Self::LockAbandoned { txid: txid(t) },

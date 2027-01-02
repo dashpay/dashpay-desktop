@@ -648,6 +648,7 @@ export class IpcBackend implements Backend {
   creditsWithdrawToPlatform = cmd.creditsWithdrawToPlatform;
   creditsTopUpFromPlatformQuote = cmd.creditsTopUpFromPlatformQuote;
   creditsTopUpFromPlatform = cmd.creditsTopUpFromPlatform;
+  creditsWithdrawalReceived = cmd.creditsWithdrawalReceived;
   creditsWithdrawals = cmd.creditsWithdrawals;
   // The search is the renderer's (U-05 D13): dash-qt's wildcards over label and address.
   addressBook = (walletId: string, purpose: AddressPurposeName | null) => cmd.addressBook(walletId, purpose, null);

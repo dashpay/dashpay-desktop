@@ -785,9 +785,36 @@ fn a_payment_that_does_not_read_is_asked_about_at_every_address() {
         assert_eq!(asked.len(), 1, "{to}: past it once only");
         assert_eq!(asked[0].txid, first.txid().to_string());
     }
+    let (session, txid) = (wallet.session(), first.txid());
+    let stores_the_block = Arc::new((std::sync::Barrier::new(2), std::sync::Barrier::new(2)));
+    let comes = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (coin, came) = (first.input[0].previous_output, Arc::clone(&comes));
+    let of_the_block = move |changes: &platform_wallet::changeset::PlatformWalletChangeSet| {
+        let Some(core) = &changes.core else {
+            return false;
+        };
+        let record =
+            (core.records.iter()).any(|r| r.txid == txid && r.context.block_info().is_some());
+        let spend = (core.block_spends.iter())
+            .any(|spend| (spend.outpoint, spend.spender_txid) == (coin, txid));
+        assert_eq!(record, spend, "both in one write");
+        came.fetch_or(record, std::sync::atomic::Ordering::SeqCst);
+        record
+    };
+    *session.live().unwrap().store.hold_store.lock().unwrap() =
+        Some((Box::new(of_the_block), Arc::clone(&stores_the_block)));
     wallet.in_the_next_block(&first);
     wallet.scan();
-    wait_stored(&wallet.session(), wallet.id, &[first.txid()]);
+    eventually("the write with its block comes", || {
+        comes.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    stores_the_block.0.wait();
+    forget();
+    let asked = wallet.earlier(&new(&[OTHER], 2));
+    assert_eq!(asked.len(), 1, "its block isn't stored");
+    assert_eq!(asked[0].txid, txid.to_string());
+    stores_the_block.1.wait();
+    eventually("its block is stored", || wallet.spenders().contains(&txid));
     forget();
     assert!(wallet.asks_of(&[OTHER], 1).is_empty(), "in a block");
 }

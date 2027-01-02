@@ -930,8 +930,8 @@ mod tests {
             serde_json::json!({ "kind": "feeRate", "duffsPerKb": 7 })
         );
         assert_eq!(
-            data(CoinJoinFailure::InsufficientFunds { min_duffs: 140_001 }.into()),
-            serde_json::json!({ "kind": "limit", "duffs": 140_001 })
+            data(CoinJoinFailure::InsufficientFunds { min_duffs: 162_601 }.into()),
+            serde_json::json!({ "kind": "limit", "duffs": 162_601 })
         );
     }
 }

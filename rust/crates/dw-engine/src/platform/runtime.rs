@@ -309,9 +309,6 @@ pub(crate) struct PlatformRuntime {
     pub(crate) app_sign: super::app_sign::PendingSignBroadcasts,
     /// Addresses an own profile published that were judged not the wallet's.
     pub(crate) not_own: super::tips::NotOwn,
-    /// The background checks of restored transfers, and what their proved
-    /// reads showed in this session (`unfinished_auto`).
-    pub(crate) auto_checks: super::unfinished_auto::AutoChecks,
     /// The checks of this install's open shields.
     pub(super) own_shield_checks: super::shield_used::OwnChecks,
     /// The same for the identity locks a restore found (`restored_locks`).
@@ -867,7 +864,6 @@ impl PlatformRuntime {
             app_connect: Default::default(),
             app_sign: Default::default(),
             not_own: Default::default(),
-            auto_checks: Default::default(),
             own_shield_checks: Default::default(),
             identity_checks: Default::default(),
             token_adds: Default::default(),

@@ -3122,6 +3122,7 @@ name = "dw-p2p"
 version = "1.0.4"
 dependencies = [
  "dashcore",
+ "dw-testutil",
  "rand 0.8.6",
  "thiserror 2.0.21",
  "tokio",
@@ -3195,6 +3196,7 @@ name = "dw-testutil"
 version = "1.0.4"
 dependencies = [
  "libc",
+ "socket2",
  "tempfile",
 ]
 

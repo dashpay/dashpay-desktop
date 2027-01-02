@@ -183,5 +183,6 @@ test("another wallet that syncs too waits its own second before its chip says so
   expect(plain, "the other wallet's chip starts plain").toBeGreaterThanOrEqual(0);
   const shown = after.slice(plain).find((f) => f.sync !== null && /Syncing/.test(f.sync));
   expect(shown, "the other wallet's chip says Syncing").toBeDefined();
-  expect(shown!.t - after[plain].t, "after its own second").toBeGreaterThan(900);
+  // From the tap: a busy machine draws the other wallet's first frame well after its second began.
+  expect(shown!.t - picked, "after its own second").toBeGreaterThanOrEqual(1_000);
 });
