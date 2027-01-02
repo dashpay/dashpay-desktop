@@ -42,10 +42,9 @@ struct CheckClock {
     proving: bool,
 }
 
-/// What may pass between two looks at a running app's clock, a second apart
-/// ([`limited`]), on a device that is busy with a proof. In what is longer the
-/// app stood still.
-const BETWEEN_LOOKS: Duration = Duration::from_secs(2);
+/// How often the clock of a running app is looked at within its limit
+/// ([`limited`]), a proof or not: the proof runs in a task of its own.
+const LOOKS: u32 = 60;
 
 impl CheckClock {
     fn new(limit: Option<Duration>, now: Option<Duration>) -> Self {
@@ -57,8 +56,9 @@ impl CheckClock {
         }
     }
 
-    /// Counts the time since the last look. A clock that can't be read leaves
-    /// no time.
+    /// Counts the time since the last look; in a proof only what this look came
+    /// later than the next one was due. A clock that can't be read leaves no
+    /// time.
     fn look(&mut self, now: Option<Duration>) {
         let passed = match (self.looked, now) {
             (Some(looked), Some(now)) => now.saturating_sub(looked),
@@ -66,7 +66,7 @@ impl CheckClock {
         };
         self.looked = now;
         let counts = if self.proving {
-            passed.saturating_sub(BETWEEN_LOOKS)
+            passed.saturating_sub(self.limit.map_or(Duration::ZERO, |limit| limit / LOOKS))
         } else {
             passed
         };
@@ -283,7 +283,7 @@ pub(in crate::platform) async fn limited<T, E>(
     *progress.clock() = CheckClock::new(Some(limit), progress.now());
     let late = async {
         while !progress.late() {
-            tokio::time::sleep(limit / 60).await;
+            tokio::time::sleep(limit / LOOKS).await;
         }
         progress.end_check(Check::Cancelled);
         std::future::pending::<std::convert::Infallible>().await
@@ -498,12 +498,15 @@ mod tests {
     fn a_pause_in_a_proof_counts_against_its_check() {
         let mut long = clock(true);
         assert!(!long.late(at(1)));
-        assert!(long.late(at(1 + 62)));
+        assert!(long.late(at(1 + 61)));
         let mut short = clock(false);
         assert!(!short.late(at(55)));
         short.proving = true;
         assert!(!short.late(at(56)));
         assert!(short.late(at(56 + 7)));
+        let mut often = clock(true);
+        assert!((1..20).all(|n| !often.late(at(n * 4))));
+        assert!(often.late(at(20 * 4)));
     }
 
     /// A clock that could not be read once leaves no time, whatever it says

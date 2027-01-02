@@ -501,8 +501,8 @@ fn a_long_proof_ends_no_shield() {
     use crate::platform::shielded::move_progress;
     let w = world(World::new());
     w.net.fund(w.address(0), 5 * DASH);
-    *w.f.s.platform.move_checks.limit.lock().unwrap() = Some(Duration::from_millis(200));
-    *w.net.proves_for.lock().unwrap() = Some(Duration::from_millis(900));
+    *w.f.s.platform.move_checks.limit.lock().unwrap() = Some(Duration::from_secs(2));
+    *w.net.proves_for.lock().unwrap() = Some(Duration::from_secs(3));
     let (wallet, grant) = (w.f.wallet, w.f.grant(100 * DASH));
     let moved = w.call(move |net, s, w, id| async move {
         let ask = (credits(DASH), own());

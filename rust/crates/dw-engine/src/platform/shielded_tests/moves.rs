@@ -5026,10 +5026,10 @@ fn a_proof_takes_none_of_the_checks_time() {
     use super::super::shielded::move_progress;
     let fx = Fixture::new(0);
     let (s, wallet) = (&fx.s, fx.wallet);
-    *s.platform.move_checks.limit.lock().unwrap() = Some(Duration::from_millis(200));
+    *s.platform.move_checks.limit.lock().unwrap() = Some(Duration::from_secs(2));
     for proves in [true, false] {
         let call = async {
-            let long = tokio::time::sleep(Duration::from_millis(900));
+            let long = tokio::time::sleep(Duration::from_secs(3));
             match proves {
                 true => move_progress::proving(long).await,
                 false => long.await,

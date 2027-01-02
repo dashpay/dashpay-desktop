@@ -33,6 +33,8 @@ export class MoveCheck {
   tooLate = false;
   /** The engine said something of this move: before that it may not know it yet. */
   private known = false;
+  /** Cancel was pressed before that, and is asked for as soon as the engine knows the move. */
+  private wish: (() => void) | undefined;
 
   constructor(
     private readonly api: Partial<Pick<Backend, "cancelMoveCheck">>,
@@ -45,6 +47,7 @@ export class MoveCheck {
     this.past = false;
     this.tooLate = false;
     this.known = false;
+    this.wish = undefined;
   }
 
   /** What the engine says of the move that runs: once nothing stops it, no later or earlier word changes that. Whether
@@ -52,7 +55,17 @@ export class MoveCheck {
   heard({ progressId, canCancel }: MoveProgressUpdate): boolean {
     if (progressId !== this.id) return false;
     this.known = true;
+    const { wish } = this;
+    this.wish = undefined;
+    if (canCancel && wish) {
+      this.asked = false;
+      void this.cancel(wish);
+    }
     if (canCancel || this.past) return false;
+    if (wish) {
+      this.asked = false;
+      this.tooLate = true;
+    }
     return (this.past = true);
   }
 
@@ -61,17 +74,22 @@ export class MoveCheck {
     return this.api.cancelMoveCheck !== undefined && this.id !== undefined && !this.past;
   }
 
-  /** Asks the engine to end the move. The move's own call says that it did. Without an answer Cancel stays. */
+  /** Asks the engine to end the move. The move's own call says that it did. Without an answer Cancel stays. One that the
+   * engine did not know yet when it was asked is asked for again once it does. */
   async cancel(changed: () => void): Promise<void> {
-    const id = this.id;
+    const { id, known } = this;
     if (id === undefined || this.asked) return;
     this.asked = true;
-    // One it did not know yet when it was asked: its `false` says nothing, whatever it said of the move since.
-    const { known } = this;
     const stopped = await this.api.cancelMoveCheck!(this.walletId, id).catch(() => null);
     if (this.id !== id) return;
+    const unknown = stopped === false && !known && !this.past;
+    if (unknown && !this.known) {
+      this.wish = changed;
+      return;
+    }
     this.asked = stopped === true;
-    if (stopped === false && (known || this.past)) this.past = this.tooLate = true;
+    if (unknown) return this.cancel(changed);
+    if (stopped === false) this.past = this.tooLate = true;
     changed();
   }
 

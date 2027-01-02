@@ -417,29 +417,45 @@ describe("the shielded flow", () => {
       expect([c.flow.step, c.flow.notice]).toEqual(["confirm", null]);
     });
 
-    it("keeps Cancel while the engine does not know the move yet", async () => {
-      const c = await checking(async () => false);
+    /** Cancel pressed before the engine knows the move: its first answer is `false`. */
+    const early = async () => {
+      const answers: ((stopped: boolean) => void)[] = [];
+      const c = await checking(() => new Promise((r) => void answers.push(r)));
       c.flow.cancelCheck();
-      await new Promise((r) => setTimeout(r));
-      expect([c.flow.canCancel, c.flow.cancelTooLate]).toEqual([true, false]);
-      c.end(appError("platform.unavailable" as never));
+      const turn = () => new Promise((r) => setTimeout(r));
+      const ends = async () => (c.end(appError("platform.unavailable" as never)), await c.going);
+      return { c, answers, turn, ends, shows: () => [c.flow.canCancel, c.flow.cancelTooLate] };
+    };
+
+    it.each(["answer", "event"])("asks again for a Cancel pressed before the engine knew the move, the %s first", async (first) => {
+      const { c, answers, turn, shows } = await early();
+      if (first === "answer") {
+        answers[0](false);
+        await turn();
+        expect([answers.length, ...shows()]).toEqual([1, true, false]);
+        at(c.flow, c.id(), "checkTransfer");
+      } else {
+        at(c.flow, c.id(), "checkTransfer");
+        answers[0](false);
+        await turn();
+      }
+      expect([answers.length, ...shows()]).toEqual([2, true, false]);
+      answers[1](true);
+      await turn();
+      c.end(cancelled);
       await c.going;
+      expect([c.flow.step, c.flow.notice]).toEqual(["confirm", null]);
     });
 
-    it("keeps Cancel when it was pressed before the engine knew the move, whatever it says first", async () => {
-      let answer!: (stopped: boolean) => void;
-      const c = await checking(() => new Promise((r) => (answer = r)));
-      c.flow.cancelCheck();
-      at(c.flow, c.id(), "checkTransfer");
-      answer(false);
-      await new Promise((r) => setTimeout(r));
-      expect([c.flow.canCancel, c.flow.cancelTooLate]).toEqual([true, false]);
-      c.flow.cancelCheck();
+    it.each(["answer", "event"])("says that such a Cancel came too late once the approval is spent, the %s first", async (first) => {
+      const { c, answers, turn, ends, shows } = await early();
+      if (first === "answer") answers[0](false);
+      await turn();
       at(c.flow, c.id(), "checkTransfer", false);
-      answer(false);
-      await vi.waitFor(() => expect([c.flow.canCancel, c.flow.cancelTooLate]).toEqual([false, true]));
-      c.end(appError("platform.unavailable" as never));
-      await c.going;
+      if (first === "event") answers[0](false);
+      await turn();
+      expect([answers.length, ...shows()]).toEqual([1, false, true]);
+      await ends();
     });
 
     it("says that a cancel came too late, and changes nothing else", async () => {
