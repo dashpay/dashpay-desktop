@@ -28,13 +28,24 @@ impl Wallet {
         asks.map(|a| a.0).collect()
     }
 
-    fn assert_asks(&self, n: usize, of: &[&Transaction], when: &str) {
-        let of: Vec<String> = of.iter().map(|tx| tx.txid().to_string()).collect();
-        let mut asks = self.asks(n);
-        asks.sort();
-        let mut want = of.clone();
+    /// What it asks about. What the app stores as it follows the chain can take a moment.
+    fn assert_lists(&self, n: usize, of: &[&Transaction], when: &str) {
+        let mut want: Vec<String> = of.iter().map(|tx| tx.txid().to_string()).collect();
         want.sort();
-        assert_eq!(asks, want, "{when}");
+        let asks = || {
+            let mut asks = self.asks(n);
+            asks.sort();
+            asks
+        };
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while asks() != want && std::time::Instant::now() < limit {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(asks(), want, "{when}");
+    }
+
+    fn assert_asks(&self, n: usize, of: &[&Transaction], when: &str) {
+        self.assert_lists(n, of, when);
         if of.is_empty() {
             return self.goes(&new(&[FOREIGN], n));
         }
@@ -274,13 +285,13 @@ fn an_answer_counts_once_it_follows_the_replaced_block() {
             if closed {
                 wallet.start();
             }
-            wallet.assert_asks(1, &[&first], &format!("{when}: replaced"));
+            wallet.assert_lists(1, &[&first], &format!("{when}: replaced"));
             wallet.answers(&first);
-            wallet.assert_asks(1, &[], &format!("{when}: answered since"));
+            wallet.assert_lists(1, &[], &format!("{when}: answered since"));
             for _ in 0..2 {
                 wallet.start();
                 assert!(!wallet.spenders().contains(&first.txid()), "taken back");
-                wallet.assert_asks(1, &[], &format!("{when}: after a start"));
+                wallet.assert_lists(1, &[], &format!("{when}: after a start"));
             }
         }
     }
@@ -295,17 +306,17 @@ fn an_answer_before_the_sync_follows_asks_at_most_once_more() {
         let wallet = Wallet::new();
         let first = wallet.mined_after_a_start(change);
         wallet.headers_replace_the_last_block();
-        wallet.assert_asks(1, &[&first], &format!("{when}: the headers show it"));
+        wallet.assert_lists(1, &[&first], &format!("{when}: the headers show it"));
         wallet.answers(&first);
-        wallet.assert_asks(1, &[], &format!("{when}: answered"));
+        wallet.assert_lists(1, &[], &format!("{when}: answered"));
         wallet.replaces_the_last_block();
         wallet.session().hub.settle_rereads();
         let asks: &[&Transaction] = if change { &[] } else { &[&first] };
-        wallet.assert_asks(1, asks, &format!("{when}: the sync follows"));
+        wallet.assert_lists(1, asks, &format!("{when}: the sync follows"));
         wallet.answers(&first);
-        wallet.assert_asks(1, &[], &format!("{when}: answered since"));
+        wallet.assert_lists(1, &[], &format!("{when}: answered since"));
         wallet.start();
-        wallet.assert_asks(1, &[], &format!("{when}: after a start"));
+        wallet.assert_lists(1, &[], &format!("{when}: after a start"));
     }
 }
 
@@ -337,7 +348,9 @@ fn a_block_that_an_older_version_saw_replaced_ends_the_answer() {
             wallet.assert_asks(1, &[&first], &format!("{when}: started {started}"));
         }
         wallet.answers(&first);
-        assert_eq!(wallet.setting(&note), Some(format!("1:{block}")), "{when}");
+        eventually("the answer names the block", || {
+            wallet.setting(&note) == Some(format!("1:{block}"))
+        });
         for started in [false, true] {
             if started {
                 wallet.start();

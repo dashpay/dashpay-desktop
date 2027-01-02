@@ -2267,8 +2267,8 @@ enum PutAway {
 impl Fixture {
     fn replaced_and_followed(&self, txid: Txid) {
         self.replaces_the_block();
-        until("the wallet follows", || {
-            self.entry_of(txid) == Some((None, false))
+        until("the wallet follows, and asks about it", || {
+            self.entry_of(txid) == Some((None, false)) && self.is_asked_about(txid)
         });
     }
 
@@ -2560,8 +2560,8 @@ fn a_second_step_with_change_is_asked_about_out_of_its_block() {
         });
         assert!(!f.is_asked_about(txid), "started {started}: in a block");
         f.replaced_and_followed(txid);
-        let marked = f.setting(&format!("{}{txid}", crate::fork_marks::FORK_MARK_PREFIX));
-        assert!(marked.is_some(), "started {started}: it had a record there");
+        let mark = format!("{}{txid}", crate::fork_marks::FORK_MARK_PREFIX);
+        until("it had a record there", || f.setting(&mark).is_some());
         assert!(f.is_asked_about(txid), "started {started}: replaced");
         let f = f.reopen();
         assert!(f.is_asked_about(txid), "started {started}: after a start");
