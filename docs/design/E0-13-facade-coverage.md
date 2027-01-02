@@ -574,6 +574,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `Vault::hold_stashed_link` | dw-vault/src/vault/links.rs | excluded (vault): internal: the engine holds an open claim's link against the stash's expiry and eviction (DP5-03 D12); never a host's |
 | `Vault::hold_writes_for_test` | dw-vault/src/vault.rs | excluded (vault): test-only (`fault-inject`): keeps a change of the vault file under way |
 | `Vault::holds_nothing` | dw-vault/src/vault.rs | excluded (vault): internal: whether an open vault whose key the phone lost takes a new PIN; `device_unlock_status` reports that as `newPinDue` |
+| `Vault::holds_wallet_secret` | dw-vault/src/vault.rs | excluded (vault): internal: an import asks it which keys were there before its own; never a host call |
 | `Vault::is_writing` | dw-vault/src/vault.rs | excluded (vault): internal: what the app's quit waits for (`AppState::begin_quit`) |
 | `Vault::keep_signing_window_until_locked` | dw-vault/src/vault.rs | excluded (vault): internal: a phone's app keeps the window until the lock for every vault it opens (shell::vault_lock::window_lasts) |
 | `Vault::lock` | dw-vault/src/vault.rs | excluded (vault): internal: `lock` goes through NetworkSession::lock_vault, which revokes the leases around the vault's own lock |
@@ -615,6 +616,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `Vault::reveal_open_mnemonic` | dw-vault/src/vault.rs | `reveal_lost_phrase` |
 | `Vault::reveal_shielded_viewing_key` | dw-vault/src/shielded.rs | `reveal_shielded_viewing_key` |
 | `Vault::revoke_grant` | dw-vault/src/vault.rs | `revoke_grant` |
+| `Vault::save_again` | dw-vault/src/vault.rs | excluded (vault): internal: an import that finds the keys in the vault already saves them again before the wallet is listed |
 | `Vault::scan_key` | dw-vault/src/platform.rs | excluded (vault): internal: the identity scan holds the master key inside the engine |
 | `Vault::scan_key_held` | dw-vault/src/platform.rs | excluded (vault): internal: the identity scan holds the master key inside the engine |
 | `Vault::seal_shielded_metadata` | dw-vault/src/vault/links.rs | excluded (vault): internal: encrypts the engine's local Shielded Activity and dispatch metadata |

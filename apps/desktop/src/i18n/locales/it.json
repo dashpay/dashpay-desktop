@@ -6919,6 +6919,8 @@
   "settings.security.pin.change": "Cambia PIN",
   "settings.security.pin.changed": "PIN cambiato",
   "settings.security.pin.confirmEvery": "Conferma ogni pagamento",
+  "settings.security.pin.hidePresses": "Nascondi i tocchi del PIN",
+  "settings.security.pin.hidePressesNote": "I tasti del PIN non si illuminano quando li premi. Una registrazione dello schermo può comunque mostrare il puntatore del mouse.",
   "settings.security.pin.isSet": "PIN impostato",
   "settings.security.pin.next": "Avanti",
   "settings.security.pin.passphraseSet": "Passphrase impostata",

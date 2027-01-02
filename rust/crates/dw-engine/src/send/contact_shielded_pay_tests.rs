@@ -770,9 +770,10 @@ fn two_payouts_racing_on_one_flow_lease_pay_once() {
     assert!(f.reserved(BOB).is_none(), "no second address reserved");
 }
 
-/// #644: a payout from Shielded is paid only under a grant issued for it: none for
-/// no payment, another contact, amount or balance, as a grant or as a lease, each
-/// left unused.
+/// #576: a payout from Shielded is paid only under a grant issued for it: none for
+/// no payment, another contact, amount or balance, as a grant or as a lease. Each is
+/// left unused, and still pays its own. Mutants: leave it to the cap; begin a lease
+/// for a payment from another balance.
 #[test]
 fn a_shielded_payout_takes_only_the_grant_issued_for_it() {
     let f = fixture(false);
@@ -794,15 +795,33 @@ fn a_shielded_payout_takes_only_the_grant_issued_for_it() {
         assert_eq!(code(&paid.unwrap_err()), "platform.grant_invalid");
         assert!(f.grant_kept(refused));
     }
-    let (s, g) = (Arc::clone(&f.session), unnamed.clone());
-    let begun = f.engine.block_on(async move {
-        let flow = FlowKind::ContactPayFromBalance;
-        (s.begin_flow(f.wallet, flow, vec![g], Some(PaymentSource::Shielded))).await
-    });
-    assert_eq!(begun.unwrap_err().code(), "platform.grant_invalid");
-    assert!(f.grant_kept(&unnamed));
+    let begin = |g: &str| {
+        let (s, grants) = (Arc::clone(&f.session), vec![g.to_owned()]);
+        f.engine.block_on(async move {
+            let flow = FlowKind::ContactPayFromBalance;
+            (s.begin_flow(f.wallet, flow, grants, Some(PaymentSource::Shielded))).await
+        })
+    };
+    for refused in [&unnamed, &source] {
+        assert_eq!(begin(refused).unwrap_err().code(), "platform.grant_invalid");
+        assert!(f.grant_kept(refused));
+    }
+    let pay = |to: u8, credits: u64, lease: &str| {
+        let mut call = f.call(to, credits, &grant(), false);
+        call.grant = lease.to_owned();
+        (f.engine).block_on(f.spawn_shielded(&lib, call)).unwrap()
+    };
+    let lease = begin(&contact).unwrap();
+    let paid = pay(BOB, credits(), &lease);
+    assert_eq!(code(&paid.unwrap_err()), "platform.grant_invalid");
+    let lease = begin(&amount).unwrap();
+    let paid = pay(BOB, credits(), &lease);
+    assert_eq!(code(&paid.unwrap_err()), "platform.grant_invalid");
     assert!(lib.withdrawn_to().is_empty());
     assert!(f.payout_rows().is_empty() && f.reserved(BOB).is_none());
+    let paid = pay(BOB, credits() - 1, &lease);
+    assert!(paid.is_ok(), "its own: {paid:?}");
+    assert_eq!(lib.withdrawn_to().len(), 1);
 }
 
 /// A payout's `begin_flow` refuses a `PlatformOp` grant that caps no

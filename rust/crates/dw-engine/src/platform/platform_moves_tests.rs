@@ -4606,6 +4606,15 @@ fn a_named_retry_of_a_send_that_landed_pays_nothing() {
     assert_eq!(w.net.credits(them), DASH, "paid once");
     assert_eq!(w.net.sent.lock().unwrap().len(), 1, "nothing signed");
     assert!(w.f.unused(&grant), "nothing redeemed");
+    let (s, grants) = (Arc::clone(&w.f.s), vec![grant.clone()]);
+    let other = s.begin_flow(w.f.wallet, FlowKind::Withdraw, grants, None);
+    let other = w.f.engine.block_on(other).unwrap_err();
+    assert_eq!(
+        other.code(),
+        "platform.grant_invalid",
+        "it pays nothing else"
+    );
+    assert!(w.f.unused(&grant));
     assert_eq!(
         (out.id.as_str(), out.state, out.may_land),
         (first.id.as_str(), PlatformActivityState::Done, false)

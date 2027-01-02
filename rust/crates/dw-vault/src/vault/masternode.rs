@@ -293,6 +293,7 @@ impl Vault {
             valid_role(r)?;
         }
         self.with_drained_key(|writer, dek| {
+            self.settle(writer)?;
             let changes: Vec<(String, Option<&[u8]>)> = self
                 .roles_under(dek, pro_tx_hash)
                 .into_iter()

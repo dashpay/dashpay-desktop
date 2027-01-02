@@ -362,7 +362,7 @@ impl NetworkSession {
                         && super::contact_payout::refuse_on_mainnet(self).is_ok()) =>
             {
                 self.check_funds_gate(wallet_id, flow)?;
-                if !self.platform.grant_terms.all_named(wallet_id, &grants) {
+                if !(self.platform.grant_terms).all_pay_from(wallet_id, source, &grants) {
                     return Err(PlatformError::GrantInvalid);
                 }
             }
