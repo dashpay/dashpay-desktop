@@ -148,7 +148,7 @@ test.describe("Shielded spends off", () => {
       await expect(blocked).toContainText("Repair can't send these coins back: No payment of this move is known, so nothing shows which coins to send back.");
       await expect(blocked).not.toContainText("New moves into Shielded");
       const priced = page.getByTestId("repair-stuck-shield/0/funding");
-      await expect(priced).toContainText(/Repair sends the move's 3 mixed coins \(0\.30 t?DASH\) back to your wallet's main balance, at a network fee of [\u2066\u2068]*<0\.0001\u2069 t?DASH[\u2069]?\./);
+      await expect(priced).toContainText(/Repair sends the move's 3 mixed coins \(0\.30 t?DASH\) back to your wallet's main balance, at a network fee of 0\.000488 t?DASH\./);
       await expect(priced).not.toContainText("into Shielded again");
       await expect(page.getByText("These moves' payments may not have reached the network. Repair settles each by paying yourself; you confirm the coins and fee first.", { exact: true })).toBeVisible();
       await expect(page.getByText("no new move into Shielded can start", { exact: false })).toHaveCount(0);

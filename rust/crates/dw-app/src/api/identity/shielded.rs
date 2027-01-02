@@ -650,7 +650,7 @@ impl From<&dw_engine::EngineError> for ShieldRepairBlocked {
     }
 }
 
-/// Repair's payment of every coin of a stuck move back to the wallet.
+/// Repair's payment of a stuck move's coins back to the wallet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ShieldRepairCost {
