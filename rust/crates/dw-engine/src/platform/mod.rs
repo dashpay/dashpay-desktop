@@ -302,6 +302,7 @@ pub use tokens::{
     TokenBalance, TokenDirection, TokenHistory, TokenInfo, TokenSource, TokenTransfer,
     TokenUnreadable,
 };
+pub use unconfirmed::Undelivered;
 pub use unfinished::{
     LockFinish, LockKindId, LockOrigin, RecoverQuote, TransfersReport, UnfinishedLock,
     UnfinishedState, UnfinishedTransfers,

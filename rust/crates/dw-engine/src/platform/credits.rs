@@ -14,6 +14,7 @@ use super::grant_terms::PlatformPayment;
 use super::platform_addresses::{PlatformActivityState, PlatformAddressRow};
 use super::platform_moves;
 use super::topup;
+use super::unconfirmed::Undelivered;
 use super::withdrawal::{self, SdkWithdrawals};
 
 /// Why one of the wallet's coins is held: it stays, or refuses a Core Max.
@@ -568,14 +569,15 @@ impl DashPay {
     }
 
     /// Withdraws `amount` of `identity`'s credits to `to`, a P2PKH or P2SH
-    /// address of the network (`withdrawal.rs`).
+    /// address of the network (`withdrawal.rs`). The caller says once the
+    /// answer is out ([`Undelivered::delivered`]).
     pub async fn withdraw(
         &self,
         identity: String,
         to: String,
         amount: WithdrawAmount,
         grant: String,
-    ) -> Result<WithdrawOutcome, CreditsError> {
+    ) -> Result<Undelivered<WithdrawOutcome>, CreditsError> {
         self.session.refuse_platform_funds(self.wallet_id)?;
         let wallet_id = self.wallet_id;
         self.on_wallet(move |session, manager, wallet| async move {
@@ -614,14 +616,15 @@ impl DashPay {
     }
 
     /// Moves `amount` of `identity`'s credits to `to`, one of the wallet's
-    /// own Platform addresses (`credit_transfer.rs`).
+    /// own Platform addresses (`credit_transfer.rs`). The caller says once the
+    /// answer is out ([`Undelivered::delivered`]).
     pub async fn withdraw_to_platform(
         &self,
         identity: String,
         to: String,
         amount: WithdrawAmount,
         grant: String,
-    ) -> Result<WithdrawToPlatformOutcome, CreditsError> {
+    ) -> Result<Undelivered<WithdrawToPlatformOutcome>, CreditsError> {
         self.session.refuse_platform_funds(self.wallet_id)?;
         let wallet_id = self.wallet_id;
         self.on_wallet(move |session, manager, wallet| async move {

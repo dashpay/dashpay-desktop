@@ -720,7 +720,8 @@ commands! {
         grant: String,
     ) -> WithdrawOutcome {
         let dashpay = state.dashpay(&wallet_id).await?;
-        Ok(dashpay.withdraw(identity, to, amount.into(), grant).await?.into())
+        let out = dashpay.withdraw(identity, to, amount.into(), grant).await?;
+        Ok(out.delivered().await.into())
     }
 
     /// What moving credits to the wallet's own Platform address takes.
@@ -753,7 +754,7 @@ commands! {
         let out = dashpay
             .withdraw_to_platform(identity, to, amount.into(), grant)
             .await?;
-        Ok(out.into())
+        Ok(out.delivered().await.into())
     }
 
     /// What topping the identity up with `amount` of the Platform

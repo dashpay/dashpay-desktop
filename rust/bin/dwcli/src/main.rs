@@ -770,13 +770,19 @@ fn run_command(
         }
         Command::DashPay(cmd) => {
             // Unlocks itself, so a failed unlock is a JSON error too, and
-            // prints its JSON line once the engine is shut down. A panic on
+            // prints its JSON line once the engine is shut down, a withdrawal's
+            // before that: the engine forgets it once it is told. A panic on
             // this thread is answered too, and the engine still ends through
             // `teardown`, never by unwinding on this thread.
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 dashpay::run(&engine, &session, passphrase.as_ref(), cmd)
             }))
             .unwrap_or_else(|_| Err(dashpay::panic_error("dwcli", "the command")));
+            if dashpay::reports_early() {
+                // DEC-106, as below.
+                drop(passphrase.take());
+                dashpay::report_early(&engine, &result);
+            }
             return match teardown::shut_down(engine, &session, dashpay::probe_fault()) {
                 Ok(done) => {
                     // DEC-106: wiped before the last line, whose write may

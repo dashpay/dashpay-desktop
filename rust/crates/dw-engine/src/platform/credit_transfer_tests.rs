@@ -55,6 +55,16 @@ impl World {
         amount: WithdrawAmount,
         grant: &str,
     ) -> Result<WithdrawToPlatformOutcome, CreditsError> {
+        let out = self.undelivered_transfer_to(to, amount, grant)?;
+        Ok(self.f.engine.block_on(out.delivered()))
+    }
+
+    pub(crate) fn undelivered_transfer_to(
+        &self,
+        to: &str,
+        amount: WithdrawAmount,
+        grant: &str,
+    ) -> Result<Undelivered<WithdrawToPlatformOutcome>, CreditsError> {
         let (wallet, to, grant, me) = (self.f.wallet, to.to_owned(), grant.to_owned(), me());
         self.call(move |net, s, w| async move {
             transfer(&*net, &s, &w, (wallet, &me), (&to, amount), &grant).await

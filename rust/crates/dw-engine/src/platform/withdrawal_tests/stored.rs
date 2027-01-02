@@ -707,3 +707,280 @@ fn a_removed_wallet_leaves_no_row() {
     assert!(w.rows().is_empty());
     assert_eq!(stored(&w.f.s, other).len(), 1);
 }
+
+/// What a withdrawal or a transfer that went through answered, and what it is called.
+enum Out {
+    Withdrawal(Undelivered<WithdrawOutcome>),
+    Transfer(Undelivered<WithdrawToPlatformOutcome>),
+}
+
+impl Out {
+    fn name(&self) -> String {
+        match self {
+            Self::Withdrawal(o) => o.outcome().withdrawal.clone(),
+            Self::Transfer(o) => o.outcome().transition.clone(),
+        }
+    }
+}
+
+impl World {
+    /// One of [`DASH`] that goes through, its answer not delivered yet.
+    fn undelivered(&self, transfer: bool) -> Out {
+        let grant = self.f.grant(4 * DASH);
+        match transfer {
+            true => Out::Transfer(
+                self.undelivered_transfer_to(&self.own(), ASK, &grant)
+                    .unwrap(),
+            ),
+            false => Out::Withdrawal(self.undelivered_to(&self.to, ASK, &grant).unwrap()),
+        }
+    }
+
+    fn deliver(&self, out: Out) {
+        match out {
+            Out::Withdrawal(o) => drop(self.f.engine.block_on(o.delivered())),
+            Out::Transfer(o) => drop(self.f.engine.block_on(o.delivered())),
+        }
+    }
+
+    /// Whether each stored row says that it went through.
+    fn done(&self) -> Vec<bool> {
+        let done = |value: &str| value.contains(r#""done":true"#);
+        self.rows().iter().map(|(_, value)| done(value)).collect()
+    }
+
+    /// Refuses the writes into the wallet's settings that `when` names.
+    fn refuse(&self, when: &str) {
+        self.sql(&format!(
+            "CREATE TRIGGER refuse BEFORE {when}
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+        ));
+    }
+}
+
+const MARK: &str = r#"INSERT ON settings_kv WHEN new.value LIKE '%"done":true%'"#;
+const REMOVAL: &str = "DELETE ON settings_kv WHEN old.key LIKE 'platform_identity/unconfirmed/%'";
+
+fn landed_name<T: std::fmt::Debug>(r: Result<T, CreditsError>) -> String {
+    match r.unwrap_err() {
+        CreditsError::WithdrawalLanded { artifact } => artifact,
+        e => panic!("{e:?}"),
+    }
+}
+
+/// A process that ends before it delivered the answer of one that went through: the
+/// next start tells it once, whatever is asked for, with nothing sent. In the session
+/// that saw it, it is over. Mutants: no mark and the row gone with the success; tell it
+/// only where the same is asked again.
+#[test]
+fn an_answer_nobody_had_is_told_by_the_next_start() {
+    for (first, next) in [(false, false), (false, true), (true, false), (true, true)] {
+        let w = World::new(20 * DASH);
+        let out = w.undelivered(first);
+        let (name, k) = (out.name(), nonce_of(&w.net.sent()[0]));
+        drop(out);
+        assert_eq!(w.done(), [true]);
+        let ask = || match next {
+            true => w.send(2 * DASH).map(|_| ()),
+            false => {
+                let to = address(w.f.s.vault.network(), &CoreScript::new_p2pkh([8; 20]));
+                let amount = WithdrawAmount::Credits { credits: 2 * DASH };
+                (w.withdraw_to(&to, amount, &w.f.grant(4 * DASH))).map(|_| ())
+            }
+        };
+        for _ in 0..2 {
+            restart(&w);
+            assert_eq!(landed_name(ask()), name);
+            assert_eq!(w.net.sent().len(), 1);
+        }
+        ask().unwrap();
+        assert_eq!(nonce_of(&w.net.sent()[1]), k + 1);
+        assert!(w.rows().is_empty());
+        restart(&w);
+        ask().unwrap();
+    }
+}
+
+/// The same paid again and again, each time by a new process, as `dwcli` does: none is
+/// refused. Mutant: keep the row of an answer that was delivered.
+#[test]
+fn ten_equal_ones_by_ten_processes_all_go_through() {
+    for transfer in [false, true] {
+        let w = World::new(40 * DASH);
+        for n in 1..=10 {
+            let out = w.undelivered(transfer);
+            assert_eq!(w.done(), [true]);
+            w.deliver(out);
+            assert!(w.rows().is_empty());
+            assert_eq!(w.net.sent().len(), n);
+            restart(&w);
+        }
+        let nonces: BTreeSet<_> = w.net.sent().iter().map(nonce_of).collect();
+        assert_eq!(nonces.len(), 10);
+    }
+}
+
+/// A second one of the session while the first one's answer is on its way: it goes
+/// through, the first stays stored until its own answer is out, and each goes by
+/// itself. Mutants: the second's record takes the first's with it; one answer clears
+/// both.
+#[test]
+fn a_second_one_leaves_the_firsts_answer_to_tell() {
+    for (transfer, second_first) in [(false, false), (false, true), (true, false), (true, true)] {
+        let w = World::new(20 * DASH);
+        let (first, second) = (w.undelivered(transfer), w.undelivered(false));
+        let names = [first.name(), second.name()];
+        assert_eq!(w.done(), [true, true]);
+        let (now, left, name) = match second_first {
+            true => (second, first, &names[0]),
+            false => (first, second, &names[1]),
+        };
+        w.deliver(now);
+        assert_eq!(w.done(), [true]);
+        drop(left);
+        restart(&w);
+        assert_eq!(landed_name(w.ask()), *name);
+        w.ask().unwrap();
+        assert!(w.rows().is_empty());
+    }
+}
+
+/// A success that can't be marked is a success, and its row stays as it was: gone once
+/// the answer is out, else decided by the next start as any other. Mutant: answer the
+/// failure.
+#[test]
+fn a_success_that_can_not_be_marked_is_one() {
+    for (transfer, delivered) in [(false, false), (false, true), (true, false), (true, true)] {
+        let w = World::new(20 * DASH);
+        w.refuse(MARK);
+        let out = w.undelivered(transfer);
+        let name = out.name();
+        assert_eq!(w.done(), [false]);
+        if delivered {
+            w.deliver(out);
+            assert!(w.rows().is_empty());
+        }
+        w.sql("DROP TRIGGER refuse;");
+        restart(&w);
+        if !delivered {
+            assert_eq!(landed_name(w.ask()), name);
+        }
+        w.ask().unwrap();
+        assert!(w.rows().is_empty());
+    }
+}
+
+/// A delivered answer whose row can't be removed is a success, told once more by the
+/// next start; in the same session the next one takes the row with it. Mutant: keep it
+/// as one still on its way.
+#[test]
+fn a_row_that_can_not_be_removed_is_told_once_more() {
+    for restarts in [false, true] {
+        let w = World::new(20 * DASH);
+        let out = w.undelivered(false);
+        let name = out.name();
+        w.refuse(REMOVAL);
+        w.deliver(out);
+        assert_eq!(w.done(), [true]);
+        w.sql("DROP TRIGGER refuse;");
+        if restarts {
+            restart(&w);
+            assert_eq!(landed_name(w.ask()), name);
+        }
+        let out = w.undelivered(false);
+        assert_eq!(w.done(), [true], "its own alone");
+        w.deliver(out);
+        assert!(w.rows().is_empty());
+    }
+}
+
+/// The same signed again at the nonce of one that went through, on an answer of Platform
+/// from before it: it is that one that went through, not this one. Its row stays then.
+/// Mutant: take the earlier one's document for this one's.
+#[test]
+fn one_that_went_through_is_not_taken_for_a_later_one() {
+    let w = World::new(20 * DASH);
+    let (state, _) = w.net.snapshot();
+    let first = w.undelivered(false);
+    let name = first.name();
+    restart(&w);
+    w.net.lag_for((state, 0), 1);
+    *w.net.stale_reads.lock().unwrap() = 1;
+    assert_eq!(landed_name(w.ask()), name);
+    let sent = w.net.sent();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(nonce_of(&sent[0]), nonce_of(&sent[1]));
+    assert_eq!(w.net.landed(), 1);
+    w.ask().unwrap();
+    assert_eq!(w.net.landed(), 2);
+}
+
+/// An answer that comes out after something else was signed at its nonce leaves the row.
+/// Mutant: remove whatever is stored at the nonce.
+#[test]
+fn a_late_delivery_leaves_what_was_signed_since() {
+    let w = World::new(20 * DASH);
+    let first = w.undelivered(false);
+    let k = nonce_of(&w.net.sent()[0]);
+    let later = Signed::Withdrawal {
+        document: id(9),
+        credits: 1,
+    };
+    (w.f.engine)
+        .block_on(unconfirmed::store(&w.f.s, w.f.wallet, id(ME), k, later))
+        .unwrap();
+    w.deliver(first);
+    assert_eq!(w.rows().len(), 1);
+}
+
+/// A key change after a restart goes by Platform's nonce alone past one that went
+/// through.
+#[test]
+fn one_that_went_through_holds_no_key_change() {
+    for transfer in [false, true] {
+        let w = World::new(20 * DASH);
+        drop(w.undelivered(transfer));
+        restart(&w);
+        let (state, _) = w.net.snapshot();
+        let owner = ownership(&w.f.s, w.f.wallet, id(ME), state);
+        assert_eq!(w.f.engine.block_on(owner).unwrap(), NonceOwner::Free);
+    }
+}
+
+/// A version that knows nothing of the record writes past it: it is told as before, and
+/// the next one signs past both.
+#[test]
+fn a_row_of_one_that_went_through_outlasts_a_version_without_the_record() {
+    let w = World::new(20 * DASH);
+    let out = w.undelivered(false);
+    let (name, k) = (out.name(), nonce_of(&w.net.sent()[0]));
+    drop(out);
+    restart(&w);
+    w.net.other_write(k + 1);
+    assert_eq!(landed_name(w.ask()), name);
+    w.ask().unwrap();
+    assert_eq!(nonce_of(&w.net.sent()[1]), k + 2);
+}
+
+/// The mark is a field of its own, left out where it says nothing: a row without it
+/// reads as before.
+#[test]
+fn the_mark_is_one_more_field() {
+    for transfer in [false, true] {
+        let w = World::new(20 * DASH);
+        w.net.answer(Answer::Pending);
+        match transfer {
+            true => drop(w.send(DASH).unwrap_err()),
+            false => drop(w.ask().unwrap_err()),
+        }
+        let open = w.rows().remove(0).1;
+        assert!(!open.contains("done"), "{open}");
+        let w = World::new(20 * DASH);
+        drop(w.undelivered(transfer));
+        let row: serde_json::Value = serde_json::from_str(&w.rows()[0].1).unwrap();
+        assert_eq!(
+            (&row["v"], &row["writes"][0]["done"]),
+            (&1.into(), &true.into())
+        );
+    }
+}

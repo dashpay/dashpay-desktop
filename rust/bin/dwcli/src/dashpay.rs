@@ -495,12 +495,14 @@ pub enum IdentityCmd {
     /// Resolve a pending top-up lock whose consumption is unknown (its
     /// credits arrived): it no longer blocks the identity's top-ups.
     TopUpResolve { txid: String },
-    /// Withdraw credits to a Core address. What came of an earlier withdrawal whose
-    /// result wasn't known comes first: each start ends with it until a later one is
-    /// stored. Within one `dashpay session` it is told once, and asked again the
-    /// withdrawal goes on: after `credits.withdrawal_landed`,
-    /// `credits.earlier_withdrawal_unknown` or `credits.earlier_unknown` a script
-    /// must not just repeat the request, which then is a second withdrawal.
+    /// Withdraw credits to a Core address. Before one is signed, each start ends with
+    /// what came of an earlier withdrawal whose result wasn't known, until a later one is
+    /// stored. So does one that went through whose answer could not be written. Where
+    /// there is no quote, the identity's balance and `identity withdrawals` say it. Within
+    /// one `dashpay session` it is told once, and asked again the withdrawal goes on:
+    /// after `credits.withdrawal_landed`, `credits.earlier_withdrawal_unknown` or
+    /// `credits.earlier_unknown` a script must not just repeat the request, which then is
+    /// a second withdrawal.
     Withdraw {
         #[command(flatten)]
         who: Who,
@@ -1298,9 +1300,51 @@ impl Ctx<'_> {
         caps: GrantRequest,
         payment: PlatformPayment,
     ) -> Result<String, CliError> {
+        #[cfg(test)]
+        if TEST_WITHDRAW.with_borrow(Option::is_some) {
+            return Ok("grant".into());
+        }
         let grant = self.platform_op(dp, caps)?;
         (self.session).bind_platform_grant(dp.wallet_id(), &grant, payment);
         Ok(grant)
+    }
+
+    fn withdraw_quote(
+        &self,
+        dp: &DashPay,
+        identity: String,
+        amount: WithdrawAmount,
+    ) -> Result<WithdrawQuote, CreditsError> {
+        #[cfg(test)]
+        if TEST_WITHDRAW.with_borrow(Option::is_some) {
+            return Ok(WithdrawQuote {
+                credits: 1_000_000_000,
+                fee_credits: 1,
+                expected_duffs: None,
+                grant: GrantRequest {
+                    max_duffs: 0,
+                    max_credits: 1_000_000_001,
+                },
+            });
+        }
+        self.block_on(dp.withdraw_quote(identity, amount))
+    }
+
+    fn withdraw(
+        &self,
+        dp: &DashPay,
+        (identity, to): (String, String),
+        amount: WithdrawAmount,
+        grant: String,
+    ) -> Result<(WithdrawOutcome, OnceOut), CreditsError> {
+        #[cfg(test)]
+        if let Some(answer) = TEST_WITHDRAW.with_borrow_mut(|w| w.as_mut().map(|w| w())) {
+            return answer;
+        }
+        let out = self.block_on(dp.withdraw(identity, to, amount, grant))?;
+        let outcome = out.outcome().clone();
+        let once_out = Box::new(|engine: &Engine| drop(engine.block_on(out.delivered())));
+        Ok((outcome, once_out))
     }
 
     /// The grant `discover_identities` takes.
@@ -1327,6 +1371,43 @@ static REPORTED: AtomicBool = AtomicBool::new(false);
 /// the write may block.
 type Owed = (Option<request::Id>, Result<Value, CliError>);
 static OWED: std::sync::Mutex<Option<Owed>> = std::sync::Mutex::new(None);
+
+/// What the engine is told once an answer is written and flushed: until then a
+/// withdrawal that went through stays stored, and the next start tells it.
+type OnceOut = Box<dyn FnOnce(&Engine)>;
+
+thread_local! {
+    static ONCE_OUT: std::cell::Cell<Option<OnceOut>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether the command's answer has to be out before the engine shuts down
+/// ([`report_early`]).
+pub fn reports_early() -> bool {
+    let owed = ONCE_OUT.take();
+    let early = owed.is_some();
+    ONCE_OUT.set(owed);
+    early
+}
+
+/// Writes a withdrawal's answer while the engine still runs, and tells the engine once
+/// it is out. [`report`] prints none then.
+pub fn report_early(engine: &Engine, result: &Result<Value, CliError>) {
+    REPORTED.store(true, Ordering::SeqCst);
+    let written = answer(&mut std::io::stdout().lock(), None, result);
+    told(engine, result, &written);
+}
+
+/// `result` was written, or not: tells the engine where it was. Best effort: a panic
+/// here would drop the engine on this thread.
+fn told(engine: &Engine, result: &Result<Value, CliError>, written: &std::io::Result<()>) {
+    if let Some(once_out) = ONCE_OUT.take()
+        && result.is_ok()
+        && written.is_ok()
+    {
+        let tell = std::panic::AssertUnwindSafe(|| once_out(engine));
+        let _ = std::panic::catch_unwind(tell);
+    }
+}
 
 /// Prints one line, best effort: a broken stdout must not turn the exit
 /// into a panic. Only the first line counts ([`REPORTED`]).
@@ -1379,9 +1460,13 @@ pub fn report(result: Result<Value, CliError>, teardown: Result<(), String>) -> 
 
 /// The lines of an abandoned engine's forced exit, written once `main`
 /// wiped the passphrase: the answer a poisoned session owes, then the
-/// result's line. Best effort: an error changes nothing. A write blocks
+/// result's line, unless that is out ([`report_early`]). Best effort: an error
+/// changes nothing. A write blocks
 /// while stdout is full and nobody reads it (callers must drain stdout).
 pub fn report_abandoned(result: &Result<Value, CliError>) {
+    if REPORTED.load(Ordering::SeqCst) {
+        return;
+    }
     write_abandoned(&mut std::io::stdout().lock(), result);
 }
 
@@ -1493,13 +1578,14 @@ thread_local! {
     /// A test's `DWCLI_FAULT_INJECT`, for this thread only.
     static TEST_FAULT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
 
-    /// What the engine answers a test's `identity withdraw`, which has no Platform.
+    /// What the engine answers each withdrawal a test asks it for. It quotes and
+    /// approves any then, without Platform.
     static TEST_WITHDRAW: std::cell::RefCell<Option<TestWithdraw>> =
         const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
-type TestWithdraw = Box<dyn FnMut() -> Result<(), CreditsError>>;
+type TestWithdraw = Box<dyn FnMut() -> Result<(WithdrawOutcome, OnceOut), CreditsError>>;
 
 /// Debug builds only, `DWCLI_FAULT_INJECT`: with `panic`, `dashpay status`
 /// panics (with a bearer-shaped payload the hooks must withhold); with
@@ -1749,7 +1835,9 @@ fn session_loop(
                 json!({}),
             ));
         }
-        answer(stdout, id.as_ref(), &result)?;
+        let written = answer(stdout, id.as_ref(), &result);
+        told(ctx.engine, &result, &written);
+        written?;
     }
     Ok(json!({"requests": requests}))
 }
@@ -2339,15 +2427,11 @@ fn identity_cmd(ctx: &Ctx, cmd: IdentityCmd) -> Result<Value, CliError> {
             all: _,
             quote_only,
         } => {
-            #[cfg(test)]
-            if let Some(answer) = TEST_WITHDRAW.with_borrow_mut(|w| w.as_mut().map(|w| w())) {
-                return answer.map(|()| json!({})).map_err(withdraw_error);
-            }
             let identity = who.or_main(&dp)?;
             let amount = credits.map_or(WithdrawAmount::All, |credits| WithdrawAmount::Credits {
                 credits,
             });
-            let quote = ctx.block_on(dp.withdraw_quote(identity.clone(), amount))?;
+            let quote = ctx.withdraw_quote(&dp, identity.clone(), amount)?;
             if quote_only {
                 return Ok(json!({"quote": quote}));
             }
@@ -2355,10 +2439,11 @@ fn identity_cmd(ctx: &Ctx, cmd: IdentityCmd) -> Result<Value, CliError> {
             let amount = quoted_amount(amount, quote.credits, quote.grant);
             let payment = PlatformPayment::withdrawal(&identity, &to, amount)?;
             let grant = ctx.platform_payment(&dp, quote.grant, payment)?;
-            let outcome = ctx
-                .block_on(dp.withdraw(identity, to, amount, grant))
-                .map_err(withdraw_error)?;
-            Ok(json!({"quote": quote, "outcome": outcome}))
+            let (outcome, once_out) =
+                (ctx.withdraw(&dp, (identity, to), amount, grant)).map_err(withdraw_error)?;
+            let answer = json!({"quote": quote, "outcome": outcome});
+            ONCE_OUT.set(Some(once_out));
+            Ok(answer)
         }
         IdentityCmd::Withdrawals { who } => {
             let identity = who.or_main(&dp)?;
@@ -3881,10 +3966,114 @@ mod tests {
         }
     }
 
+    const WITHDRAW: &str = concat!(
+        r#"{"args":["identity","withdraw","--credits","1000000000","--identity","#,
+        r#""8eTDkBhpQjHeqgbVeriwLeZr1tCa6yBGw76SckvD1cwc","--to","#,
+        r#""yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf"]}"#,
+        "\n"
+    );
+
+    fn withdrawn() -> WithdrawOutcome {
+        WithdrawOutcome {
+            credits: 1_000_000_000,
+            expected_duffs: None,
+            remaining_credits: None,
+            withdrawal: "b".into(),
+        }
+    }
+
+    /// The engine is told of a withdrawal's answer once its line is written and flushed,
+    /// for each one, and never where that failed. Mutants: tell it before; tell it
+    /// whatever came of the line.
+    #[test]
+    fn a_withdrawal_is_told_once_its_line_is_out() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        #[derive(Default)]
+        struct Log {
+            steps: Vec<&'static str>,
+            fails: Option<&'static str>,
+        }
+        struct Out(Rc<RefCell<Log>>);
+        impl Out {
+            fn step(&self, step: &'static str) -> std::io::Result<()> {
+                let mut log = self.0.borrow_mut();
+                if log.fails == Some(step) {
+                    return Err(std::io::ErrorKind::BrokenPipe.into());
+                }
+                if log.steps.last() != Some(&step) {
+                    log.steps.push(step);
+                }
+                Ok(())
+            }
+        }
+        impl Write for Out {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.step("write").map(|()| b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.step("flush")
+            }
+        }
+        let dir = dw_testutil::private_tempdir();
+        let (engine, session) = session(dir.path());
+        let ctx = Ctx {
+            engine: &engine,
+            session: &session,
+            passphrase: None,
+            wallet: Some("11".repeat(32)),
+        };
+        for fails in [None, Some("write"), Some("flush")] {
+            let log = Rc::new(RefCell::new(Log {
+                fails,
+                ..Default::default()
+            }));
+            let told = Rc::clone(&log);
+            TEST_WITHDRAW.set(Some(Box::new(move || {
+                let told = Rc::clone(&told);
+                let once_out: OnceOut = Box::new(move |_| told.borrow_mut().steps.push("told"));
+                Ok((withdrawn(), once_out))
+            })));
+            let requests = WITHDRAW.repeat(10);
+            let end = session_loop(&ctx, &mut requests.as_bytes(), &mut Out(Rc::clone(&log)));
+            TEST_WITHDRAW.set(None);
+            assert_eq!(end.is_ok(), fails.is_none());
+            let steps = log.borrow().steps.clone();
+            match fails {
+                None => assert_eq!(steps, ["write", "flush", "told"].repeat(10)),
+                Some(_) => assert!(!steps.contains(&"told"), "{steps:?}"),
+            }
+            assert!(!reports_early());
+        }
+    }
+
+    /// The one withdrawal of a command is told the same way, and only as what it was
+    /// answered: not where the command panicked after it. Mutant: tell it whatever the
+    /// answer says.
+    #[test]
+    fn a_commands_withdrawal_is_told_by_its_own_answer() {
+        let dir = dw_testutil::private_tempdir();
+        let engine = engine(dir.path());
+        let broken = || Err(std::io::ErrorKind::BrokenPipe.into());
+        for (result, written, tells) in [
+            (Ok(json!({})), Ok(()), true),
+            (Ok(json!({})), broken(), false),
+            (Err(panic_error("dwcli", "the command")), Ok(()), false),
+        ] {
+            let told = std::rc::Rc::new(std::cell::Cell::new(false));
+            let tell = std::rc::Rc::clone(&told);
+            ONCE_OUT.set(Some(Box::new(move |_| tell.set(true))));
+            assert!(reports_early());
+            super::told(&engine, &result, &written);
+            assert_eq!(told.get(), tells);
+            assert!(!reports_early());
+        }
+    }
+
     /// In a session an earlier withdrawal is told with its own code, and nothing is
     /// sent; that answer is out before the same request, given again, is read, and
-    /// makes one withdrawal. The next session is told again. Mutant: ask the engine
-    /// again within the request.
+    /// makes one withdrawal. The next session is told again. Each request asks the engine
+    /// once. Mutant: ask it again within the request.
     #[test]
     fn a_session_tells_an_earlier_withdrawal_before_it_goes_on() {
         use std::cell::{Cell, RefCell};
@@ -3906,11 +4095,6 @@ mod tests {
             passphrase: None,
             wallet: Some("11".repeat(32)),
         };
-        let request = concat!(
-            r#"{"args":["identity","withdraw","--credits","1000000000","--to","#,
-            r#""yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf"]}"#,
-            "\n"
-        );
         let sent = Rc::new(Cell::new(0));
         // The engine tells each start of it once (`dw-engine`,
         // `an_earlier_one_is_told_until_a_later_one_is_stored`).
@@ -3927,9 +4111,9 @@ mod tests {
                 let seen = String::from_utf8(seen.borrow().clone()).unwrap();
                 assert!(seen.contains("credits.withdrawal_landed"), "{seen}");
                 count.set(count.get() + 1);
-                Ok(())
+                Ok((withdrawn(), Box::new(|_| ())))
             })));
-            let requests = request.repeat(requests);
+            let requests = WITHDRAW.repeat(requests);
             session_loop(&ctx, &mut requests.as_bytes(), &mut Out(Rc::clone(&out))).unwrap();
             TEST_WITHDRAW.set(None);
             let out = String::from_utf8(out.borrow().clone()).unwrap();

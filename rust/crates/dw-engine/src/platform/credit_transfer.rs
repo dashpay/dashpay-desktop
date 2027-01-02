@@ -52,7 +52,7 @@ use super::platform_moves::{
 };
 use super::registration_flow::parse_identity;
 use super::requests::{flow_signer, leased, write_lease, write_permit};
-use super::unconfirmed::{self, Row};
+use super::unconfirmed::{self, Row, Undelivered};
 use super::withdrawal::{
     Decided, Effect, READ_BACK_TRIES, Signed, Unsent, WithdrawNet, WithdrawalNonces, address_at,
     executed, internal, landed_error, nonce_for, own, platform,
@@ -246,7 +246,7 @@ pub(crate) async fn transfer(
     (wallet_id, identity): (WalletId, &str),
     (to, amount): (&str, WithdrawAmount),
     grant: &str,
-) -> Result<WithdrawToPlatformOutcome, CreditsError> {
+) -> Result<Undelivered<WithdrawToPlatformOutcome>, CreditsError> {
     let network = session.vault.network();
     identity_to_platform_open(session, network)?;
     address_sends_open_for(session, network)?;
@@ -309,15 +309,15 @@ pub(crate) async fn transfer(
     let (st_hash, row, answer) = sent.map_err(CreditsError::from)?;
     let (this, transition) = (Signed::Transfer { st_hash, effect }, hex::encode(st_hash));
     match decide(net, session, &row, id, height).await {
-        Ok(Decided::Landed(s)) if s == this => {
+        Ok(Decided::Landed(s)) if s == this && !row.was_done(s) => {
             nonces.executed(wallet_id, id, nonce);
-            unconfirmed::forget(session, wallet_id, id, nonce).await;
-            Ok(WithdrawToPlatformOutcome {
+            let outcome = WithdrawToPlatformOutcome {
                 credits,
                 to: bech32m(&address, network),
                 remaining_credits: answer.ok(),
                 transition,
-            })
+            };
+            Ok(unconfirmed::done(session, (wallet_id, id), row, this, outcome).await)
         }
         Ok(Decided::Landed(s)) => {
             nonces.executed(wallet_id, id, nonce);
