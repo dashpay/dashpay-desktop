@@ -379,7 +379,7 @@ pub(crate) fn sync_again(
         }
         match sync() {
             Ok(()) => {
-                tracing::info!("the vault folder is synced after all");
+                tracing::debug!("the vault folder is synced");
                 return true;
             }
             Err(e) => last = Some(e),
@@ -560,6 +560,14 @@ pub(crate) fn remove_all(dir: &Path) -> Result<(), VaultError> {
         return Err(std::io::Error::other("injected folder sync failure").into());
     }
     Ok(sync_dir(dir)?)
+}
+
+/// Whether the temp file of a write that stopped is, or may be, in `dir`.
+pub(crate) fn is_unfinished(dir: &Path) -> bool {
+    !matches!(
+        dir.join(TMP_NAME).symlink_metadata(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    )
 }
 
 #[cfg(test)]

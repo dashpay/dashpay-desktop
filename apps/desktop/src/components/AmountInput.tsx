@@ -170,7 +170,7 @@ export function useKeepsKeypad(): { onPointerDown?: Press; onMouseDown?: Press }
 
 const withoutMask = (text: string) => /[#•]/.test(text) ? "" : text;
 
-export function AmountInput({ value: amount, mask, nativeKeyboard = false, onValue, inputRef, onFocus, onBlur, disabled, dock = false, unit, ...rest }: Props) {
+export function AmountInput({ value: amount, mask, nativeKeyboard = false, onValue, inputRef, onFocus, onBlur, disabled, readOnly, dock = false, unit, ...rest }: Props) {
   const keypad = useKeypad() && !nativeKeyboard;
   const value = mask ?? amount;
   const field = useId();
@@ -189,7 +189,7 @@ export function AmountInput({ value: amount, mask, nativeKeyboard = false, onVal
     },
     [inputRef],
   );
-  const shown = keypad && active && host !== null && !disabled;
+  const shown = keypad && active && host !== null && !disabled && !readOnly;
   // A phone sizes the field to its text, so the unit sits right after the digits.
   const sized = value || (typeof rest.placeholder === "string" ? rest.placeholder : "");
   // Text (typed or the placeholder) that did not fit the room left after the unit, which may be a
@@ -290,6 +290,7 @@ export function AmountInput({ value: amount, mask, nativeKeyboard = false, onVal
         ref={bind}
         value={value}
         disabled={disabled}
+        readOnly={readOnly}
         inputMode={keypad ? "none" : "decimal"}
         // A number reads left to right in every language; a right-to-left field would turn the ends `showEnds` scrolls to.
         dir={keypad ? "ltr" : undefined}
@@ -318,8 +319,10 @@ export function AmountInput({ value: amount, mask, nativeKeyboard = false, onVal
         onFocus={(e) => {
           if (mask) e.currentTarget.select();
           if (keypad) showEnds(e.currentTarget);
-          setHost(e.currentTarget.closest<HTMLElement>('[aria-modal="true"]') ?? document.body);
-          activate(field);
+          if (!readOnly) {
+            setHost(e.currentTarget.closest<HTMLElement>('[aria-modal="true"]') ?? document.body);
+            activate(field);
+          }
           onFocus?.(e);
         }}
         onBlur={(e) => {

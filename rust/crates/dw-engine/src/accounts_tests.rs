@@ -57,7 +57,7 @@ impl Fx {
 
     /// Removes `id` as a screen that shows its accounts does.
     fn remove(&self, id: WalletId) -> Result<(), EngineError> {
-        let named = (self.s.wallet_infos().unwrap().iter())
+        let named = (self.s.wallet_load_states().unwrap().iter())
             .filter(|w| w.account.is_some_and(|of| of.wallet_id == id))
             .map(|w| w.wallet_id)
             .collect();
