@@ -702,6 +702,8 @@ pub(crate) struct FakeShielded {
     consumed: AtomicBool,
     /// Platform never answers whether a lock is used.
     spent_hangs: AtomicBool,
+    /// Runs once, inside the next proved read of a lock.
+    spent_probe: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// How often the history of sends was read.
     pub(super) history_reads: AtomicU32,
     /// Whether an address is the wallet's own can't be told.
@@ -1011,6 +1013,7 @@ impl Default for FakeShielded {
             hooks: AtomicBool::new(false),
             drops_artifact: AtomicBool::new(false),
             spent_hangs: AtomicBool::new(false),
+            spent_probe: Mutex::default(),
             history_reads: AtomicU32::new(0),
             owner_unread: AtomicBool::new(false),
             scan_hangs: AtomicBool::new(false),
@@ -1908,6 +1911,10 @@ impl ShieldedLib for FakeShielded {
         self.spent_asked.lock().unwrap().push(outpoint);
         if self.spent_hangs.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
+        }
+        let probe = self.spent_probe.lock().unwrap().take();
+        if let Some(probe) = probe {
+            probe();
         }
         (self.spent_reads.lock().unwrap().get(&outpoint)).map_or(SpentRead::Unspent, |r| *r)
     }
@@ -3653,9 +3660,22 @@ fn a_token_send_takes_only_a_grant_a_credential_was_given_for() {
     assert_eq!(paid.unwrap().state, ShieldedSpendState::Done);
     // Asked for: past the check, to the quote, which this library cannot give.
     let typed = grant(dw_vault::Credential::Passphrase(PASS));
-    let refusal = send(typed);
+    let refusal = send(typed.clone());
     assert!(!refusal.starts_with("platform.needs_grant"), "{refusal}");
     assert_ne!(refusal, "platform.grant_invalid");
+    // One asked for to pay Dash sends no tokens, nor does its lease begin.
+    let payment = crate::platform::PlatformPayment::shielded(&payee_text(), NOTE);
+    fx.s.bind_platform_grant(wallet, &typed, payment);
+    assert_eq!(send(typed.clone()), "platform.grant_invalid");
+    let begun = fx.engine.block_on({
+        let (s, grants) = (Arc::clone(&fx.s), vec![typed.clone()]);
+        async move {
+            s.begin_flow(wallet, FlowKind::ShieldedSpend, grants, None)
+                .await
+        }
+    });
+    assert_eq!(begun.unwrap_err().code(), "platform.grant_invalid");
+    assert!(fx.unused(&typed));
 }
 
 /// A Shielded token send while an earlier spend of the wallet may still go

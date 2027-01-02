@@ -55,12 +55,16 @@ pub mod instance;
 #[cfg(windows)]
 mod owner_only;
 
+#[cfg(all(windows, debug_assertions, any(test, feature = "fault-inject")))]
+pub use owner_only::drive;
+
 pub use cache_dir::{CacheEntryId, CacheRead, PrivateCacheDir, Replaced, is_invalid_entry};
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Exclusively creates a file readable and writable by its owner only.
+/// Exclusively creates a file readable and writable by its owner only, and on
+/// Windows by the system and the computer's administrators too.
 pub fn create_new_owner_only(path: &Path) -> io::Result<std::fs::File> {
     #[cfg(windows)]
     return owner_only::create(path);
@@ -76,6 +80,35 @@ pub fn create_new_owner_only(path: &Path) -> io::Result<std::fs::File> {
         }
         options.open(path)
     }
+}
+
+/// [`create_new_owner_only`] for a file that holds keys in the clear. Only a drive
+/// that says it keeps no permissions (FAT, exFAT) gets it as open as that drive,
+/// as with a mode on Unix, and that is logged. On any other one a file without its
+/// access is an error.
+pub fn create_new_private(path: &Path) -> io::Result<std::fs::File> {
+    #[cfg(windows)]
+    return owner_only::create_where_kept(path);
+    #[cfg(not(windows))]
+    create_new_owner_only(path)
+}
+
+/// [`create_new_owner_only`] for a file that is sealed in itself and has to be
+/// written all the same: where the drive or server does not keep the access, the
+/// file is as open as that makes it, and that is logged.
+pub fn create_new_sealed(path: &Path) -> io::Result<std::fs::File> {
+    #[cfg(windows)]
+    return owner_only::create_sealed(path);
+    #[cfg(not(windows))]
+    create_new_owner_only(path)
+}
+
+/// An error unless the user owns the file at `path`, and its access list names
+/// the user, the system and the administrators alone, with nothing inherited from
+/// its folder.
+#[cfg(windows)]
+pub fn check_owner_only(path: &Path) -> io::Result<()> {
+    owner_only::check(path)
 }
 
 /// Creates `dir` and any missing parents, each 0700 whatever the umask.

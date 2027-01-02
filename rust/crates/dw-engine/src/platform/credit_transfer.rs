@@ -286,6 +286,7 @@ pub(crate) async fn transfer(
         to_before: recipient_before(net, address, height).await?,
         identity_before,
     };
+    session.grant_pays(wallet_id, grant, None)?;
     let lease = write_lease(
         session,
         wallet_id,

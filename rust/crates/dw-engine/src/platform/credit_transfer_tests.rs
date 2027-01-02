@@ -268,6 +268,16 @@ fn transfer_to_a_foreign_address_is_refused() {
         w.transfer_to(&w.own(), ask, &small).unwrap_err().code(),
         "platform.grant_exceeded"
     );
+    // One issued for a withdrawal to someone else moves nothing here.
+    let named = w.f.grant(2 * DASH);
+    let payment =
+        crate::platform::PlatformPayment::withdrawal(&me(), core.address.as_str(), ask).unwrap();
+    w.f.s.bind_platform_grant(w.f.wallet, &named, payment);
+    assert_eq!(
+        w.transfer_to(&w.own(), ask, &named).unwrap_err().code(),
+        "platform.grant_invalid"
+    );
+    assert!(w.f.unused(&named));
     assert!(w.f.unused(&grant) && w.f.unused(&small));
     assert!(w.net.sent().is_empty());
 }

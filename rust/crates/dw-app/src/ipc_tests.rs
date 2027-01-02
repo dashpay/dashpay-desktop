@@ -2961,6 +2961,81 @@ fn platform_grant(demo: &Demo, wallet: &Value) -> Value {
         .clone()
 }
 
+/// A `platformOp` grant asked for a payment is that payment's: a flow that pays
+/// contacts from a balance begins from it and from no grant asked for nothing.
+#[test]
+fn a_grant_is_issued_for_the_payment_it_names() {
+    let demo = launched_on_mainnet();
+    if let Some(settings) = demo.state().test_endpoints.lock().unwrap().as_mut() {
+        settings.no_platform = false;
+    }
+    demo.ok("switch_network", json!({ "network": "testnet" }));
+    let (wallet, _) = mainnet_wallet_and_draft(&demo);
+    let (me, them) = (
+        "11111111111111111111111111111112",
+        "11111111111111111111111111111113",
+    );
+    let authorize = |to: Value| {
+        let mut purpose = json!({ "kind": "platformOp", "maxDuffs": 0, "maxCredits": "1000" });
+        if !to.is_null() {
+            purpose["to"] = to;
+        }
+        let credential = json!({ "kind": "unencrypted" });
+        json!({ "purpose": purpose, "walletId": wallet, "credential": credential })
+    };
+    let begin = |grant: &Value| {
+        json!({
+            "walletId": wallet, "flow": "contactPayFromBalance", "grants": [grant["id"]],
+            "source": "platform",
+        })
+    };
+    let plain = demo.ok("authorize", authorize(Value::Null));
+    demo.err("begin_flow", begin(&plain), "platform.grant_invalid");
+    let to = json!({
+        "kind": "contact", "identity": me, "contact": them, "credits": "900", "source": "platform",
+    });
+    let named = demo.ok("authorize", authorize(to));
+    let lease = demo.ok("begin_flow", begin(&named));
+    demo.ok("end_flow", json!({ "lease": lease }));
+    let bad = json!({
+        "kind": "contact", "identity": me, "contact": "nobody", "credits": "900",
+        "source": "platform",
+    });
+    demo.err("authorize", authorize(bad), "invalid_argument");
+
+    // Without a wallet there is none to pay from: refused before the device is asked,
+    // which would refuse this unprotected wallet.
+    let purpose = named["purpose"].clone();
+    let prompt = json!({ "title": "Pay", "subtitle": null, "cancel": "Cancel" });
+    let device = json!({ "kind": "device", "prompt": prompt });
+    let with =
+        |wallet: &Value| json!({ "purpose": purpose, "walletId": wallet, "credential": device });
+    demo.err(
+        "authorize",
+        with(&wallet),
+        "app.device_unlock_not_protected",
+    );
+    demo.err("authorize", with(&Value::Null), "invalid_argument");
+    let set = json!({ "purposes": [purpose], "walletId": null, "credential": device });
+    demo.err("authorize_set", set, "invalid_argument");
+
+    // So is a payment to oneself, and more payments at once than can be kept apart.
+    let myself = json!({
+        "kind": "contact", "identity": me, "contact": me, "credits": "900", "source": "platform",
+    });
+    demo.err("authorize", authorize(myself), "invalid_argument");
+    let most = dw_engine::platform::PlatformPayment::MOST;
+    for (count, refusal) in [
+        (most, "app.device_unlock_not_protected"),
+        (most + 1, "invalid_argument"),
+    ] {
+        let set = json!({
+            "purposes": vec![&purpose; count], "walletId": wallet, "credential": device,
+        });
+        demo.err("authorize_set", set, refusal);
+    }
+}
+
 /// After a refused switch: the window, its session, its drafts and the
 /// choice are as they were, and the vault was not locked (a grant issued
 /// before still opens a flow).

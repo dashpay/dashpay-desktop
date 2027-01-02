@@ -51,6 +51,8 @@ enum Point {
     /// Handed, and the wallet stored it as dash-spv's relay delivers it;
     /// the hand-off's outcome not stored.
     Stored,
+    /// The network took it, which is not noted yet.
+    Answered,
     /// The broadcast returned, the wallet has not stored it. Then dash-spv
     /// hangs in a start as it opens the stored blocks, and a quit waits for
     /// that alone.
@@ -65,6 +67,7 @@ impl Point {
             Point::Marked => "marked",
             Point::Handed => "handed",
             Point::Stored => "stored",
+            Point::Answered => "answered",
             #[cfg(unix)]
             Point::Hung => "hung",
         }
@@ -76,6 +79,7 @@ impl Point {
             Point::Marked,
             Point::Handed,
             Point::Stored,
+            Point::Answered,
             #[cfg(unix)]
             Point::Hung,
         ];
@@ -129,6 +133,9 @@ impl crate::send::TestBroadcaster for Hang {
     ) -> Pin<Box<dyn Future<Output = Result<Txid, platform_wallet::PlatformWalletError>> + Send>>
     {
         *self.handed.lock().unwrap() = Some(tx.clone());
+        if self.point == Point::Answered {
+            return Box::pin(std::future::ready(Ok(tx.txid())));
+        }
         self.reached.store(true, Ordering::SeqCst);
         #[cfg(unix)]
         if self.point == Point::Hung {
@@ -230,6 +237,10 @@ fn core_send_child() {
     let inputs: BTreeSet<OutPoint> = (prepared.summary().inputs.iter())
         .map(|i| i.outpoint)
         .collect();
+    let answer = Arc::new(crate::coins::TestPause::default());
+    if point == Point::Answered {
+        *session.hub.pause_answer.lock().unwrap() = Some(Arc::clone(&answer));
+    }
     if point != Point::Signed {
         let (draft, prepared) = (Arc::clone(&draft), Arc::clone(&prepared));
         #[cfg_attr(not(unix), allow(unused_variables))]
@@ -237,7 +248,7 @@ fn core_send_child() {
             let _ = draft.broadcast(prepared).await;
         });
         let start = Instant::now();
-        while !hang.reached.load(Ordering::SeqCst) {
+        while !hang.reached.load(Ordering::SeqCst) && !answer.reached.load(Ordering::SeqCst) {
             assert!(start.elapsed() < REACH, "never reached {point:?}");
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -403,6 +414,22 @@ fn may_be_sent(engine: &Engine, session: &Arc<NetworkSession>, id: WalletId) -> 
     made[0].maybe_paid
 }
 
+/// The earlier payments that the next one to [`FOREIGN`] asks about.
+fn asked_about(engine: &Engine, session: &Arc<NetworkSession>, id: WalletId) -> Vec<String> {
+    let draft = session.new_tx_draft(id).unwrap();
+    let recipient = Recipient {
+        address: FOREIGN.into(),
+        amount: COIN / 4,
+        subtract_fee_from_amount: false,
+        label: None,
+        message: None,
+    };
+    draft.set_recipients(vec![recipient]).unwrap();
+    draft.set_payee(None, Vec::new()).unwrap();
+    let earlier = engine.block_on(draft.estimate()).unwrap().earlier;
+    earlier.into_iter().map(|a| a.txid).collect()
+}
+
 /// A kill before anything of the payment was handed off leaves the
 /// wallet as it was before the payment: every coin free, nothing in the
 /// history, the balance whole and, once the load ran, no sent mark.
@@ -509,6 +536,17 @@ fn the_reported_payment_holds_its_coins(point: Point, (dir, r): (tempfile::TempD
             (sent_marks(&session, r.wallet).iter()).any(|(k, _)| k.ends_with(&txid)),
             "{point:?}, {launch}: the mark went"
         );
+        #[cfg(unix)]
+        let noted = point == Point::Hung;
+        #[cfg(not(unix))]
+        let noted = false;
+        let asks = asked_about(&engine, &session, r.wallet);
+        let want: &[String] = if noted {
+            &[]
+        } else {
+            std::slice::from_ref(&txid)
+        };
+        assert_eq!(asks, want, "{point:?}, {launch}: the next payment");
         drop(session);
         engine.block_on(engine.shutdown()).unwrap();
     }
@@ -548,6 +586,13 @@ fn the_reported_payment_holds_its_coins(point: Point, (dir, r): (tempfile::TempD
     );
     drop(session);
     engine.block_on(engine.shutdown()).unwrap();
+}
+
+/// The network took it, killed before that was noted: the next payment to the
+/// same address asks, as of any without an answer.
+#[test]
+fn h03_core_send_killed_before_its_answer_was_noted_keeps_its_coins_spent() {
+    the_payment_holds_its_coins(Point::Answered);
 }
 
 /// Handed off and stored by the wallet (dash-spv's relay), killed before

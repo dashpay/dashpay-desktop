@@ -30,6 +30,7 @@ use platform_wallet::manager::shielded_sync::{ShieldedSyncPassSummary, WalletShi
 use platform_wallet::spv::HeaderLookup;
 
 use crate::history::{ForkRestorations, HistoryStore};
+use crate::platform::unfinished_locks::LockKindId;
 use crate::pump::{EventPump, NewTxs, PumpTarget, TxidSet};
 use crate::sync::{CHECK_QUIET, DataCheck, SyncSnapshot, SyncTracker};
 use crate::tools::{RescanState, better_chainlock, count_masternodes};
@@ -719,7 +720,7 @@ pub(crate) struct SessionHub {
     /// Runs on each SPV peers 0 -> >0 transition: the recorded sweep
     /// chunks are sent again (`coinjoin`); unset in hub-only tests.
     peers_up: OnceLock<Box<dyn Fn() + Send + Sync>>,
-    accepted: OnceLock<Box<dyn Fn(Txid) + Send + Sync>>,
+    accepted: OnceLock<Box<dyn Fn(Txid, u64) + Send + Sync>>,
     look_again: Mutex<HashSet<(WalletId, u32)>>,
     /// The wallets whose balances a funding's temporary locks lower
     /// ([`Self::hold_balance`]).
@@ -790,6 +791,12 @@ pub(crate) struct SessionHub {
     shielded_synced: Mutex<HashSet<WalletId>>,
     /// The wallets whose last shielded pass failed, until one succeeds.
     shielded_failed: Mutex<HashMap<WalletId, Option<&'static str>>>,
+    /// The background checks of restored transfers, and what their proved
+    /// reads showed in this session (`unfinished_auto`).
+    pub(crate) auto_checks: crate::platform::unfinished_auto::AutoChecks,
+    /// What each wallet's Platform addresses held at its last pass, in
+    /// credits.
+    platform_credits: Mutex<HashMap<WalletId, u64>>,
     /// The wallets a status read found ready (a ledger restored from the
     /// store), before any pass of this session scanned them.
     shielded_ready: Mutex<HashSet<WalletId>>,
@@ -1000,6 +1007,9 @@ pub(crate) struct SessionHub {
     /// Tests: holds the next abandon between its plan and its sweep.
     #[cfg(test)]
     pub(crate) pause_sweep: Mutex<Option<Arc<crate::coins::TestPause>>>,
+    /// Tests: holds the next answer of the network before it is noted.
+    #[cfg(test)]
+    pub(crate) pause_answer: Mutex<Option<Arc<crate::coins::TestPause>>>,
     /// Tests: the next abandon of this root fails once its sweep is stored.
     #[cfg(test)]
     pub(crate) fail_after_sweep_of: Mutex<Option<dashcore::Txid>>,
@@ -1091,6 +1101,7 @@ pub(crate) struct SessionHub {
     /// detection and again under the write lock
     /// (`NetworkSession::drop_dead_unmined`).
     truncations: std::sync::atomic::AtomicU64,
+    pub(crate) answers: Arc<crate::platform::abandoned_payment::Answers>,
     /// Each wallet's block-spend observations as the last fork check read
     /// them from key-wallet ([`Self::detect_truncation`]). Only a fork
     /// takes one away above key-wallet's finality boundary.
@@ -1364,6 +1375,8 @@ impl SessionHub {
             shielded_batch_probe: Mutex::default(),
             shielded_synced: Mutex::new(HashSet::new()),
             shielded_failed: Mutex::default(),
+            auto_checks: Default::default(),
+            platform_credits: Mutex::default(),
             shielded_ready: Mutex::new(HashSet::new()),
             shielded_unmarked: Mutex::new(HashSet::new()),
             platform_addresses: Mutex::new(HashMap::new()),
@@ -1469,6 +1482,8 @@ impl SessionHub {
             #[cfg(test)]
             pause_sweep: Mutex::new(None),
             #[cfg(test)]
+            pause_answer: Mutex::new(None),
+            #[cfg(test)]
             pause_abandon_skip: Default::default(),
             #[cfg(test)]
             last_abandon_hold: Mutex::new(None),
@@ -1517,6 +1532,7 @@ impl SessionHub {
             truncating: Mutex::new(()),
             rescan_cancels: std::sync::atomic::AtomicU64::new(0),
             truncations: std::sync::atomic::AtomicU64::new(0),
+            answers: Arc::default(),
             observed_spends: Mutex::new(HashMap::new()),
             unloaded: Mutex::new(HashSet::new()),
             abandon_batches: Mutex::new(HashMap::new()),
@@ -2052,7 +2068,7 @@ impl SessionHub {
 
     /// Sets what hears of each transaction of this wallet's the network took
     /// (once).
-    pub(crate) fn attach_accepted(&self, run: Box<dyn Fn(Txid) + Send + Sync>) {
+    pub(crate) fn attach_accepted(&self, run: Box<dyn Fn(Txid, u64) + Send + Sync>) {
         let _ = self.accepted.set(run);
     }
 
@@ -2774,6 +2790,8 @@ impl SessionHub {
         lock(&self.shielded_ready).remove(id);
         lock(&self.shielded_unmarked).remove(id);
         lock(&self.platform_addresses).remove(id);
+        lock(&self.platform_credits).remove(id);
+        self.auto_checks.forget(id);
         lock(&self.shielded_synced).remove(id);
         lock(&self.shielded_failed).remove(id);
     }
@@ -4423,6 +4441,8 @@ impl EventHandler for SessionHub {
     /// wallet as well: a payment to no loaded wallet's address raises no
     /// wallet event (#828).
     fn on_sync_event(&self, event: &SyncEvent) {
+        // Here, not where the answer is noted: a block of the payment can be replaced until then.
+        let came = self.answers.now();
         if let SyncEvent::InstantLockReceived {
             instant_lock,
             validated: true,
@@ -4441,7 +4461,7 @@ impl EventHandler for SessionHub {
         } = event
             && let Some(run) = self.accepted.get()
         {
-            run(*txid);
+            run(*txid, came);
         }
     }
 
@@ -4562,6 +4582,7 @@ impl PlatformEventHandler for SessionHub {
                 .map(|(id, _)| WalletId(*id)),
         );
         use crate::platform::AddressSync;
+        use platform_wallet::manager::platform_address_sync::WalletSyncOutcome;
         let mut last = lock(&self.platform_addresses);
         for (id, outcome) in &summary.wallet_results {
             let wallet = WalletId(*id);
@@ -4572,6 +4593,12 @@ impl PlatformEventHandler for SessionHub {
                 AddressSync::Failed
             };
             let changed = last.insert(wallet, now) != Some(now);
+            if let WalletSyncOutcome::Ok(pass) = outcome {
+                let held = (pass.found.values()).fold(0u64, |sum, f| sum.saturating_add(f.balance));
+                if lock(&self.platform_credits).insert(wallet, held) != Some(held) {
+                    (self.auto_checks).balance_moved(wallet, LockKindId::PlatformAddress);
+                }
+            }
             if ok {
                 self.pump
                     .mark_platform(wallet, [PlatformChange::PlatformAddresses]);
@@ -4630,6 +4657,9 @@ impl PlatformEventHandler for SessionHub {
             let found = (pass.notes_result.new_notes_per_account.values())
                 .chain(pass.newly_spent_per_account.values())
                 .any(|n| *n > 0);
+            if found {
+                (self.auto_checks).balance_moved(wallet, LockKindId::Shielded);
+            }
             if first || found || recovered {
                 self.pump.mark_platform(wallet, [PlatformChange::Shielded]);
             }
@@ -5090,6 +5120,63 @@ mod tests {
         assert_eq!(b.unconfirmed, 2 * COIN + COIN / 4 + COIN / 2, "{b:?}");
         assert_eq!(b.restore_held, 2 * COIN + COIN / 4, "{b:?}");
         assert_eq!(b.unconfirmed - b.restore_held, COIN / 2, "{b:?}");
+    }
+
+    /// A lock proved unused counts on its way only until the balance it goes
+    /// to moved: a pass that found a Shielded note, or Platform addresses
+    /// that hold something else, drops the answer, and a pass that brought
+    /// nothing keeps it.
+    #[test]
+    fn a_balance_that_moved_drops_what_was_proved_unused() {
+        use crate::platform::unfinished_locks::SpentRead;
+        use platform_wallet::manager::platform_address_sync::{
+            PlatformAddressSyncSummary, WalletSyncOutcome,
+        };
+        let hub = SessionHub::new(DashNetwork::Regtest, Arc::new(NoEvents));
+        let (shielded, address) = (LockKindId::Shielded, LockKindId::PlatformAddress);
+        let at = OutPoint::new(Txid::from_byte_array([6; 32]), 0);
+        let unused = |kind| hub.auto_checks.of(W, kind).unspent().contains(&at);
+        for kind in [shielded, address] {
+            hub.auto_checks.of(W, kind).note(at, SpentRead::Unspent);
+        }
+
+        hub.on_shielded_sync_completed(&shielded_pass([(W, found_nothing())]));
+        assert!(unused(shielded));
+        let mut found = found_nothing();
+        if let WalletShieldedOutcome::Ok(pass) = &mut found {
+            pass.notes_result.new_notes_per_account.insert(0, 1);
+        }
+        hub.on_shielded_sync_completed(&shielded_pass([(W, found)]));
+        assert!(!unused(shielded));
+        assert!(unused(address), "the other balance did not move");
+
+        let holds = |credits: Option<u64>| {
+            let mut found = dash_sdk::platform::address_sync::AddressSyncResult::default();
+            if let Some(balance) = credits {
+                found.found.insert(
+                    ((W.0, 0, 0), key_wallet::PlatformP2PKHAddress::new([1; 20])),
+                    dash_sdk::platform::address_sync::AddressFunds {
+                        nonce: 1,
+                        balance,
+                        as_of_height: 1,
+                    },
+                );
+            }
+            hub.on_platform_address_sync_completed(&PlatformAddressSyncSummary {
+                wallet_results: [(W.0, WalletSyncOutcome::Ok(found))].into(),
+                sync_unix_seconds: 1_700_000_000,
+            });
+        };
+        holds(Some(5));
+        hub.auto_checks.of(W, address).note(at, SpentRead::Unspent);
+        holds(Some(5));
+        assert!(unused(address));
+        holds(Some(9));
+        assert!(!unused(address));
+
+        hub.auto_checks.of(W, address).note(at, SpentRead::Unspent);
+        hub.forget_shielded_passes(&W);
+        assert!(!unused(address), "a wallet closed or loaded again");
     }
 
     /// A wallet's Platform addresses are synced once its own pass succeeded

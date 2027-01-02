@@ -1,5 +1,7 @@
 //! Abandoned payments that a new one to the same recipient has to do with: an
 //! abandoned payment may still confirm, and the recipient could then get both.
+//! So may a payment of this app's that the network has not answered
+//! ([`unanswered`]); it is asked about the same way.
 //!
 //! [`admit`] refuses a new payment until the user was asked about each one to
 //! its recipient that can still confirm. The same recipient is the same
@@ -18,14 +20,14 @@
 //! [`NetworkSession::paying`] makes the check and what it lets go one step for
 //! an Abandon.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use dashcore::{Address, OutPoint, ScriptBuf, Transaction, Txid};
+use dashcore::{Address, BlockHash, OutPoint, ScriptBuf, Transaction, Txid};
 use dpp::address_funds::OrchardAddress;
 use dpp::platform_value::string_encoding::Encoding;
-use key_wallet::transaction_checking::TransactionContext;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
@@ -35,12 +37,17 @@ use super::open_sends;
 use super::shielded::PaidFrom;
 use super::shielded_metadata;
 use super::shielded_pool as pool;
+use crate::fork_marks::{ForkMark, mark_of};
 use crate::gate::Lifecycle;
 use crate::history::{TxEntry, WalletHistory};
+use crate::tx_actions::{has_sent_mark, invoice_tx_key};
 use crate::{EngineError, NetworkSession, WalletId};
 
 pub(crate) const ASK_PREFIX: &str = "abandoned-ask:";
 const RECIPIENT_PREFIX: &str = "paid-to:";
+/// The mark of a payment whose answer came ([`NetworkSession::note_answered`]).
+/// Without it nobody is known to have taken the payment.
+pub(crate) const ANSWERED_PREFIX: &str = "answered:";
 
 /// Kept in place of a [`Recipient`]: one of the contacts or usernames.
 const SOMEBODY: &str = "?";
@@ -54,6 +61,149 @@ pub(crate) fn ask_key(txid: Txid) -> String {
 /// The mark of whom the payment `txid` is to ([`keep_recipient`]).
 pub(crate) fn recipient_key(txid: &str) -> String {
     format!("{RECIPIENT_PREFIX}{txid}")
+}
+
+/// What [`ANSWERED_PREFIX`] keeps: with [`ANSWER_OVER`] after it, and the block, where the
+/// answer came once the network had replaced that.
+const ANSWERED_FORMAT: &str = "1";
+/// In its place, with the block the network replaced: no answer from before that counts.
+const ANSWER_OVER: &str = "0";
+
+/// What a note says, where it is one of those.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Note {
+    Taken,
+    /// The network took it after it had replaced this block.
+    TakenSince(BlockHash),
+    Over(BlockHash),
+}
+
+impl Note {
+    fn read(kept: &str) -> Option<Self> {
+        if kept == ANSWERED_FORMAT {
+            return Some(Self::Taken);
+        }
+        let (says, block) = kept.split_once(':')?;
+        let block = BlockHash::from_str(block).ok()?;
+        match says {
+            ANSWERED_FORMAT => Some(Self::TakenSince(block)),
+            ANSWER_OVER => Some(Self::Over(block)),
+            _ => None,
+        }
+    }
+
+    /// Whether it is an answer that counts beside the `mark` of a replaced block: one that
+    /// names that block. A mark that a version without these notes made is so known, too.
+    fn counts(self, mark: Option<&ForkMark>) -> bool {
+        match (self, mark) {
+            (Self::Over(_), _) => false,
+            (Self::Taken, mark) => mark.is_none(),
+            (Self::TakenSince(block), mark) => {
+                mark.is_none_or(|mark| block == replaced_block(mark))
+            }
+        }
+    }
+}
+
+/// The value that ends an answer once the network replaced `block`; `None`: whether it
+/// replaced one isn't known.
+pub(crate) fn answer_over(block: Option<BlockHash>) -> String {
+    let block = block.unwrap_or(BlockHash::all_zeros());
+    format!("{ANSWER_OVER}:{block}")
+}
+
+/// The block that `mark` says the network replaced, as a note names it.
+fn replaced_block(mark: &ForkMark) -> BlockHash {
+    mark.block.unwrap_or(BlockHash::all_zeros())
+}
+
+pub(crate) fn answered_key(txid: Txid) -> String {
+    format!("{ANSWERED_PREFIX}{txid}")
+}
+
+/// The mark of a payment that was the second step of a two-step payment whose record
+/// is gone, written as that goes: by its binding alone it would read as an order's.
+/// It stays as long as the sent mark, and says so whatever its value.
+pub(crate) const STEP_PREFIX: &str = "second-step:";
+
+pub(crate) fn step_key(txid: Txid) -> String {
+    format!("{STEP_PREFIX}{txid}")
+}
+
+/// When the answers to payments ended in this session ([`answers_over`]), however a replaced
+/// block was noticed. Kept until it is over, also while a wallet is closed: one entry for each
+/// payment that was in such a block.
+#[derive(Default)]
+pub(crate) struct Answers {
+    /// How often any did.
+    times: AtomicU64,
+    of: Mutex<HashMap<Txid, u64>>,
+}
+
+impl Answers {
+    fn ended(&self) -> MutexGuard<'_, HashMap<Txid, u64>> {
+        self.of.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The moment an answer comes, for [`Self::unless_ended`]. Waits for nothing.
+    pub(crate) fn now(&self) -> u64 {
+        self.times.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn end(&self, txids: impl Iterator<Item = Txid>) {
+        let mut ended = self.ended();
+        let now = self.times.fetch_add(1, Ordering::SeqCst) + 1;
+        ended.extend(txids.map(|txid| (txid, now)));
+    }
+
+    /// Runs `note` unless the answer to `txid` that came at `came` ended since, and lets
+    /// none end meanwhile: one that ends after it finds what it stored. `note` ends none
+    /// itself, and may write to app.sqlite or lock the hand-overs of second steps, not both
+    /// at once. Nobody who holds either of those waits for this. [`Self::end`] waits for a
+    /// write, a few milliseconds.
+    pub(crate) fn unless_ended<T>(
+        &self,
+        txid: Txid,
+        came: u64,
+        note: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let ended = self.ended();
+        let over = ended.get(&txid).is_some_and(|at| *at > came);
+        (!over).then(note)
+    }
+}
+
+/// The settings that end the answers to those of `replaced` that `wallet` sent, each with the
+/// block the network replaced. One that came since counts, when that block is looked at
+/// another time, unless the payment was in it `again`. An answer that came before and is not
+/// noted yet won't be (`answers`).
+pub(crate) fn answers_over(
+    db: &dw_appdb::AppDb,
+    answers: &Answers,
+    wallet: WalletId,
+    replaced: impl IntoIterator<Item = (Txid, BlockHash)>,
+    again: bool,
+) -> dw_appdb::Result<Vec<(String, Option<String>)>> {
+    let replaced: Vec<_> = replaced.into_iter().collect();
+    answers.end(replaced.iter().map(|(txid, _)| *txid));
+    let scope = wallet.to_string();
+    let mut over = Vec::new();
+    for (txid, block) in replaced {
+        let key = answered_key(txid);
+        let kept = db.setting_lossy(&scope, &key)?;
+        let known = kept.is_some_and(|kept| kept.ends_with(&format!(":{block}")));
+        if (again || !known) && has_sent_mark(db, wallet, txid)? {
+            over.push((key, Some(answer_over(Some(block)))));
+        }
+    }
+    Ok(over)
+}
+
+/// Whether `kept`, a payment's [`ask_key`], says only that others went past it: it
+/// was not abandoned, and goes with its sent mark.
+pub(crate) fn says_only_past(kept: &str) -> bool {
+    let said = Said::read(Some(kept));
+    !said.tells && !said.seen && !said.received
 }
 
 /// What an Abandon writes under [`ask_key`], with its own marks.
@@ -178,6 +328,8 @@ struct Recipient {
 /// An [`AbandonedPayment`], and the coins only one of the two can spend.
 struct Found {
     txid: Txid,
+    /// The network has not answered, and nobody abandoned it.
+    unanswered: bool,
     /// Its outputs to them that something is still to be said of.
     vouts: Vec<u32>,
     duffs: Option<u64>,
@@ -200,10 +352,11 @@ enum Known {
     Nobody,
 }
 
-/// An abandoned payment of the history's; `open`: it is in no block, and not
-/// InstantSend-locked.
+/// An abandoned payment of the history's, or an `unanswered` one; `open`: it is in
+/// no block, and not InstantSend-locked.
 struct Abandoned {
     txid: Txid,
+    unanswered: bool,
     tx: Transaction,
     open: bool,
     /// [`line_of`].
@@ -211,31 +364,212 @@ struct Abandoned {
     coins: HashSet<OutPoint>,
 }
 
-/// Whether the payment `e` may still go through.
-fn in_no_block(e: &TxEntry) -> bool {
-    !e.instant_locked
-        && e.context.block_info().is_none()
-        && !matches!(e.context, TransactionContext::InstantSend(_))
+/// Whether the payment `e` of `h` may still go through: in no block, and not locked
+/// but by a lock that is not certain.
+fn may_go_through(h: &WalletHistory, txid: &Txid, e: &TxEntry) -> bool {
+    e.context.block_info().is_none() && !h.lock_refuses_abandon(txid, e)
 }
 
 /// Those of `h`, oldest first where that is known.
 fn abandoned(h: &WalletHistory) -> Vec<Abandoned> {
-    let mut found: Vec<_> = (h.txs.iter())
-        .filter(|(txid, _)| h.was_abandoned(txid) && !h.drops.contains_key(*txid))
-        .map(|(txid, e)| {
+    let is = |txid: &&Txid| h.was_abandoned(txid) && !h.drops.contains_key(*txid);
+    listed(h, false, h.txs.keys().filter(is))
+}
+
+/// The payments `txids` of `h`'s, oldest first where that is known.
+fn listed<'a>(
+    h: &WalletHistory,
+    unanswered: bool,
+    txids: impl Iterator<Item = &'a Txid>,
+) -> Vec<Abandoned> {
+    let mut found: Vec<_> = txids
+        .filter_map(|txid| {
+            let e = h.txs.get(txid)?;
             let (line, coins) = line_of(h, *txid);
             let abandoned = Abandoned {
                 txid: *txid,
+                unanswered,
                 tx: e.tx.clone(),
-                open: in_no_block(e),
+                open: may_go_through(h, txid, e),
                 line,
                 coins,
             };
-            (e.first_seen, abandoned)
+            Some((e.first_seen, abandoned))
         })
         .collect();
     found.sort_by_key(|(at, a)| (*at, a.txid));
     found.into_iter().map(|(_, a)| a).collect()
+}
+
+/// A payment this app sent of which no note of its own says that the network took
+/// it, with the copy it was sent with where that reads. `step`: it is the second
+/// step of a two-step payment, which keeps an answer of its own beside that note.
+struct Sent {
+    txid: Txid,
+    tx: Option<Transaction>,
+    /// The coins of one sent with a copy, which doesn't read where `tx` is none, as far
+    /// as they are known.
+    coins: Option<HashSet<OutPoint>>,
+    step: Option<Option<crate::send::StepAnswer>>,
+}
+
+/// The coins of each payment of which nothing says what it paid.
+type Unread = HashMap<Txid, HashSet<OutPoint>>;
+
+/// Those of `wallet`, without those of an order or a payment request, which ask for
+/// themselves. None where the sent payments can't all be read.
+fn sent_without_note(
+    db: &dw_appdb::AppDb,
+    wallet: WalletId,
+) -> Result<Option<Vec<Sent>>, dw_appdb::AppDbError> {
+    let scope = wallet.to_string();
+    let (marks, read) = crate::tx_actions::read_sent(db, wallet);
+    if read != crate::tx_actions::SentRead::Complete {
+        return Ok(None);
+    }
+    let left_out = crate::tx_actions::sent_without_coins(db, wallet, &marks)?;
+    let left_out = (left_out.into_iter()).map(|txid| (txid, None, Some(HashSet::new())));
+    let marks = marks.into_iter().map(|(txid, mark)| {
+        let coins = mark.kept.then(|| mark.coins.into_iter().collect());
+        (txid, mark.tx, coins)
+    });
+    let mut steps = None;
+    let mut sent = Vec::new();
+    for (txid, tx, coins) in marks.chain(left_out) {
+        // Where there is a note it alone decides.
+        let noted = db.setting_kept(&scope, &answered_key(txid))?;
+        let mark = mark_of(db, wallet, txid)?;
+        let note = noted.as_ref().and_then(|kept| Note::read(kept.as_deref()?));
+        if note.is_some_and(|note| note.counts(mark.as_ref())) {
+            continue;
+        }
+        let of = db.setting_kept(&scope, &invoice_tx_key(&txid.to_string()))?;
+        let step = match of.flatten() {
+            Some(of) => {
+                let steps = match &mut steps {
+                    Some(steps) => steps,
+                    none => none.insert(crate::send::step_keys(db, wallet)?),
+                };
+                match steps.get(&of) {
+                    // What it says is from before the network replaced its block.
+                    Some(_) if noted.is_some() || mark.is_some() => Some(None),
+                    Some(id) => Some(crate::send::step_answer(db, wallet, id, txid)?),
+                    None if db.setting_kept(&scope, &step_key(txid))?.is_some() => Some(None),
+                    None => continue,
+                }
+            }
+            None => None,
+        };
+        sent.push(Sent {
+            txid,
+            tx,
+            coins,
+            step,
+        });
+    }
+    Ok(Some(sent))
+}
+
+/// The payments of `wallet` to somebody else that may still go through, were not
+/// abandoned, and have no answer: this app sent them, and nothing says that a peer
+/// took them. Also those that the history does not have, as right after they were
+/// sent, and beside them the coins of those whose copy doesn't read: nothing says what
+/// they paid. An error where the sent payments can't be read.
+async fn unanswered(
+    session: &NetworkSession,
+    wallet: WalletId,
+) -> Result<(Vec<Abandoned>, Unread), EngineError> {
+    let sent = session.appdb_op(move |db| sent_without_note(db, wallet));
+    let Some(mut sent) = sent.await? else {
+        return Err(EngineError::Storage("the sent payments do not read".into()));
+    };
+    let mut steps = Vec::new();
+    for s in &sent {
+        if let Some(answer) = s.step
+            && session.step_is_answered(answer).await
+        {
+            steps.push(s.txid);
+        }
+    }
+    sent.retain(|s| !steps.contains(&s.txid));
+    let (mut open, missing, mut unread) = (session.hub.history).read_wallet(&wallet, |h| {
+        let asks = |s: &&Sent| {
+            !h.was_abandoned(&s.txid)
+                && !h.drops.contains_key(&s.txid)
+                && (h.txs.get(&s.txid)).is_some_and(|e| {
+                    may_go_through(h, &s.txid, e)
+                        && !e.is_abandoned()
+                        && e.tx.special_transaction_payload.is_none()
+                })
+        };
+        let open = listed(h, true, sent.iter().filter(asks).map(|s| &s.txid));
+        let missing: Vec<_> = (sent.iter())
+            .filter(|s| !h.txs.contains_key(&s.txid) && !h.swept.contains(&s.txid))
+            .filter(|s| !h.session_locks.contains(&s.txid) && !h.drops.contains_key(&s.txid))
+            .filter(|s| !h.was_abandoned(&s.txid) && !h.abandoned_uncopied.contains(&s.txid))
+            .collect();
+        let unread: Unread = (missing.iter().filter(|s| s.tx.is_none()))
+            .filter_map(|s| Some((s.txid, s.coins.clone()?)))
+            .collect();
+        let missing = (missing.into_iter())
+            .filter_map(|s| {
+                let tx = s.tx.clone()?;
+                let (mut line, mut coins) = (HashSet::from([s.txid]), HashSet::new());
+                for input in &tx.input {
+                    let (theirs, spent) = line_of(h, input.previous_output.txid);
+                    line.extend(theirs);
+                    coins.extend(spent);
+                    coins.insert(input.previous_output);
+                }
+                Some(Abandoned {
+                    txid: s.txid,
+                    unanswered: true,
+                    tx,
+                    open: true,
+                    line,
+                    coins,
+                })
+            })
+            .filter(|a| a.tx.special_transaction_payload.is_none())
+            .collect::<Vec<_>>();
+        (open, missing, unread)
+    });
+    if !missing.is_empty() || !unread.is_empty() {
+        let coins = |a: &Abandoned| -> HashSet<OutPoint> {
+            a.tx.input
+                .iter()
+                .map(|input| input.previous_output)
+                .collect()
+        };
+        let asked = missing.iter().flat_map(coins);
+        let asked = asked.chain(unread.values().flatten().copied()).collect();
+        // One that a block has. Another one with its coin has to be final
+        // ([`found`]).
+        let spent = session.spent_by_the_chain(wallet, &asked).await;
+        let mined = |txid: &Txid, coins: &HashSet<OutPoint>| {
+            coins.iter().any(|coin| spent.get(coin) == Some(txid))
+        };
+        open.extend((missing.into_iter()).filter(|a| !mined(&a.txid, &coins(a))));
+        unread.retain(|txid, coins| !mined(txid, coins));
+    }
+    Ok((open, unread))
+}
+
+/// Whether a payment to `address` that the user was not warned of has no answer,
+/// and nothing else stands between them and a new one to it.
+pub(crate) async fn awaits_answer(
+    session: &NetworkSession,
+    wallet: WalletId,
+    address: Address,
+    accepted: &[Txid],
+) -> Result<bool, EngineError> {
+    let to = To {
+        addresses: vec![address],
+        ..To::default()
+    };
+    let mut found = found(session, wallet, &to, accepted).await?;
+    found.retain(|f| !accepted.contains(&f.txid));
+    Ok(!found.is_empty() && found.iter().all(|f| f.unanswered))
 }
 
 /// `txid` with the payments in no block that it builds on, and every coin they
@@ -292,11 +626,14 @@ async fn found(
     }
     read_marks(session, wallet).await?;
     // `lone`: those of which the wallet knows no more than whom they were to.
-    let (all, lone) = (session.hub.history).read_wallet(&wallet, |h| {
+    let (mut all, mut lone) = (session.hub.history).read_wallet(&wallet, |h| {
         let lone = h.abandoned_uncopied.iter();
         let lone = lone.filter(|txid| !h.txs.contains_key(*txid) && !h.drops.contains_key(*txid));
         (abandoned(h), lone.copied().collect::<Vec<_>>())
     });
+    let (sent, mut unread) = unanswered(session, wallet).await?;
+    all.extend(sent);
+    lone.extend(unread.keys().copied());
     if all.is_empty() && lone.is_empty() {
         return Ok(Vec::new());
     }
@@ -364,6 +701,7 @@ async fn found(
             });
             found.push(Found {
                 txid: a.txid,
+                unanswered: a.unanswered,
                 vouts,
                 duffs: (known == Known::Paid).then_some(duffs),
                 to: to.cloned(),
@@ -411,27 +749,31 @@ async fn found(
         }
     }
     for (txid, (_, recipient)) in lone.into_iter().zip(of_lone) {
-        let Some(sealed) = recipient else {
-            continue;
+        let unread = unread.remove(&txid);
+        let kept = match recipient {
+            Some(sealed) => open(session, wallet, txid, &sealed),
+            None if unread.is_none() => continue,
+            None => None,
         };
-        let (paid, theirs, unsure) = match open(session, wallet, txid, &sealed) {
+        let (paid, theirs, unsure) = match kept {
             Some(kept) => {
                 let paid = to.addresses.iter().find(|a| a.to_string() == kept.address);
                 let theirs = to.identity.as_ref() == Some(&kept.identity);
                 (paid.cloned(), theirs, false)
             }
-            None => (None, to.identity.is_some(), true),
+            None => (None, to.identity.is_some() || unread.is_some(), true),
         };
         if paid.is_some() || theirs {
             found.push(Found {
                 txid,
+                unanswered: unread.is_some(),
                 vouts: Vec::new(),
                 duffs: None,
                 to: paid,
                 unsure,
                 arrived: false,
-                line: HashSet::new(),
-                coins: HashSet::new(),
+                line: HashSet::from([txid]),
+                coins: unread.unwrap_or_default(),
             });
         }
     }
@@ -580,7 +922,7 @@ pub(crate) async fn seen(
     txid: Txid,
 ) -> Result<bool, EngineError> {
     let arrived = (session.hub.history).read_wallet(&wallet, |h| {
-        h.was_abandoned(&txid) && h.txs.get(&txid).is_some_and(|e| !in_no_block(e))
+        h.was_abandoned(&txid) && (h.txs.get(&txid)).is_some_and(|e| !may_go_through(h, &txid, e))
     });
     if arrived {
         say(session, wallet, txid, |said| said.seen = true).await?;
@@ -588,14 +930,23 @@ pub(crate) async fn seen(
     Ok(arrived)
 }
 
-/// Changes what was said of the payment `txid`, unless it is abandoned no more.
+/// Changes what was said of the payment `txid`, unless it is abandoned no more and
+/// may not go through any more either.
 async fn say(
     session: &NetworkSession,
     wallet: WalletId,
     txid: Txid,
     change: impl FnOnce(&mut Said) + Send + 'static,
 ) -> Result<(), EngineError> {
-    let stays = (session.hub.history).read_wallet(&wallet, |h| h.was_abandoned(&txid));
+    let stays = (session.hub.history).read_wallet(&wallet, |h| match h.txs.get(&txid) {
+        _ if h.was_abandoned(&txid) => Some(true),
+        Some(e) => Some(may_go_through(h, &txid, e)),
+        None => None,
+    });
+    let stays = match stays {
+        Some(stays) => stays,
+        None => (session.appdb_op(move |db| has_sent_mark(db, wallet, txid))).await?,
+    };
     if !stays {
         return Ok(());
     }
@@ -658,6 +1009,54 @@ pub(crate) async fn keep_recipient(
 }
 
 impl NetworkSession {
+    /// The network took `txid`, as dash-spv tells: a peer that it was not handed to
+    /// in this run has it, or it was locked or mined. Kept with its sent mark, so
+    /// that the next payment to the same recipient doesn't ask about it, also after
+    /// a start. `wallets`: those that sent it. `came`: when that was ([`Answers::now`]),
+    /// or earlier. Where a block of the payment was replaced since, it says nothing.
+    pub(crate) async fn note_answered(&self, txid: Txid, wallets: Vec<WalletId>, came: u64) {
+        #[cfg(test)]
+        let held = crate::coins::pause_at(&self.hub.pause_answer).await;
+        for wallet in wallets {
+            let answers = Arc::clone(&self.hub.answers);
+            let note = move |db: &dw_appdb::AppDb| {
+                let (scope, key) = (wallet.to_string(), answered_key(txid));
+                let kept = db.setting_lossy(&scope, &key)?;
+                let note = kept.as_deref().and_then(Note::read);
+                let mark = mark_of(db, wallet, txid)?;
+                let is_new = has_sent_mark(db, wallet, txid)?
+                    && !note.is_some_and(|note| note.counts(mark.as_ref()));
+                if is_new {
+                    let since = match (&mark, note) {
+                        (Some(mark), _) => Some(replaced_block(mark)),
+                        (None, Some(Note::Over(block))) => Some(block),
+                        (None, _) => None,
+                    };
+                    let value = match since {
+                        Some(block) => format!("{ANSWERED_FORMAT}:{block}"),
+                        None => ANSWERED_FORMAT.to_owned(),
+                    };
+                    db.set_setting(&scope, &key, Some(&value))?;
+                }
+                Ok(is_new)
+            };
+            let noted = self.appdb_op(move |db| {
+                (answers.unless_ended(txid, came, || note(db))).unwrap_or(Ok(false))
+            });
+            match noted.await {
+                Ok(true) => self.hub.pump.mark_history(wallet, Some(&[txid])),
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(%wallet, %txid, %error, "that the network took a payment could not be stored");
+                }
+            }
+        }
+        #[cfg(test)]
+        if let Some(held) = held {
+            held.done.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
     fn pay_gate(&self, wallet: WalletId) -> Arc<RwLock<()>> {
         let mut gates = self.pay_gates.lock().unwrap_or_else(|e| e.into_inner());
         Arc::clone(gates.entry(wallet).or_default())
@@ -701,7 +1100,40 @@ pub(crate) async fn left(
     to: &Address,
     duffs: u64,
 ) -> Txid {
-    let tx = Transaction {
+    let tx = paying(to, duffs);
+    let txid = tx.txid();
+    (session.hub.history).with_wallet(wallet, |h| h.mark_abandoned(&[(txid, tx)]));
+    let to = to.to_string();
+    let kept = keep_recipient(session, wallet, txid, identity, &to);
+    kept.await.unwrap();
+    txid
+}
+
+/// Tests: a payment of `duffs` to `to` that was sent and has no answer.
+#[cfg(test)]
+pub(crate) async fn sent(
+    session: &NetworkSession,
+    wallet: WalletId,
+    to: &Address,
+    duffs: u64,
+) -> Txid {
+    let tx = paying(to, duffs);
+    let txid = tx.txid();
+    (session.hub.history).with_wallet(wallet, |h| {
+        h.mark_abandoned(&[(txid, tx)]);
+        h.txs.get_mut(&txid).unwrap().abandoned = false;
+    });
+    let sent = (
+        format!("{}{txid}", crate::tx_actions::SENT_PREFIX),
+        Some(String::new()),
+    );
+    (session.write_settings(wallet, vec![sent]).await).unwrap();
+    txid
+}
+
+#[cfg(test)]
+fn paying(to: &Address, duffs: u64) -> Transaction {
+    Transaction {
         version: 2,
         lock_time: 0,
         input: vec![dashcore::TxIn {
@@ -713,11 +1145,5 @@ pub(crate) async fn left(
             script_pubkey: to.script_pubkey(),
         }],
         special_transaction_payload: None,
-    };
-    let txid = tx.txid();
-    (session.hub.history).with_wallet(wallet, |h| h.mark_abandoned(&[(txid, tx)]));
-    let to = to.to_string();
-    let kept = keep_recipient(session, wallet, txid, identity, &to);
-    kept.await.unwrap();
-    txid
+    }
 }

@@ -4281,9 +4281,9 @@ fn a_backup_that_does_not_fit_leaves_no_file() {
             assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
         }
         let to = PathBuf::from(root).join("w.dwbackup");
-        publish_new_private(&to, b"eight by", "t").unwrap();
+        publish_portable(&to, b"eight by", "t").unwrap();
         std::fs::remove_file(&to).unwrap();
-        publish_new_private(&to, b"more than that", "t").unwrap_err();
+        publish_portable(&to, b"more than that", "t").unwrap_err();
         stage_private(&to, b"more than that", "t").unwrap_err();
         return;
     }

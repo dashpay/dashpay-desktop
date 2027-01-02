@@ -68,7 +68,7 @@ pub fn name(point: &str, stage: Stage) -> String {
     }
 }
 
-static ARMED: Mutex<Vec<(PathBuf, String, Stage)>> = Mutex::new(Vec::new());
+static ARMED: Mutex<Vec<(PathBuf, String, Stage, usize)>> = Mutex::new(Vec::new());
 
 /// The database at `path`, by its canonical name, or `None` (in memory,
 /// gone).
@@ -79,11 +79,16 @@ fn canonical(path: &Path) -> Option<PathBuf> {
 /// Makes the next hit of `point` at `stage` on the database at `db` fail,
 /// once.
 pub fn arm(db: &Path, point: &str, stage: Stage) {
+    arm_after(db, point, stage, 0);
+}
+
+/// [`arm`], but the first `passes` hits go through.
+pub fn arm_after(db: &Path, point: &str, stage: Stage, passes: usize) {
     let db = canonical(db).expect("an existing database");
     ARMED
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .push((db, point.to_owned(), stage));
+        .push((db, point.to_owned(), stage, passes));
 }
 
 /// Disarms every point of the database at `db`.
@@ -107,7 +112,11 @@ fn take(db: Option<&Path>, point: &str, stage: Stage) -> bool {
         return false;
     };
     let mut armed = ARMED.lock().unwrap_or_else(|p| p.into_inner());
-    match (armed.iter()).position(|(d, p, s)| *d == db && p == point && *s == stage) {
+    match (armed.iter()).position(|(d, p, s, _)| *d == db && p == point && *s == stage) {
+        Some(i) if armed[i].3 > 0 => {
+            armed[i].3 -= 1;
+            false
+        }
         Some(i) => {
             armed.remove(i);
             true

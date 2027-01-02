@@ -10,6 +10,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use dashcore::{Address, OutPoint, Transaction, Txid};
+use platform_wallet::changeset::DismissalChange::Dismissed;
 use platform_wallet::key_wallet_manager::WalletInterface;
 
 use super::own_spend_disk_tests::{
@@ -5275,8 +5276,8 @@ fn a_swept_payments_child_stays_when_a_block_after_its_take_mines_the_payment() 
 }
 
 /// #170 case 4: the app stops after key-wallet's sweep of P is stored and
-/// its marks dropped, before C goes. The next load finds C orphaned (no
-/// row of P, which spent its coin) and drops it with its winner unknown:
+/// its marks dropped, before C goes. The next load finds C orphaned (P, which
+/// made its coin, is dismissed) and drops it with its winner unknown:
 /// D stays out, and so does C's change, also after another restart. The
 /// held total counts D, and nothing of P's change, which never exists
 /// (#749).
@@ -5295,6 +5296,7 @@ fn a_child_orphaned_by_a_sweep_before_a_restart_goes_at_the_load() {
                 winner_mined_height: Some(TIP + 1),
                 released_outpoints: Vec::new(),
             }],
+            dismissal_changes: vec![Dismissed(p.txid())],
             ..Default::default()
         },
     );
@@ -5320,6 +5322,188 @@ fn a_child_orphaned_by_a_sweep_before_a_restart_goes_at_the_load() {
     only_d(&session, "rescanned again");
 }
 
+/// What shows that P, whose row is missing, is gone: key-wallet dismissed it, the
+/// app noted its sweep, has it abandoned, or found it never valid (where the claim
+/// rule takes C). By each alone, C goes at the load.
+#[test]
+fn a_child_goes_by_each_proof_that_its_parent_is_gone() {
+    for proof in ["dismissed", "sweep noted", "never valid", "abandoned"] {
+        let (_dir, engine, session, id, (a, d), paid, (p, c, c_change)) =
+            payment_and_child_after_a_restart();
+        let winner = foreign_winner(&engine, &session, id, &paid, &[a, d]);
+        let dismissed = (proof == "dismissed").then(|| Dismissed(p.txid()));
+        store_raw(
+            &session,
+            id,
+            platform_wallet::changeset::CoreChangeSet {
+                sweeps: vec![platform_wallet::changeset::changeset::SweepBatch {
+                    txids: vec![p.txid()],
+                    superseded_by: winner.txid(),
+                    winner_mined_height: Some(TIP + 1),
+                    released_outpoints: Vec::new(),
+                }],
+                dismissal_changes: dismissed.into_iter().collect(),
+                ..Default::default()
+            },
+        );
+        crate::tx_actions::forget_sent(&session.live().unwrap().appdb, id, &[p.txid()]).unwrap();
+        let copy = dashcore::consensus::encode::serialize_hex(&p);
+        match proof {
+            "sweep noted" => swept_before_a_restart(&session, id, &p, winner.txid()),
+            "never valid" => {
+                let verdict = r#"{"cause":"invalidSource"}"#;
+                set_mark(&session, id, &format!("dropped:{}", p.txid()), verdict);
+            }
+            "abandoned" => set_mark(&session, id, &format!("abandoned:{}", p.txid()), &copy),
+            _ => {}
+        }
+        let session = reopen(&engine, session);
+        assert_child_dropped(&engine, &session, id, (&c, c_change, d), proof);
+    }
+}
+
+/// Key-wallet's own sweep of P stores P's dismissal with it. Without a note or a
+/// sent mark of the app's, C goes at the load by that alone.
+#[test]
+fn a_sweep_leaves_its_dismissal_in_the_store() {
+    a_sweep_without_the_apps_note(false);
+}
+
+/// With the app's sent mark of P, both stay unconfirmed, and nothing of them or of
+/// the coins the winner spent can be spent. An abandon of P ends both.
+#[test]
+fn a_sent_payment_without_the_note_of_its_sweep_can_be_abandoned() {
+    a_sweep_without_the_apps_note(true);
+}
+
+fn a_sweep_without_the_apps_note(sent: bool) {
+    let (_dir, engine, session, id, (a, d), paid, (p, c, c_change)) =
+        payment_and_child_after_a_restart();
+    echo(&engine, &session, id, &p);
+    let winner = foreign_winner(&engine, &session, id, &paid, &[a, d]);
+    let manager = session.manager().unwrap();
+    let mined_winner = winner.clone();
+    // Straight to key-wallet: only the store's own adapter hears it.
+    engine.block_on(async move {
+        let wm = manager.wallet_manager_arc();
+        let mut wm = wm.write().await;
+        let block = super::block_with(vec![mined_winner]);
+        let wallets = BTreeSet::from([id.0]);
+        (wm.process_block_for_wallets(&block, block.block_hash(), TIP + 1, &wallets)).await;
+        wm.update_wallet_synced_height(&id.0, TIP + 1);
+    });
+    let store = session.data_dir().join(crate::session::WALLET_DB_FILE);
+    let count = |sql: &str| -> i64 {
+        use rusqlite::{Connection, OpenFlags};
+        let conn = Connection::open_with_flags(&store, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let txid = AsRef::<[u8]>::as_ref(&p.txid()).to_vec();
+        conn.query_row(sql, [txid], |r| r.get(0)).unwrap()
+    };
+    let dismissed = "SELECT count(*) FROM core_dismissed_txids WHERE txid = ?1 AND abandoned = 0";
+    let row = "SELECT count(*) FROM core_transactions WHERE txid = ?1";
+    eventually("the sweep is stored", || count(row) == 0);
+    assert_eq!(count(dismissed), 1, "without its dismissal");
+    {
+        let live = session.live().unwrap();
+        let noted = crate::tx_actions::load_swept_by(&live.appdb, id).unwrap();
+        assert!(noted.is_empty(), "the app noted it");
+        if !sent {
+            crate::tx_actions::forget_sent(&live.appdb, id, &[p.txid()]).unwrap();
+        }
+    }
+
+    let session = reopen(&engine, session);
+    if !sent {
+        assert_child_dropped(&engine, &session, id, (&c, c_change, d), "loaded");
+        return;
+    }
+    let p_change = change_of(&p, &own_scripts(&engine, &session, id));
+    let all = |session: &Arc<NetworkSession>, waits: bool, when: &str| {
+        for tx in [&p, &c] {
+            assert_eq!(live_in_history(session, id, tx.txid()), waits, "{when}");
+            let extras = engine.block_on(session.tx_detail_extras(id, tx.txid()));
+            assert_eq!(extras.unwrap().can_abandon, waits, "{when}");
+        }
+        for coin in [a, d, p_change, c_change] {
+            assert!(!spendable(&engine, session, id, coin), "{when}: {coin}");
+        }
+    };
+    all(&session, true, "loaded");
+    mined(&engine, &session, id, TIP + 2, vec![unrelated(31)]);
+    reconciled(&engine, &session, id);
+    let session = reopen(&engine, session);
+    all(&session, true, "a block and a start later");
+    super::own_spend_disk_tests::abandon(&engine, &session, id, p.txid());
+    mined(&engine, &session, id, FUNDED_AT, vec![paid.clone()]);
+    mined(&engine, &session, id, TIP + 1, vec![winner.clone()]);
+    reconciled(&engine, &session, id);
+    all(&session, false, "abandoned");
+    let session = reopen(&engine, session);
+    all(&session, false, "started again");
+}
+
+/// Nothing says what became of P, whose row is missing. C stays unconfirmed, and
+/// nothing of its change or P's can be spent. An abandon of C gives D back, and only
+/// D; where the winner spent D too, C goes by that and D stays out.
+#[test]
+fn a_child_of_a_payment_nothing_is_known_of_can_be_abandoned() {
+    for spends_d in [false, true] {
+        let (_dir, engine, session, id, (a, d), paid, (p, c, c_change)) =
+            payment_and_child_after_a_restart();
+        let coins = if spends_d { vec![a, d] } else { vec![a] };
+        let winner = foreign_winner(&engine, &session, id, &paid, &coins);
+        let p_change = change_of(&p, &own_scripts(&engine, &session, id));
+        store_raw(
+            &session,
+            id,
+            platform_wallet::changeset::CoreChangeSet {
+                sweeps: vec![platform_wallet::changeset::changeset::SweepBatch {
+                    txids: vec![p.txid()],
+                    superseded_by: winner.txid(),
+                    winner_mined_height: Some(TIP + 1),
+                    released_outpoints: Vec::new(),
+                }],
+                ..Default::default()
+            },
+        );
+        crate::tx_actions::forget_sent(&session.live().unwrap().appdb, id, &[p.txid()]).unwrap();
+        let only = |session: &Arc<NetworkSession>, free: &[OutPoint], state: &str| {
+            for coin in [a, d, p_change, c_change] {
+                let offered = spendable(&engine, session, id, coin);
+                assert_eq!(offered, free.contains(&coin), "{spends_d}, {state}: {coin}");
+            }
+        };
+
+        let session = reopen(&engine, session);
+        assert!(live_in_history(&session, id, c.txid()), "{spends_d}: C");
+        only(&session, &[], "loaded");
+        let extras = session.tx_detail_extras(id, c.txid());
+        assert!(
+            engine.block_on(extras).unwrap().can_abandon,
+            "{spends_d}: C"
+        );
+        mined(&engine, &session, id, FUNDED_AT, vec![paid.clone()]);
+        mined(&engine, &session, id, TIP + 1, vec![winner.clone()]);
+        reconciled(&engine, &session, id);
+        assert_eq!(live_in_history(&session, id, c.txid()), !spends_d);
+        only(&session, &[], "scanned");
+        if spends_d {
+            continue;
+        }
+        super::own_spend_disk_tests::abandon(&engine, &session, id, c.txid());
+        reconciled(&engine, &session, id);
+        let from = synced(&engine, &session, id);
+        assert!(from < FUNDED_AT, "D's block is read again, not from {from}");
+        mined(&engine, &session, id, FUNDED_AT, vec![paid.clone()]);
+        mined(&engine, &session, id, TIP + 1, vec![winner.clone()]);
+        reconciled(&engine, &session, id);
+        only(&session, &[d], "abandoned");
+        let session = reopen(&engine, session);
+        assert!(!live_in_history(&session, id, c.txid()), "started again: C");
+        only(&session, &[d], "started again");
+    }
+}
+
 /// #891 (#857's waiting drops): as above, but the orphan pass of a load
 /// meets another wallet whose history is not whole, and the drop of C
 /// waits; a block lands on top of the chain before that wallet is closed.
@@ -5339,6 +5523,7 @@ fn a_child_orphaned_by_a_sweep_goes_after_a_block_while_another_wallets_history_
                 winner_mined_height: Some(TIP + 1),
                 released_outpoints: Vec::new(),
             }],
+            dismissal_changes: vec![Dismissed(p.txid())],
             ..Default::default()
         },
     );
@@ -5421,6 +5606,7 @@ fn orphan_after_its_take(
                 winner_mined_height: Some(TIP + 1),
                 released_outpoints: Vec::new(),
             }],
+            dismissal_changes: vec![Dismissed(p.txid())],
             ..Default::default()
         },
     );
