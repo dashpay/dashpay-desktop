@@ -18,10 +18,11 @@
 //!
 //! **Activity.** platform-wallet keeps balances, not transfers. Each read
 //! compares the proved balances with the baseline the last read stored, at
-//! its proof height (a read older than the baseline decides nothing), and
-//! records a row for each address whose balance rose (`incoming`) or fell
-//! (`outgoing`). On a restored/imported wallet (neither `created_here` nor
-//! `generated_here`),
+//! its proof height (a read older than the baseline decides nothing; on a
+//! test network that was [`started_over`] it is the new baseline, and the moves
+//! done before it no longer say which nonces are used), and records a row for
+//! each address whose balance rose (`incoming`) or fell (`outgoing`). On a
+//! restored/imported wallet (neither `created_here` nor `generated_here`),
 //! the first read without a baseline seeds the current balances silently
 //! without emitting `incoming` rows, so pre-existing balances are never
 //! stamped with the sync time (deferring while a funded address is held).
@@ -406,7 +407,8 @@ pub(crate) struct MoveInput {
     pub(crate) nonce: u32,
     /// What the move withdraws from it.
     pub(crate) credits: u64,
-    /// Its proved balance when the move was planned.
+    /// Its proved balance when the move was planned; 0 when that is not known, as
+    /// no move is planned on nothing.
     #[serde(default)]
     pub(crate) before: u64,
     /// The fee is deducted from it.
@@ -1612,6 +1614,12 @@ impl MoveRecord {
             .max_by_key(|m| (m.at, m.id.clone()))
     }
 
+    /// Whether it was done on a test network before that was started over: it
+    /// says nothing of what happened on this one.
+    pub(crate) fn on_old_chain(&self) -> bool {
+        self.seen_at == Some(OLD_CHAIN)
+    }
+
     /// Its inputs at their signed nonces: two moves with one key cannot
     /// both execute.
     pub(crate) fn key(&self) -> Vec<(String, u32)> {
@@ -2125,6 +2133,59 @@ pub(crate) struct Baseline {
     pub(crate) balances: Snapshot,
 }
 
+/// How far below the last read a read of the same chain cannot be: the SDK
+/// refuses a proof whose block is more than 31 minutes old (rs-sdk `sdk.rs`,
+/// `DEFAULT_METADATA_TIME_TOLERANCE_MS`), fewer blocks than these.
+const RESTART_BLOCKS: u64 = 2_000;
+
+/// [`MoveRecord::seen_at`] of a move done on a test network before it was
+/// started over.
+const OLD_CHAIN: u64 = u64::MAX;
+
+/// Whether `seen`, after a read at the height `last`, can only be of a test
+/// network that was started over: verified, far below it, with a nonce a done move
+/// used free again. Mainnet never is. A chain that has grown to near the old height
+/// is not told from the old one.
+fn restarted(network: Network, last: u64, moves: &[MoveRecord], seen: &Seen) -> bool {
+    network != Network::Mainnet
+        && seen.strict
+        && seen.height.saturating_add(RESTART_BLOCKS) < last
+        && behind(moves, seen).is_err()
+}
+
+/// Whether `moves` hold one of a test network before it was [`started_over`] that
+/// took `nonce` of `address`. One that does was recorded here, so what this wallet
+/// planned on its successor was too.
+fn took_on_old_chain(moves: &[MoveRecord], address: &str, nonce: u32) -> bool {
+    (moves.iter())
+        .filter(|m| m.on_old_chain())
+        .flat_map(|m| &m.inputs)
+        .any(|i| i.address == address && i.nonce == nonce)
+}
+
+/// Whether the network was [`restarted`] since the baseline: `seen` says so, and
+/// so does a second read, of another node.
+async fn started_over(
+    session: &NetworkSession,
+    net: &impl MoveNet,
+    wallet: WalletId,
+    (store, moves): (&Store, &[MoveRecord]),
+    (pool, seen): (&BTreeMap<PlatformAddress, DerivationPath>, &Seen),
+) -> Result<bool, PlatformError> {
+    let network = session.vault.network();
+    if network == Network::Mainnet {
+        return Ok(false);
+    }
+    let Some(last) = store.baseline().await?.map(|b| b.height) else {
+        return Ok(false);
+    };
+    if !restarted(network, last, moves, seen) {
+        return Ok(false);
+    }
+    let again = read(session, net, wallet, covered(pool, moves), None).await;
+    Ok(again.is_ok_and(|again| restarted(network, last, moves, &again)))
+}
+
 /// How long after a move an address waits for a pending fund, or a proof
 /// that shows an applied one, before what came there ahead of the move is
 /// listed: a fund whose lock is lost may stay pending.
@@ -2199,6 +2260,9 @@ impl Fall {
     /// The fall the balances show of an address that holds `is`, `arrived` of
     /// it applied funds', `off` by what at most, if the moves can have taken it.
     fn shown(&self, is: u64, arrived: u64, off: u64) -> Option<u64> {
+        if self.first.1 == 0 {
+            return None;
+        }
         let can = self.least.saturating_sub(off)..=self.most.saturating_add(off);
         (self.first.1.saturating_add(arrived).checked_sub(is)).filter(|shown| can.contains(shown))
     }
@@ -2893,10 +2957,11 @@ fn exit_possible(
 
 /// A read behind one this wallet already settled on: an input's nonce
 /// below one a done record signed. Planning on it would sign a nonce
-/// Platform already took, and the next read would show it "reached".
+/// Platform already took, and the next read would show it "reached". A move
+/// of an [`OLD_CHAIN`] says nothing of this one's nonces.
 fn behind(moves: &[MoveRecord], seen: &Seen) -> Result<(), PlatformError> {
     let stale = (moves.iter())
-        .filter(|m| m.state == PlatformActivityState::Done)
+        .filter(|m| m.state == PlatformActivityState::Done && !m.on_old_chain())
         .flat_map(|m| &m.inputs)
         .any(|i| seen.nonce(&i.address).is_some_and(|n| n < i.nonce));
     if stale {
@@ -3580,6 +3645,13 @@ impl Store {
             .collect())
     }
 
+    /// Whether the move `id` has a record, also one that can't be read.
+    async fn has_move(&self, id: &str) -> Result<bool, PlatformError> {
+        let key = format!("{MOVE_PREFIX}{id}");
+        self.blocking(move |db, scope| db.setting(scope, &key).map(|v| v.is_some()))
+            .await
+    }
+
     async fn delete(&self, key: String) -> Result<(), PlatformError> {
         self.blocking(move |db, scope| db.set_setting_durable(scope, &key, None))
             .await
@@ -4039,7 +4111,8 @@ pub(crate) async fn sync(
 
 /// Settles `moves` against `seen` and records the activity it shows, all
 /// in one durable write (module doc), the addresses of `held_funds` not
-/// compared. Whether anything changed.
+/// compared. `over`: the network was [`started_over`] since the baseline.
+/// Whether anything changed.
 async fn observe(
     store: &Store,
     (moves, funds, shielded): (
@@ -4049,13 +4122,33 @@ async fn observe(
     ),
     held_funds: BTreeSet<String>,
     (seen, exits, docs): (&Seen, &Exits, &Documents),
+    over: bool,
 ) -> Result<bool, PlatformError> {
     let before = moves.to_vec();
     let funds_before = funds.to_vec();
     let shielded_before = shielded.to_vec();
+    let mut baseline = store.baseline().await?;
+    if over {
+        baseline = None;
+        for m in moves.iter_mut() {
+            // One made on the new chain already has its nonces used there.
+            let old = (m.inputs.iter()).any(|i| seen.nonce(&i.address).is_none_or(|n| n < i.nonce));
+            let done = m.state == PlatformActivityState::Done;
+            if done && old {
+                m.seen_at = Some(OLD_CHAIN);
+            }
+            for input in &mut m.inputs {
+                if done && old {
+                    input.unseen = 0;
+                } else if !done {
+                    // What it held on the old chain says nothing of this one.
+                    input.before = 0;
+                }
+            }
+        }
+    }
     settle_with(moves, seen, exits);
     settle_payouts(moves, seen, docs);
-    let baseline = store.baseline().await?;
     let seed_silently = store.seeds_silently(baseline.as_ref()).await?;
     let mut writes = Vec::new();
     let mut rows = 0;
@@ -4249,6 +4342,9 @@ async fn observe(
             }
         }
     }
+    if over && !writes.iter().any(|(key, _)| key == BASELINE_KEY) {
+        writes.push((BASELINE_KEY.to_owned(), None));
+    }
     let mut changed = rows > 0 || seeded;
     for (m, was) in moves.iter().zip(&before) {
         if m != was {
@@ -4401,7 +4497,11 @@ async fn activity_with(
     let completed = reconcile(&store, &mut funds, &ev, &held).await?;
     let (mut shielded, settled) = from_shielded(session, wallet_id, &store).await?;
     let pool = pool(wallet).await?;
-    let reading = read(session, net, wallet_id, covered(&pool, &moves), None);
+    let reading = async {
+        let seen = read(session, net, wallet_id, covered(&pool, &moves), None).await?;
+        let over = started_over(session, net, wallet_id, (&store, &moves), (&pool, &seen)).await;
+        Ok::<_, PlatformError>((seen, over))
+    };
     let ends_at_close = ends_at_close
         && !unsettled(&moves, &funds, &shielded)
         && !store
@@ -4419,11 +4519,12 @@ async fn activity_with(
         reading.await
     };
     let observed = match seen {
-        Ok(seen) => {
+        Ok((seen, over)) => {
+            let over = over?;
             let exits = exits(session, net, &moves, &seen).await;
             let docs = documents(session, net, &moves, &seen).await;
             let records = (&mut moves[..], &mut funds[..], &mut shielded[..]);
-            observe(&store, records, held, (&seen, &exits, &docs)).await?
+            observe(&store, records, held, (&seen, &exits, &docs), over).await?
         }
         Err(e) => {
             // Nothing is known: what is stored stands.
@@ -5514,6 +5615,7 @@ fn retry_decision<'m>(
             (moves.iter())
                 .find(|m| {
                     m.state == PlatformActivityState::Done
+                        && !m.on_old_chain()
                         && m.key() == held.key()
                         && m.terms() == held.terms()
                 })
@@ -5583,7 +5685,7 @@ pub(crate) async fn run(
     };
     let (evidence, docs) = (while_checked(proofs).await).ok_or(PlatformError::Cancelled)?;
     let records = (&mut moves[..], &mut funds[..], &mut shielded[..]);
-    if observe(&store, records, held, (&seen, &evidence, &docs)).await? {
+    if observe(&store, records, held, (&seen, &evidence, &docs), false).await? {
         session
             .hub
             .pump
