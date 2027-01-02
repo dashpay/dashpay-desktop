@@ -814,12 +814,14 @@ fn note_charge(identity: &Identifier, before: u64, after: u64) {
 /// `state` read at `height` (#1066): the next one, and never one another write
 /// of this wallet may still take. `credits.move_pending` while a transfer, a
 /// withdrawal or a Disconnect holds it; `platform.unavailable` on a read behind
-/// what this session signed or saw used. It leaves out the nonce of a request a
-/// person approved in DashPay Sign and can still send again: Platform takes
-/// that one before or after this. An earlier key change of this session that may
-/// still execute shares its nonce instead, and so does one kept in DashPay Sign
-/// for the revision after `revision`: only one of the two can execute, and
-/// Platform charges nothing for the other. Nothing is signed or redeemed yet.
+/// what this session signed or saw used. `credits.move_pending` also while a
+/// request approved in DashPay Sign that can still be sent again holds it: the
+/// update waits for it, as for the wallet's own transfer, and never signs past it.
+///
+/// An earlier key change of this session that may still execute shares its
+/// nonce, and so does one kept in DashPay Sign for the revision after
+/// `revision`: only one of the two can execute, and Platform charges nothing for
+/// the other. Nothing is signed or redeemed yet.
 async fn update_nonce(
     session: &NetworkSession,
     wallet_id: WalletId,
@@ -828,6 +830,7 @@ async fn update_nonce(
     (state, height): (u64, u64),
 ) -> Result<u64, ContactError> {
     use super::app_connect::{DisconnectNonceKind, pending_disconnects_for_identity};
+    use super::app_sign::HeldNonce;
     use super::withdrawal::{NonceOwner, Signed, takes};
     let nonces = &session.withdrawal_nonces;
     match nonces.ownership(identity, state) {
@@ -873,18 +876,19 @@ async fn update_nonce(
     }
     let mut kept = session.platform.app_sign.held_nonces(wallet_id, identity);
     kept.retain(|k| takes(state, k.nonce, identity));
+    let same_change = |k: &HeldNonce| k.revision.is_some() && k.revision == revision.checked_add(1);
     let shared = (nonces.key_change(identity))
         .filter(|k| takes(state, *k, identity))
         .or_else(|| {
-            let next = revision.checked_add(1);
-            let same = kept.iter().filter(|k| k.revision == next);
-            same.map(|k| k.nonce).min()
+            let changes = kept.iter().filter(|k| same_change(k) && k.nonce <= nonce);
+            changes.map(|k| k.nonce).min()
         });
-    if let Some(nonce) = shared {
-        return Ok(nonce);
-    }
-    while kept.iter().any(|k| k.nonce == nonce) {
-        nonce = nonce.saturating_add(1);
+    let nonce = shared.unwrap_or(nonce);
+    if let Some(k) = (kept.iter()).find(|k| k.nonce == nonce && !same_change(k)) {
+        return Err(CreditsError::MovePending {
+            id: hex::encode(k.transition_hash),
+        }
+        .into());
     }
     if !takes(state, nonce, identity) {
         return Err(PlatformError::Unavailable.into());
