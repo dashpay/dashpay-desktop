@@ -762,15 +762,18 @@ impl NetworkSession {
     /// created, watch-only): while the mark holds, its history loads so its
     /// first complete load builds its holds (H3) and wakes the watcher; a
     /// failed load leaves them unbuilt and the mark held. With the residue
-    /// alone the watcher looks again.
+    /// alone the watcher looks again. Without the mark its history has all of it as it is.
     pub(crate) async fn load_added_wallet(self: &Arc<Self>, wallet_id: WalletId) {
         let gate = &self.hub.restore;
         if gate.is_restored() {
             if let Err(e) = self.load_history_for(vec![wallet_id]).await {
                 tracing::warn!(%wallet_id, error = %e, "restore: the added wallet's history did not load; the mark stays");
             }
-        } else if gate.platform_pending() {
-            gate.wake.notify_one();
+        } else {
+            (self.hub.history).with_wallet(wallet_id, |h| h.added_here = true);
+            if gate.platform_pending() {
+                gate.wake.notify_one();
+            }
         }
     }
 

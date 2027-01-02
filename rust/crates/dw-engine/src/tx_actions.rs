@@ -2436,9 +2436,9 @@ fn spent_of(spent: &HashMap<OutPoint, Txid>, coins: &HashSet<OutPoint>) -> HashM
         .collect()
 }
 
-/// Whether one of `coins`, once free, is counted only after the next start:
-/// key-wallet credits none of a payment that became final since the wallet was
-/// loaded.
+/// Whether one of `coins`, once free, is not counted by key-wallet: it credits
+/// none of a payment that became final since the wallet was loaded. The app
+/// puts it back itself (`crate::returned_coins`).
 pub(crate) fn waits_for_a_start(
     core: &ManagedWalletInfo,
     coins: impl IntoIterator<Item = OutPoint>,
@@ -6409,6 +6409,7 @@ impl NetworkSession {
         checkpoint: Option<u32>,
     ) -> Result<(), EngineError> {
         if let Some(checkpoint) = checkpoint {
+            self.take_in_held(wallet).await;
             self.rewind_recorded(manager, wallet, checkpoint).await?;
         }
         self.refresh_wallet_state(manager, wallet).await;

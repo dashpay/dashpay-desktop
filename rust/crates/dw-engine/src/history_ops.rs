@@ -2310,7 +2310,7 @@ impl NetworkSession {
         if live.store.is_unloaded(&wallet.0) {
             return;
         }
-        let held = HeldSend::until_a_start(mark.coins.clone());
+        let held = HeldSend::until_over(mark.coins.clone());
         self.hub.hold_sent(wallet, txid, held);
         let network = self.network.core_network();
         (self.hub.history).with_wallet(wallet, |h| h.waits_again(txid, &mark, network));

@@ -194,6 +194,8 @@ impl TxDraft {
         self.check_named(named, &r)?;
         self.past_abandoned(&r).await?;
         let (recipient_mine, change_mine, external_sent) = self.outflow_of(&r, &wallet).await?;
+        // See `prepare_inner`: no approval is used for what can't be signed.
+        session.replay_guard(wallet_id, guarded).await?;
         let lease = match given {
             Some(lease) => lease,
             None => (session.begin_lease(wallet_id, FlowKind::ContactPayment, &[grant_id]))
