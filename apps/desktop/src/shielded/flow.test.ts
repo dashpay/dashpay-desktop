@@ -609,6 +609,13 @@ describe("shielded refusal copy", () => {
     for (const kind of ["send", "out"] as const) expect(shieldedErrorText(unknown, credits, duffs, kind)).toBe("It may have been sent. Check Activity before trying again.");
   });
 
+  it("says of a payment refused for an earlier step that the earlier one may have been sent, or still is", () => {
+    const said = (artifact: string, sending: boolean) => shieldedErrorText(appError("shielded.earlier_step", { kind: "earlierStep", artifact, sending }), credits, duffs, "add");
+    expect(said("shield/0/funding", false)).toBe("An earlier payment or move into Shielded may have been sent. Open Tools ▸ Repair to settle it first.");
+    expect(said("shield/0/funding", true)).toBe(SHIELDED_COPY.fundingWillBeSent);
+    expect(said("9f".repeat(32), true)).toBe(SHIELDED_COPY.fundingWillBeSentRow);
+  });
+
   it("says an add to Shielded waits for an earlier transfer still being sent, pointing a step or unknown artifact to Repair and a txid row to restart only", () => {
     const rowTxid = "9f".repeat(32);
     const row = appError("platform.will_be_sent", { kind: "artifact", artifact: rowTxid });
