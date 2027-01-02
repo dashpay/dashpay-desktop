@@ -232,7 +232,7 @@ impl From<EngineError> for AppError {
             E::Restored => (EngineCode::Restored.into(), None),
             E::RestoreOnly => (EngineCode::RestoreOnly.into(), None),
             E::SpvRunning => (EngineCode::SpvRunning.into(), None),
-            E::RescanInProgress => (EngineCode::RescanInProgress.into(), None),
+            E::RescanInProgress | E::StoreBehind => (EngineCode::RescanInProgress.into(), None),
             E::RescanInterrupted => (EngineCode::RescanInterrupted.into(), None),
             E::InvalidXpub(_) => (EngineCode::InvalidXpub.into(), None),
             E::Hardware(reason) => (
@@ -567,6 +567,7 @@ mod tests {
             E::SpvNotRunning,
             E::SpvRunning,
             E::RescanInProgress,
+            E::StoreBehind,
             E::RescanInterrupted,
             E::InvalidXpub(s()),
             E::Hardware(dw_engine::HardwareError::Cancelled),

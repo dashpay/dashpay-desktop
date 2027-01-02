@@ -183,6 +183,8 @@ impl Funded {
             max_duffs: quote.grant.max_duffs,
             max_credits: quote.grant.max_credits,
         });
+        let payment = crate::platform::PlatformPayment::shielded(&to, credits);
+        (self.session).bind_platform_grant(self.wallet, &grant, payment);
         let (done, sent) = channel();
         self.session.rt.spawn(async move {
             let options = ShieldedSendOptions::default();

@@ -230,6 +230,20 @@ where
         + Send
         + 'static,
 {
+    told(engine, session, op);
+    session.hub.settle_rereads();
+}
+
+/// [`deliver`], and the rereads it starts may still run: they wait while the library stores
+/// the news of a block.
+fn told<F>(engine: &Engine, session: &NetworkSession, op: F)
+where
+    F: for<'a> FnOnce(
+            &'a mut platform_wallet::key_wallet_manager::WalletManager<PlatformWalletInfo>,
+        ) -> futures_util::future::BoxFuture<'a, ()>
+        + Send
+        + 'static,
+{
     use dash_spv::EventHandler;
     let manager = session.manager().unwrap();
     let events: Vec<WalletEvent> = engine.block_on(async move {
@@ -242,7 +256,6 @@ where
     for event in &events {
         session.hub.on_wallet_event(event);
     }
-    session.hub.settle_rereads();
 }
 
 /// Waits up to 10 s for the wallet store to hold `txid`'s coins
@@ -368,7 +381,19 @@ pub(crate) fn mined(
     height: u32,
     txs: Vec<Transaction>,
 ) {
-    deliver(engine, session, id, move |wm| {
+    deliver(engine, session, id, scans(id, height, txs));
+}
+
+type Op = Box<
+    dyn for<'a> FnOnce(
+            &'a mut platform_wallet::key_wallet_manager::WalletManager<PlatformWalletInfo>,
+        ) -> futures_util::future::BoxFuture<'a, ()>
+        + Send,
+>;
+
+/// What [`mined`] tells the wallet.
+fn scans(id: WalletId, height: u32, txs: Vec<Transaction>) -> Op {
+    Box::new(move |wm| {
         Box::pin(async move {
             let block = block_with(txs);
             wm.process_block_for_wallets(
@@ -380,7 +405,7 @@ pub(crate) fn mined(
             .await;
             wm.update_wallet_synced_height(&id.0, height);
         })
-    });
+    })
 }
 
 fn balances(session: &NetworkSession, id: WalletId) -> WalletBalances {

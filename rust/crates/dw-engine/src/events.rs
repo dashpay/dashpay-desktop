@@ -938,6 +938,9 @@ pub(crate) struct SessionHub {
     pub(crate) unreadable_record: Mutex<(Option<dashcore::Txid>, Option<dashcore::Txid>)>,
     #[cfg(test)]
     pub(crate) pause_abandon: Mutex<Option<Arc<crate::coins::TestPause>>>,
+    /// Tests: how long an abandon waits for the library's write of block news.
+    #[cfg(test)]
+    pub(crate) writes_wait: Mutex<Option<std::time::Duration>>,
     /// Tests: holds the next read of a masternode's operations once it has
     /// judged their states, before it returns them.
     #[cfg(test)]
@@ -1455,6 +1458,8 @@ impl SessionHub {
             unreadable_record: Mutex::default(),
             #[cfg(test)]
             pause_abandon: Mutex::new(None),
+            #[cfg(test)]
+            writes_wait: Mutex::new(None),
             #[cfg(test)]
             quit_before_sweep: Default::default(),
             #[cfg(test)]

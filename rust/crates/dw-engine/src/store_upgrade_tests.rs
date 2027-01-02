@@ -711,12 +711,26 @@ fn folder_with_a_locked_payment(
     dashcore::Transaction,
     dashcore::InstantLock,
 ) {
+    folder_of_release("v1.0.1", LOCKED, verified)
+}
+
+/// [`folder_with_a_locked_payment`] of `release`, whose payment `txid` is in no block.
+fn folder_of_release(
+    release: &str,
+    txid: &str,
+    verified: bool,
+) -> (
+    tempfile::TempDir,
+    PathBuf,
+    dashcore::Transaction,
+    dashcore::InstantLock,
+) {
     use key_wallet::managed_account::transaction_record::TransactionRecord;
     use key_wallet::transaction_checking::TransactionContext;
 
     let wallet: crate::WalletId = LOCKED_IN.parse().unwrap();
-    let txid: dashcore::Txid = LOCKED.parse().unwrap();
-    let (tmp, root) = fixture_root("v1.0.1");
+    let txid: dashcore::Txid = txid.parse().unwrap();
+    let (tmp, root) = fixture_root(release);
     let conn = rusqlite::Connection::open(root.join("regtest").join("wallet.sqlite")).unwrap();
     let key = rusqlite::params![wallet.0.as_slice(), txid.as_byte_array().as_slice()];
     let config = bincode::config::standard();
@@ -1068,6 +1082,115 @@ fn an_abandoned_payment_the_network_locked_stays_sent_through_the_upgrade() {
         drop(session);
         engine.block_on(engine.shutdown()).unwrap();
     }
+}
+
+/// Two stopped payments out of a block, in one 1.0.3 folder: one with an InstantSend lock the
+/// app verified, one with a lock it did not. The upgrade drops both locks, so neither counts
+/// as settled by the network, on every start; the verified one waits for its lock. Once the
+/// network's lock of one is heard, that one is settled and the other is not.
+#[test]
+fn an_unverified_lock_settles_nothing_after_the_upgrade() {
+    use key_wallet::managed_account::transaction_record::TransactionRecord;
+    use key_wallet::transaction_checking::TransactionContext;
+
+    let wallet: crate::WalletId = LOCKED_IN.parse().unwrap();
+    const UNLOCKED: &str = "e2ac91d9f5637dfc6e1264170f286aefd7701e108590058a67e908250e84c509";
+    let (_tmp, root, sent, mut lock) = folder_of_release("v1.0.3-rc.1", UNLOCKED, false);
+    let unverified = sent.txid();
+    let net = root.join("regtest");
+    let conn = rusqlite::Connection::open(net.join("wallet.sqlite")).unwrap();
+    let config = bincode::config::standard();
+    let key = rusqlite::params![wallet.0.as_slice(), unverified.as_byte_array().as_slice()];
+    let blob: Vec<u8> = conn
+        .query_row(
+            "SELECT record_blob FROM core_transactions WHERE wallet_id = ?1 AND txid = ?2",
+            key,
+            |r| r.get(0),
+        )
+        .unwrap();
+    let (mut record, _): (TransactionRecord, usize) =
+        bincode::serde::decode_from_slice(&blob, config).unwrap();
+    let coin = dashcore::OutPoint::new(dashcore::Txid::from_byte_array([7; 32]), 0);
+    record.transaction.input[0].previous_output = coin;
+    let verified = record.transaction.txid();
+    record.txid = verified;
+    (lock.txid, lock.inputs) = (verified, vec![coin]);
+    record.context = TransactionContext::InstantSend(lock.clone());
+    conn.execute_batch(
+        "CREATE TEMP TABLE copied AS SELECT * FROM core_transactions; DELETE FROM copied;",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO copied SELECT * FROM core_transactions WHERE wallet_id = ?1 AND txid = ?2",
+        key,
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE copied SET txid = ?1, record_blob = ?2",
+        rusqlite::params![
+            verified.as_byte_array().as_slice(),
+            bincode::serde::encode_to_vec(&record, config).unwrap()
+        ],
+    )
+    .unwrap();
+    conn.execute_batch("INSERT INTO core_transactions SELECT * FROM copied;")
+        .unwrap();
+    conn.execute(
+        "INSERT INTO core_instant_locks (wallet_id, txid, islock_blob, verified) \
+         VALUES (?1, ?2, ?3, 1)",
+        rusqlite::params![
+            wallet.0.as_slice(),
+            verified.as_byte_array().as_slice(),
+            bincode::serde::encode_to_vec(&lock, config).unwrap()
+        ],
+    )
+    .unwrap();
+    drop(conn);
+    let app = rusqlite::Connection::open(net.join("app.sqlite")).unwrap();
+    for tx in [&sent, &record.transaction] {
+        app.execute(
+            "INSERT INTO settings_kv (scope, key, value) VALUES (?1, ?2, ?3)",
+            [
+                wallet.to_string(),
+                format!("abandoned:{}", tx.txid()),
+                dashcore::consensus::encode::serialize_hex(tx),
+            ],
+        )
+        .unwrap();
+    }
+    drop(app);
+
+    let engine = engine(&root);
+    let mut session = open(&engine).expect("the 1.0.3 folder upgrades and opens");
+    let settled = |session: &crate::session::NetworkSession| {
+        [unverified, verified].map(|txid| engine.block_on(session.network_settled(wallet, txid)))
+    };
+    for start in 1..=2 {
+        if start == 2 {
+            drop(session);
+            let closed = engine.block_on(engine.close_network(DashNetwork::Regtest));
+            assert!(closed.unwrap());
+            session = open(&engine).expect("the second start");
+        }
+        for txid in [unverified, verified] {
+            let listed = session.hub.history.get(&wallet, &txid);
+            assert!(listed.is_some(), "start {start}: {txid} is listed");
+        }
+        assert_eq!(settled(&session), [false, false], "start {start}");
+        let db = Arc::clone(&session.live().unwrap().appdb);
+        let awaited = crate::dropped_locks::awaited(&db, wallet).unwrap();
+        assert_eq!(awaited, [verified].into(), "start {start}");
+        let locks: i64 = rusqlite::Connection::open(net.join("wallet.sqlite"))
+            .unwrap()
+            .query_row("SELECT count(*) FROM core_instant_locks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(locks, 0, "start {start}");
+    }
+    let heard = |h: &mut crate::history::WalletHistory| h.session_locks.insert(verified);
+    assert!(session.hub.history.with_wallet(wallet, heard));
+    assert_eq!(settled(&session), [false, true]);
+    drop(session);
+    engine.block_on(engine.shutdown()).unwrap();
 }
 
 /// A damaged file is refused before anything is written, its header damaged or a

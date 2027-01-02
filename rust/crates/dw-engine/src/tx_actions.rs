@@ -180,6 +180,8 @@ const DROP_SEEN_PREFIX: &str = "drop_seen:";
 /// How long `resend_transaction` waits for dash-spv to refuse the send
 /// before it reports the transaction as handed over.
 const RESEND_HANDOFF: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long an abandon waits for the library to store what it has read.
+const WRITES_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Settings key prefix (wallet scope) of an abandoned transaction; the
 /// value is its consensus hex.
@@ -4076,6 +4078,23 @@ impl NetworkSession {
         }
     }
 
+    /// Waits until the library has no news of a block on its way into the store, and keeps
+    /// the next ones out while this lives. That is one write of at most 512 events, also in a
+    /// long rescan. The caller holds the wallet's guards, as it does for its own write to the
+    /// same file, so the wait has an end: after [`WRITES_WAIT`] nothing is changed.
+    pub(crate) async fn event_writes(
+        &self,
+        manager: &Manager,
+    ) -> Result<impl Send + use<>, EngineError> {
+        #[cfg(test)]
+        let wait = self.hub.writes_wait.lock().unwrap().unwrap_or(WRITES_WAIT);
+        #[cfg(not(test))]
+        let wait = WRITES_WAIT;
+        tokio::time::timeout(wait, manager.hold_event_writes())
+            .await
+            .map_err(|_| EngineError::StoreBehind)
+    }
+
     /// [`Self::abandon_inner`] up to the rescan: the rewind is recorded,
     /// not made, and `recorded` lowered to the checkpoint it starts from,
     /// failure or not. Returns the abandoned txids. `dead_drop`: when the
@@ -4130,7 +4149,7 @@ impl NetworkSession {
         // sweep is stored, so no descendant is credited between the plan and
         // the sweep. No news of a block that the library read before this is
         // written after it: that would credit a stopped lock's change again.
-        let _writes = manager.hold_event_writes().await;
+        let _writes = self.event_writes(manager).await?;
         let wm = manager.wallet_manager_arc();
         let mut wm = wm.write().await;
         let held_since = std::time::Instant::now();
@@ -5932,7 +5951,10 @@ impl NetworkSession {
             out.deferred = true;
             return Ok(BTreeSet::new());
         }
-        let _writes = manager.hold_event_writes().await;
+        let Ok(_writes) = self.event_writes(manager).await else {
+            out.deferred = true;
+            return Ok(BTreeSet::new());
+        };
         let wm = manager.wallet_manager_arc();
         let mut wm = wm.write().await;
         if self.hub.drop_registration(wallet) != Some(registration) {

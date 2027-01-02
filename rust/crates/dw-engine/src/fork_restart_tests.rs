@@ -95,12 +95,7 @@ impl Fx {
 
     /// A fork truncated the chain to `height`, and the hub heard it.
     fn truncate(&self, height: u32) {
-        super::deliver(&self.engine, &self.session, self.id, move |wm| {
-            Box::pin(async move {
-                use platform_wallet::key_wallet_manager::WalletInterface;
-                wm.truncate_above(height).unwrap();
-            })
-        });
+        super::deliver(&self.engine, &self.session, self.id, truncation(height));
     }
 
     /// The blocks are scanned again, and none has the payment.
@@ -194,6 +189,16 @@ fn a_mark_whose_block_the_header_chain_holds_goes_and_the_change_counts() {
     fx.assert_change_counted("a restart");
 }
 
+/// The chain is cut above `height`.
+fn truncation(height: u32) -> super::Op {
+    Box::new(move |wm| {
+        Box::pin(async move {
+            use platform_wallet::key_wallet_manager::WalletInterface;
+            wm.truncate_above(height).unwrap();
+        })
+    })
+}
+
 /// The balance is right at a start once the headers are synced, without another block.
 #[test]
 fn the_balance_is_right_once_the_headers_are_synced() {
@@ -208,11 +213,16 @@ fn the_balance_is_right_once_the_headers_are_synced() {
             mined(&fx.engine, &fx.session, fx.id, TIP + 2, vec![foreign()]);
             barriers.0.wait();
         }
-        fx.truncate(TIP);
-        if !waits {
+        let again = vec![fx.p.clone()];
+        if waits {
+            super::told(&fx.engine, &fx.session, truncation(TIP));
+            let scans = super::scans(fx.id, TIP + 1, again);
+            super::told(&fx.engine, &fx.session, scans);
+        } else {
+            fx.truncate(TIP);
             eventually("the payment is marked", || fx.marked());
+            mined(&fx.engine, &fx.session, fx.id, TIP + 1, again);
         }
-        mined(&fx.engine, &fx.session, fx.id, TIP + 1, vec![fx.p.clone()]);
         assert_eq!(fx.block(), Some(block), "in a block");
         if waits {
             barriers.1.wait();

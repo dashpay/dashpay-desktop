@@ -2199,7 +2199,11 @@ impl LeaseTable {
         &self,
         wallet: WalletId,
     ) -> Result<Vec<(String, DispatchState)>, FundingStepsUnavailable> {
-        self.stuck_steps(wallet, "topup/", top_up_step_order, |_, _, _| true)
+        // While its call runs, or writes down that it sent nothing, there is nothing to
+        // tell of without a tracked lock.
+        self.stuck_steps(wallet, "topup/", top_up_step_order, |i, wallet, step| {
+            !i.fence.call_busy(&(wallet, step.to_owned())) || !step_rows(i, wallet, step).is_empty()
+        })
     }
 
     /// The tracked lock of funding `step` while the call that signed it runs.

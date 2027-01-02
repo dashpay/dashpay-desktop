@@ -1543,6 +1543,47 @@ fn a_stop_waits_for_the_news_that_is_being_stored() {
     assert!(listed.is_abandoned());
 }
 
+/// The store does not take that news in time: the stop says so and changes nothing, holds up
+/// nothing after it, and the next one goes through.
+#[test]
+fn a_stop_gives_up_on_news_that_is_never_stored() {
+    let fx = Fx::new(Kind::Shield);
+    start_spv(&fx.engine, &fx.session);
+    let manager = fx.session.manager().unwrap();
+    *fx.session.hub.writes_wait.lock().unwrap() = Some(std::time::Duration::from_millis(300));
+    let (id, txid, own) = (fx.id, fx.txid(), BTreeSet::from([fx.txid()]));
+    let stop = || {
+        (fx.engine).block_on(
+            fx.session
+                .abandon_inner_funding(&manager, id, txid, &own, None, None),
+        )
+    };
+    let listed = || {
+        fx.session
+            .hub
+            .history
+            .get(&id, &txid)
+            .unwrap()
+            .is_abandoned()
+    };
+    let held = fx.engine.block_on(manager.hold_event_writes());
+    for _ in 0..2 {
+        let said = stop();
+        assert!(
+            matches!(said, Err(crate::EngineError::StoreBehind)),
+            "{said:?}"
+        );
+        assert_eq!(said.unwrap_err().code(), "rescan_in_progress");
+        assert!(!listed());
+    }
+    assert!(fx.session.wallet_lifecycle.try_hold().is_some());
+    let fence = (fx.engine).block_on(fx.session.try_coin_fence(id)).unwrap();
+    assert!(fence.is_some(), "its coins are free");
+    drop((fence, held));
+    assert_eq!(stop().unwrap().len(), 1);
+    assert!(listed());
+}
+
 /// The ChainLock names another block at the height of a stopped lock's own: it stays
 /// stopped, and Repair lists it. `stored`: its record is stored as ChainLocked, and the
 /// app is opened again.

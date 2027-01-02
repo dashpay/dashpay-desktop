@@ -333,7 +333,11 @@ impl NetworkSession {
                 // blocks are scanned again, or something else of the wallet
                 // spends it): wait as for any unsettled spend.
                 match this.abandon_own_locks(wallet_id, &locks, &own).await {
-                    Err(EngineError::TxActionRefused(_) | EngineError::RescanInProgress) => {
+                    Err(
+                        EngineError::TxActionRefused(_)
+                        | EngineError::RescanInProgress
+                        | EngineError::StoreBehind,
+                    ) => {
                         return Err(StuckFundingRefusal::SpendUnsettled(lock).into());
                     }
                     other => other?,

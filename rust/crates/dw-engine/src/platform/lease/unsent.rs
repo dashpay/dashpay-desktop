@@ -278,7 +278,11 @@ impl NetworkSession {
             return Ok(());
         };
         let store = Arc::clone(&self.live()?.store);
-        let _writes = self.manager()?.hold_event_writes().await;
+        let manager = self.manager()?;
+        // It is looked at again at the next funding.
+        let Ok(_writes) = self.event_writes(&manager).await else {
+            return Ok(());
+        };
         let mut info = crate::wallet_read::info_mut_of(&handle).await?;
         let removed: BTreeSet<OutPoint> = (info.tracked_asset_locks.values())
             .filter(|l| {
@@ -478,6 +482,7 @@ impl NetworkSession {
                 Err(
                     e @ (EngineError::TxActionRefused(_)
                     | EngineError::RescanInProgress
+                    | EngineError::StoreBehind
                     | EngineError::SpvNotRunning),
                 ) => {
                     if matches!(e, EngineError::TxActionRefused(_)) {

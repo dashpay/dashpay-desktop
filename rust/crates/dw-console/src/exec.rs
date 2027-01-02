@@ -73,7 +73,7 @@ pub(crate) fn engine_failure(e: EngineError) -> ConsoleFailure {
             code::INVALID_ADDRESS_OR_KEY,
             "Transaction not eligible for abandonment",
         ),
-        EngineError::RescanInProgress => rpc(
+        EngineError::RescanInProgress | EngineError::StoreBehind => rpc(
             code::WALLET_ERROR,
             "Wallet is currently rescanning. Abort existing rescan or wait.",
         ),

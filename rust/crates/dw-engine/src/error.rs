@@ -101,6 +101,10 @@ pub enum EngineError {
     /// (`replay_guard`).
     #[error("a rescan is in progress")]
     RescanInProgress,
+    /// The library stores the news of blocks and did not end in time: nothing was changed.
+    /// To the user it is the same as [`Self::RescanInProgress`].
+    #[error("the news of blocks is still being stored")]
+    StoreBehind,
     /// The wallet could not identify coins a fork restored.
     #[error("Run Rescan from block {0} or earlier before spending.")]
     RescanFirst(u32),
@@ -260,7 +264,7 @@ impl EngineError {
             EngineError::NotImplemented(_) => "not_implemented",
             EngineError::SpvNotRunning => "spv_not_running",
             EngineError::SpvRunning => "spv_running",
-            EngineError::RescanInProgress => "rescan_in_progress",
+            EngineError::RescanInProgress | EngineError::StoreBehind => "rescan_in_progress",
             EngineError::RescanInterrupted => "rescan_interrupted",
             EngineError::InvalidXpub(_) => "invalid_xpub",
             EngineError::Hardware(_) => "hardware",

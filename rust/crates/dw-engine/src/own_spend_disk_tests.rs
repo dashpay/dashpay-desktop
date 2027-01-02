@@ -3364,12 +3364,11 @@ fn an_override_abandon_cut_before_its_sweep_ends_with_the_next() {
 
 /// A payment and its child, the child's first store held in the
 /// persistence adapter with what it read before the abandon: an abandon
-/// of the payment takes both, and the held store then commits the child's
-/// record and change after the sweep. The child is never credited: not in
-/// the session, and after a restart the open's sweep of marked payments
-/// takes it again before the wallet loads.
+/// of the payment waits until that has the child's record and change, and
+/// then takes both. The child is never credited, in the session or after
+/// a restart.
 #[test]
-fn a_child_stored_after_its_abandons_sweep_is_never_credited() {
+fn a_child_being_stored_as_its_payment_is_abandoned_is_never_credited() {
     let (_dir, engine, session, id, paid) = wallet_funded_unmined();
     let a = OutPoint::new(paid.txid(), 0);
     let payment = send(
@@ -3405,12 +3404,13 @@ fn a_child_stored_after_its_abandons_sweep_is_never_credited() {
     barriers.0.wait();
     let child_change = change_of(&child, &own_scripts(&engine, &session, id));
     start_spv(&engine, &session);
-    let abandoned = engine.block_on(session.abandon_transaction(id, payment.txid()));
-    assert!(abandoned.is_ok(), "{abandoned:?}");
+    let (s, txid) = (Arc::clone(&session), payment.txid());
+    let pressed = (session.rt).spawn(async move { s.abandon_transaction(id, txid).await });
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(!pressed.is_finished(), "it waits for the store");
     barriers.1.wait();
-    eventually("the held store commits", || {
-        super::own_spend_balance_tests::record_stored(&session, id, child_txid)
-    });
+    let abandoned = engine.block_on(pressed).unwrap();
+    assert!(abandoned.is_ok(), "{abandoned:?}");
     assert!(
         !held(&engine, &session, id).contains(&child_change),
         "the session"

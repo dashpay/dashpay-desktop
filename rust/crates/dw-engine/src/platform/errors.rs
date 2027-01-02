@@ -1402,7 +1402,7 @@ impl From<crate::EngineError> for PlatformError {
             E::WalletNotFound(_) => Self::WalletNotFound,
             E::GapLimit => Self::GapLimit,
             // A replay that runs: a wait for sync, as `PwLib::fence` reports it.
-            E::RescanInProgress => Self::ContextUnavailable,
+            E::RescanInProgress | E::StoreBehind => Self::ContextUnavailable,
             E::RescanInterrupted => Self::RescanInterrupted,
             e @ (E::Storage(_)
             | E::StorageInUse { .. }

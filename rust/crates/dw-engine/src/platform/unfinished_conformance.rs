@@ -315,9 +315,10 @@ pub(crate) fn conformance(rig: &impl Rig) {
     assert_eq!(rig.applies(), applies + 1, "and is not applied again");
 
     // A refusal before the signature leaves the lock as it was, its call
-    // `Cancelled`.
+    // `Cancelled`. Platform proves that no device had it taken.
     let d = proved(&proved_tx(0xD1, 1), 0);
     rig.track(vec![d.clone()]);
+    rig.prove_spent(d.out_point, SpentRead::Unspent);
     rig.next(End::RefusedUnsigned);
     let refused = rig.finish(d.out_point).0.unwrap();
     assert!(

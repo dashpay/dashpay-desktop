@@ -509,7 +509,19 @@ fn no_read_ends_the_first_scan_of_a_session() {
             })
             .collect();
         std::thread::sleep(Duration::from_millis(600));
-        assert!(reads.iter().all(|read| !read.is_finished()));
+        // One that answers meanwhile says that the balance isn't read yet.
+        let (early, reads): (Vec<_>, Vec<_>) = (reads.into_iter()).partition(|r| r.is_finished());
+        for read in early {
+            let status = engine.block_on(read).unwrap();
+            println!("{chunks} chunks, early: {status:?}");
+            assert!(!status.as_ref().unwrap().ready, "{status:?}");
+        }
+        // What every quote, Max and spend asks first refuses.
+        let refused = engine.block_on(async {
+            let lib = pool::PwShielded::open(&session, wallet).await.unwrap();
+            pool::ready_ledger(&lib).await.map(drop)
+        });
+        assert_eq!(refused.unwrap_err().code(), "shielded.not_synced");
         let info = engine.block_on(dashpay.shielded_sync_info()).unwrap();
         assert_eq!((info.established, info.used), (false, Some(false)));
         let appdb = session.live().unwrap().appdb;
