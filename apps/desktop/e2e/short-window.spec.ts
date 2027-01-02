@@ -2,12 +2,16 @@ import { expect, test, type Page } from "@playwright/test";
 import jsQR from "jsqr";
 import qrcode from "qrcode-generator";
 import { SHIPPED_LOCALES } from "../src/i18n/locales";
-import { fixtureUrl, sendFromDash } from "./helpers";
+import { fixtureUrl, openTransfer, sendFromDash } from "./helpers";
+import { askToSign, KEY_LIMITS_SHEET, TOKEN_NOTE_SHEET } from "./signSheets";
 import { STATES } from "./sweepStates";
 
 // A low window on a computer: today's smallest (920 × 600), and the 700 × 450 a zoomed window keeps at least. An ordinary
-// payment is in view whole as it is authorized, no text or button gets smaller for it, a sheet's last buttons stay on
-// screen, and a code to scan is whole.
+// payment is in view whole as it is authorized, no text gets smaller and no button lower for it, a form step's buttons
+// stay on screen, a button that approves never stands over what it approves, and a code to scan is whole.
+
+// A WebKit just started takes most of 30 s to get to a review.
+test.slow();
 
 const LOW = { width: 700, height: 450 };
 const SMALLEST = { width: 920, height: 600 };
@@ -37,7 +41,7 @@ const read = (page: Page, ids: readonly string[]) =>
     const view = body.getBoundingClientRect();
     return all.map((id) => {
       const el = body.querySelector(`[data-testid="${id}"]`);
-      if (!el) return { id, seen: false, type: 0, height: 0 };
+      if (!el) return { id, seen: false, type: 0, height: 0, width: 0 };
       const r = el.getBoundingClientRect();
       const points = [[r.left + 2, r.top + 2], [r.right - 2, r.bottom - 2], [(r.left + r.right) / 2, (r.top + r.bottom) / 2]];
       const over = points.every(([x, y]) => {
@@ -45,7 +49,7 @@ const read = (page: Page, ids: readonly string[]) =>
         return hit !== null && (el.contains(hit) || hit.contains(el));
       });
       const press = el.matches("button, input");
-      return { id, seen: over && r.top >= view.top - 0.5 && r.bottom <= Math.min(view.bottom, innerHeight) + 0.5, type: parseFloat(getComputedStyle(el).fontSize), height: press ? Math.round(r.height) : 0 };
+      return { id, seen: over && r.top >= view.top - 0.5 && r.bottom <= Math.min(view.bottom, innerHeight) + 0.5, type: parseFloat(getComputedStyle(el).fontSize), height: press ? Math.round(r.height) : 0, width: el.matches("button") ? Math.round(r.width) : 0 };
     });
   }, ids);
 
@@ -59,23 +63,26 @@ for (const from of ["any", "dash"] as const) {
       await expect(field).toBeFocused();
     });
 
-  test(`a low window makes no text or button of the payment from ${from} smaller`, async ({ page }) => {
-    const sizes: unknown[] = [];
+  test(`a low window makes no text of the payment from ${from} smaller and no button lower, and today's smallest none narrower`, async ({ page }) => {
+    const sizes: { id: string; type: number; height: number; width: number }[][] = [];
     for (const size of [{ width: 1280, height: 820 }, SMALLEST, LOW]) {
       await page.setViewportSize(size);
       await pay(page, from, "en");
       await expect(page.getByTestId(PARTS[from][4])).toBeFocused();
-      sizes.push((await read(page, PARTS[from])).map(({ id, type, height }) => ({ id, type, height })));
+      sizes.push((await read(page, PARTS[from])).map(({ id, type, height, width }) => ({ id, type, height, width })));
     }
     expect(sizes[1]).toEqual(sizes[0]);
-    expect(sizes[2]).toEqual(sizes[0]);
+    // The passphrase step's two buttons stand side by side in the lowest window, as every sheet's do.
+    const noWidth = (parts: (typeof sizes)[number]) => parts.map(({ id, type, height }) => ({ id, type, height }));
+    expect(noWidth(sizes[2])).toEqual(noWidth(sizes[0]));
+    for (const { id, width } of sizes[2].filter((part) => part.width > 0)) expect(width, id).toBeGreaterThanOrEqual(190);
   });
 }
 
 const ENDS: Record<string, string[]> = {
   "sheet-transfer": ["transfer-cancel", "transfer-continue"],
   "sheet-top-up": ["topup-cancel", "topup-next"],
-  "sheet-edit-profile": ["edit-profile-cancel", "edit-profile-save"],
+  "sheet-withdraw": ["withdraw-cancel", "withdraw-next"],
   "sheet-governance-vote": ["vote-cancel", "vote-send"],
 };
 for (const [state, ids] of Object.entries(ENDS))
@@ -93,13 +100,69 @@ for (const [state, ids] of Object.entries(ENDS))
       await expect.poll(hidden).toEqual([]);
     });
 
+const APPROVALS: Record<string, { button: string; go: (page: Page) => Promise<void> }> = {
+  "an app's request with a warning about a key": {
+    button: "sign-approve",
+    go: async (page) => {
+      await page.goto(fixtureUrl("dashpay-registered", "light"));
+      await page.getByTestId("hero").waitFor();
+      await askToSign(page, KEY_LIMITS_SHEET);
+    },
+  },
+  "an app's request with a long note": {
+    button: "sign-approve",
+    go: async (page) => {
+      await page.goto(fixtureUrl("dashpay-registered", "light"));
+      await page.getByTestId("hero").waitFor();
+      await askToSign(page, TOKEN_NOTE_SHEET);
+    },
+  },
+  "a withdrawal": {
+    button: "withdraw-go",
+    go: async (page) => {
+      const { scenario, go } = STATES["sheet-withdraw"];
+      await page.goto(fixtureUrl(scenario, "light", "&lang=de"));
+      await page.getByTestId("toolbar").waitFor();
+      await go(page);
+      await page.getByTestId("withdraw-next").click();
+      await expect(page.getByTestId("withdraw-quote")).toBeVisible();
+    },
+  },
+};
+for (const [name, { button, go }] of Object.entries(APPROVALS))
+  for (const size of [SMALLEST, LOW])
+    test(`${name}: what approves it scrolls with it at ${size.width} × ${size.height}, never over it`, async ({ page }) => {
+      await page.setViewportSize(size);
+      await go(page);
+      const moved = await page.getByTestId(button).evaluate((b) => {
+        const body = b.closest(".sheet-body")!;
+        body.scrollTop = 0;
+        const top = b.getBoundingClientRect().top;
+        body.scrollTop = body.scrollHeight;
+        return { scrolled: body.scrollTop, by: top - b.getBoundingClientRect().top };
+      });
+      expect(moved.by).toBeCloseTo(moved.scrolled, 0);
+      if (button === "sign-approve") expect(moved.scrolled, "longer than its window").toBeGreaterThan(50);
+    });
+
+test("a problem that comes up in a form is not behind its buttons", async ({ page }) => {
+  await page.setViewportSize(LOW);
+  await page.goto(fixtureUrl("funded", "light"));
+  await openTransfer(page, "coreToShielded");
+  await page.getByTestId("transfer-amount").fill("9000");
+  const line = page.getByTestId("transfer-fee");
+  await expect(line).toHaveClass(/form-problem/);
+  const actions = page.locator(".sheet-actions.is-staying");
+  await expect.poll(async () => (await actions.boundingBox())!.y + 10 - ((await line.boundingBox())!.y + (await line.boundingBox())!.height)).toBeGreaterThanOrEqual(0);
+});
+
 test("a field the keyboard reaches is not behind the buttons", async ({ page }) => {
   await page.setViewportSize(LOW);
-  const { scenario, extra, go } = STATES["sheet-edit-profile"];
+  const { scenario, extra, go } = STATES["sheet-top-up"];
   await page.goto(fixtureUrl(scenario, "light", extra ?? ""));
   await page.getByTestId("toolbar").waitFor();
   await go(page);
-  const actions = page.locator(".sheet-actions").filter({ has: page.getByTestId("edit-profile-save") });
+  const actions = page.locator(".sheet-actions").filter({ has: page.getByTestId("topup-next") });
   // Under the soft edge above the buttons nothing is hidden yet.
   const EDGE = 10;
   for (let i = 0; i < 8; i++) {

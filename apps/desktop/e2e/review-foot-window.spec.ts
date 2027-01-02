@@ -97,10 +97,10 @@ async function many(page: Page) {
   return page.getByTestId("pay-continue");
 }
 
-for (const [name, open] of [["a merchant's request", request], ["three people paid", many]] as const)
+for (const height of [600, 450]) for (const [name, open] of [["a merchant's request", request], ["three people paid", many]] as const)
   for (const rule of ["at once", "after the sheet has settled"] as const)
-    test(`${name}, the policy read ${rule}: the passphrase and the buttons stand in view, and never move`, async ({ page }) => {
-      await page.setViewportSize({ width: 920, height: 450 });
+    test(`${name}, ${height} high, the policy read ${rule}: the passphrase and the buttons stand in view, and never move`, async ({ page }) => {
+      await page.setViewportSize({ width: 920, height });
       await page.goto(fixtureUrl("funded", "light"));
       await page.getByTestId("toolbar").waitFor();
       const review = await open(page);
@@ -117,7 +117,7 @@ for (const [name, open] of [["a merchant's request", request], ["three people pa
       await page.waitForTimeout(1500);
       const seen = await frames(page);
       const size = await page.locator('[data-testid="pay-confirm"] .sheet-body').evaluate((b) => b.scrollHeight - b.clientHeight);
-      expect(size, "the review is longer than its window").toBeGreaterThan(20);
+      if (height === 450) expect(size, "the review is longer than its window").toBeGreaterThan(20);
       expect([...new Set(seen.flatMap((f) => f.hidden))], "in some frame not whole on screen").toEqual([]);
       const withField = seen.filter((f) => f.places["pay-confirm-passphrase"]);
       expect(new Set(withField.map((f) => JSON.stringify(f.places))).size, `one place: ${JSON.stringify([...new Set(withField.map((f) => f.top))])}`).toBe(1);

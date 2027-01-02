@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useRef, type ReactNode } from "react";
 import { device } from "../app/device";
 import { useCompact } from "../app/layout";
 import { ARM_MS } from "./arm";
-import { holdEnterRepeat } from "./sheet";
+import { holdEnterRepeat, showAboveActions } from "./sheet";
 
 /** Whether a sheet's foot can be pinned here: in a computer's window. */
 export function usePinsFeet(): boolean {
@@ -165,4 +165,24 @@ export function PinnedFoot({ wanted, opens, children }: { wanted?: boolean; open
   usePinnedFoot(() => foot.current, wanted, opens);
   // The same element pinned or not: the focus stays when `wanted` is known only after the sheet has opened.
   return here ? <div ref={foot} className="sheet-foot">{children}</div> : <>{children}</>;
+}
+
+/** The buttons of a form step that only goes on to its review (Cancel and Continue), in view in a low window while the
+ * form scrolls behind them (`.is-staying`, app.css). Never a step that approves or sends: its button would stand ready
+ * beside warnings nobody has scrolled to. A problem that comes up in the form is brought out from behind them. */
+export function StayingActions({ className, children }: { className?: string; children: ReactNode }) {
+  const row = useRef<HTMLDivElement>(null);
+  const said = useRef("");
+  const staying = usePinsFeet();
+  useLayoutEffect(() => {
+    const problems = [...(row.current?.parentElement?.querySelectorAll<HTMLElement>(":scope > .form-problem") ?? [])].filter((p) => p.textContent);
+    const now = problems.map((p) => p.textContent).join("\n");
+    if (staying && now !== said.current) showAboveActions(problems.at(-1));
+    said.current = now;
+  });
+  return (
+    <div ref={row} className={`sheet-actions${staying ? " is-staying" : ""}${className ? ` ${className}` : ""}`}>
+      {children}
+    </div>
+  );
 }

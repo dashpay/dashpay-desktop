@@ -5691,20 +5691,14 @@ select.verbatim,
       padding-block: var(--dw-space-sm) var(--sheet-end);
     }
 
-    /* The buttons that end a sheet stay in view, what is above scrolls behind them. */
-    .sheet-body:not(:has(.pinned-foot, .mg-sheet-footer)) {
-      scroll-padding-bottom: 76px;
-
-      > .sheet-actions:last-child,
-      > div > .sheet-actions:last-child,
-      form > .sheet-actions:last-child {
-        position: sticky;
-        bottom: calc(-1 * var(--sheet-end));
-        z-index: var(--z-raised);
-        margin-block: calc(-1 * var(--dw-space-sm)) calc(-1 * var(--sheet-end));
-        padding-block: var(--dw-space-sm) var(--sheet-end);
-        background: linear-gradient(transparent, var(--dw-role-card) var(--dw-space-sm));
-      }
+    /* A form step's buttons stay in view, the form scrolls behind them (components/pinnedFoot.tsx StayingActions). */
+    .sheet-actions.is-staying {
+      position: sticky;
+      bottom: calc(-1 * var(--sheet-end));
+      z-index: var(--z-raised);
+      margin-block: calc(-1 * var(--dw-space-sm)) calc(-1 * var(--sheet-end));
+      padding-block: var(--dw-space-sm) var(--sheet-end);
+      background: linear-gradient(transparent, var(--dw-role-card) var(--dw-space-sm));
     }
 
     .confirm {
@@ -5722,35 +5716,6 @@ select.verbatim,
       margin-top: calc(-1 * var(--dw-space-s));
       padding-top: var(--dw-space-s);
     }
-
-    /* A review's passphrase step has its two buttons side by side, as the review had its own. */
-    .sheet-credential.pinned-foot > .grant-in-place:has(> .secret-form) {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: var(--dw-space-s) var(--dw-space-m);
-
-      > * {
-        grid-column: 1 / -1;
-      }
-
-      > .secret-form {
-        display: contents;
-
-        > * {
-          grid-column: 1 / -1;
-        }
-
-        > .dash-button[type="submit"] {
-          order: 2;
-          grid-column: 2;
-        }
-      }
-
-      > .sheet-actions:last-child {
-        order: 1;
-        grid-column: 1;
-      }
-    }
   }
 }
 
@@ -5762,6 +5727,10 @@ select.verbatim,
 
     .confirm {
       gap: var(--dw-space-xs);
+    }
+
+    [data-testid="transfer-body"] .topup-form {
+      gap: var(--dw-space-xxs);
     }
 
     /* A code to scan is whole on the screen: as large as what stands above it leaves room for, 176 px at least. */
@@ -5792,6 +5761,35 @@ select.verbatim,
       gap: var(--dw-space-xs);
       margin-top: calc(-1 * var(--dw-space-xs));
       padding-top: var(--dw-space-xs);
+    }
+
+    /* A review's passphrase step has its two buttons side by side, as the review had its own. */
+    .sheet-credential.pinned-foot > .grant-in-place:has(> .secret-form) {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: var(--dw-space-s) var(--dw-space-m);
+
+      > * {
+        grid-column: 1 / -1;
+      }
+
+      > .secret-form {
+        display: contents;
+
+        > * {
+          grid-column: 1 / -1;
+        }
+
+        > .dash-button[type="submit"] {
+          order: 2;
+          grid-column: 2;
+        }
+      }
+
+      > .sheet-actions:last-child {
+        order: 1;
+        grid-column: 1;
+      }
     }
   }
 }
