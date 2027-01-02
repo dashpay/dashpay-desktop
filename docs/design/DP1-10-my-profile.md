@@ -73,7 +73,7 @@ R1, R1 with the instant offer, R3–R5 and the sheet's T1, T2, T4 (D26).
 | C4 | balance `null` | "Credit balance unknown" + "DashPay Desktop reads it from the network." | enabled | `dashpay-credits-unknown` |
 | C5 | `balanceStale` | C1 + "Updating…" beside the figure | enabled | `dashpay-credits-stale` |
 | C6 | a pending top-up of the identity | row "Top-up of N Dash pending" + its line (D15) + Finish (or "Credits arrived" / Finish when `consumptionUnknown`) | disabled: "Finish the pending top-up first." | `dashpay-top-up-pending`, `dashpay-top-up-unknown` |
-| C7 | a stuck top-up funding of the identity, except one whose own lock shows as waiting (C6) while that top-up runs (`worked_on`): it holds Top up without this row | row "The payment may have been sent" (`maybeSent`) or "The payment is being sent" (`willBeSent`) + recovery copy + Open Repair (D16) | disabled: the row's line | `dashpay-top-up-stuck` |
+| C7 | a stuck top-up funding of the identity, except one whose own lock shows as waiting (C6) while that top-up runs (`worked_on`): it holds Top up without this row; nor one of a top-up that still runs and has no lock yet (`running`), which holds Top up with "Topping up…" (`dashpay-top-up-running`) | row "The payment may have been sent" (`maybeSent`) or "The payment is being sent" (`willBeSent`) + recovery copy + Open Repair (D16) | disabled: the row's line | `dashpay-top-up-stuck` |
 | C8 | discreet mode | the figure and the estimate masked (D7) | as above | `dashpay-registered` + discreet |
 
 **Request card** (`profile-request`, `data-state`; IOS-068/135, AND-071): the own contest as `contest_status` reads it.
