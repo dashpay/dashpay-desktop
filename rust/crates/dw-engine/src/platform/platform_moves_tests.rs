@@ -5466,9 +5466,10 @@ fn a_taken_sends_approval_pays_nothing_else_after_many_others() {
     let first = w.f.grant(20 * DASH);
     take(&first);
     (0..=super::OPS_KEPT).for_each(|n| take(&format!("another {n}")));
-    let moves = |grant: &String| ops.admit(FlowKind::PlatformAddressMove, &[grant.clone()]);
+    let moves =
+        |grant: &String| ops.admit(FlowKind::PlatformAddressMove, std::slice::from_ref(grant));
     assert!(!moves(&first));
-    assert!(ops.admit(FlowKind::PlatformAddressSend, &[first.clone()]));
+    assert!(ops.admit(FlowKind::PlatformAddressSend, std::slice::from_ref(&first)));
     assert!(moves(&w.f.grant(DASH)), "one issued for no send");
     ops.reset();
     assert!(moves(&first));
