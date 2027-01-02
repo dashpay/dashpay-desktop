@@ -814,12 +814,17 @@ fn note_charge(identity: &Identifier, before: u64, after: u64) {
 /// `state` read at `height` (#1066): the next one, and never one another write
 /// of this wallet may still take. `credits.move_pending` while a transfer, a
 /// withdrawal or a Disconnect holds it; `platform.unavailable` on a read behind
-/// what this session signed or saw used. It leaves out the nonce of a request a
-/// person approved in DashPay Sign and can still send again: Platform takes
-/// that one before or after this. An earlier key change of this session that may
-/// still execute shares its nonce instead, and so does one kept in DashPay Sign
-/// for the revision after `revision`: only one of the two can execute, and
-/// Platform charges nothing for the other. Nothing is signed or redeemed yet.
+/// what this session signed or saw used. `credits.move_pending` also while a
+/// request approved in DashPay Sign that can still be sent again holds it: the
+/// update waits for it, as for the wallet's own transfer, and never signs past it.
+///
+/// An earlier key change of this session that may still execute shares its
+/// nonce, whatever revision it was made for, and so does one kept in DashPay Sign
+/// for the revision after `revision`: of those at one nonce only one can execute
+/// and be charged, so no more changes can be charged than the person had approved
+/// already. One kept there for a later nonce than the next is waited for, unless
+/// the update shares another's nonce. Else it takes a retired Disconnect's nonce that is still free,
+/// before the next one. Nothing is signed or redeemed yet.
 async fn update_nonce(
     session: &NetworkSession,
     wallet_id: WalletId,
@@ -828,8 +833,10 @@ async fn update_nonce(
     (state, height): (u64, u64),
 ) -> Result<u64, ContactError> {
     use super::app_connect::{DisconnectNonceKind, pending_disconnects_for_identity};
+    use super::app_sign::HeldNonce;
     use super::withdrawal::{NonceOwner, Signed, takes};
     let nonces = &session.withdrawal_nonces;
+    let mut retired: Option<u64> = None;
     match nonces.ownership(identity, state) {
         NonceOwner::Free => {}
         NonceOwner::Pending => {
@@ -845,7 +852,7 @@ async fn update_nonce(
         NonceOwner::Behind => return Err(PlatformError::Unavailable.into()),
     }
     let tip = state & IDENTITY_NONCE_VALUE_FILTER;
-    let mut nonce = tip.saturating_add(1);
+    let nonce = tip.saturating_add(1);
     for (held, id, kind) in pending_disconnects_for_identity(session, wallet_id, identity).await? {
         match kind {
             _ if !takes(state, held, identity) => {
@@ -856,8 +863,9 @@ async fn update_nonce(
             DisconnectNonceKind::Pending => {
                 return Err(CreditsError::MovePending { id }.into());
             }
-            // A retired Disconnect can only use up its own nonce: signed past
-            // it, on a read as recent as the one that retired it.
+            // A retired Disconnect can only use its nonce up, so the update may
+            // take it: only one of the two can execute. On a read as recent as
+            // the one that retired it.
             DisconnectNonceKind::Reserved {
                 observed_tip,
                 observed_height,
@@ -867,24 +875,41 @@ async fn update_nonce(
                 {
                     return Err(PlatformError::Unavailable.into());
                 }
-                nonce = nonce.max(held.saturating_add(1));
+                if held <= nonce {
+                    retired = Some(retired.map_or(held, |k| k.min(held)));
+                }
             }
         }
     }
+    let earlier = nonces
+        .key_change(identity)
+        .filter(|k| *k > tip || takes(state, *k, identity));
+    if earlier.is_some_and(|k| !takes(state, k, identity)) {
+        // A read from before it was signed.
+        return Err(PlatformError::Unavailable.into());
+    }
     let mut kept = session.platform.app_sign.held_nonces(wallet_id, identity);
     kept.retain(|k| takes(state, k.nonce, identity));
-    let shared = (nonces.key_change(identity))
-        .filter(|k| takes(state, *k, identity))
-        .or_else(|| {
-            let next = revision.checked_add(1);
-            let same = kept.iter().filter(|k| k.revision == next);
-            same.map(|k| k.nonce).min()
-        });
-    if let Some(nonce) = shared {
-        return Ok(nonce);
-    }
-    while kept.iter().any(|k| k.nonce == nonce) {
-        nonce = nonce.saturating_add(1);
+    let same_change = |k: &HeldNonce| k.revision.is_some() && k.revision == revision.checked_add(1);
+    let shared = earlier.or_else(|| {
+        let changes = kept.iter().filter(|k| same_change(k) && k.nonce <= nonce);
+        changes.map(|k| k.nonce).min()
+    });
+    let nonce = shared.or(retired).unwrap_or(nonce);
+    // A new change beside one kept for a later nonce could be charged as well as
+    // that one. One that shares its nonce adds none to those approved already.
+    let waits = |k: &HeldNonce| {
+        if same_change(k) {
+            shared.is_none()
+        } else {
+            k.nonce == nonce
+        }
+    };
+    if let Some(k) = kept.iter().find(|k| waits(k)) {
+        return Err(CreditsError::MovePending {
+            id: hex::encode(k.transition_hash),
+        }
+        .into());
     }
     if !takes(state, nonce, identity) {
         return Err(PlatformError::Unavailable.into());
@@ -894,17 +919,21 @@ async fn update_nonce(
 
 /// The identity and its nonce from Platform as of one state: read at the same
 /// height, or with the nonce unchanged on both sides of the identity's read.
-/// The wallet's own copy is at the same revision, so an update is built on the
-/// newest one known. `platform.unavailable` when no read answers so.
+/// The wallet's own copy is at the same revision and no answer here showed a
+/// newer one, so an update is built on the newest one known.
+/// `platform.unavailable` when no read answers so.
 async fn read_together(
     net: &impl RequestNet,
     wallet: &PlatformWallet,
     pair: &Pair,
 ) -> Result<(Identity, (u64, u64)), ContactError> {
     let mut nonce = net.identity_nonce(pair.identity).await?;
+    let mut newest = 0;
     for _ in 0..=super::app_connect::CONSISTENT_READ_RETRIES {
         let (current, at) = net.refresh(wallet, pair.identity).await?;
-        let agreed = Own::of(wallet, pair).await?.identity.revision() == current.revision();
+        let own = Own::of(wallet, pair).await?.identity.revision();
+        newest = newest.max(own).max(current.revision());
+        let agreed = own == newest && current.revision() == newest;
         if agreed && at == nonce.1 {
             return Ok((current, nonce));
         }

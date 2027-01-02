@@ -159,10 +159,10 @@ pub(crate) struct FakeRequests {
     /// They answer the identity as it was before that write.
     lags_once_written: AtomicBool,
     /// A key upgrade stays in flight until [`FakeRequests::land_late`].
-    late: AtomicBool,
-    in_flight: Mutex<Vec<KeyChange>>,
+    pub(crate) late: AtomicBool,
+    pub(crate) in_flight: Mutex<Vec<KeyChange>>,
     /// How many key upgrades Platform charged for, refused ones included.
-    charged: AtomicU32,
+    pub(crate) charged: AtomicU32,
     /// Exact nonces passed to `add_keys`.
     pub(crate) add_keys_nonces: Mutex<Vec<u64>>,
     /// The revisions `add_keys` built on.
@@ -171,7 +171,7 @@ pub(crate) struct FakeRequests {
 
 /// A key upgrade as sent: its identity, nonce, the revision it was built on and
 /// the keys.
-type KeyChange = (Identifier, u64, u64, Vec<IdentityPublicKey>);
+pub(crate) type KeyChange = (Identifier, u64, u64, Vec<IdentityPublicKey>);
 
 /// Drive's nonce state once `k` is taken at `state`: the newest, and above it
 /// a bit for each older one still missing.
@@ -196,7 +196,7 @@ impl FakeRequests {
     /// Platform's answer to a key upgrade, as Drive decides it: a nonce it does
     /// not take costs nothing; another revision than its own is refused with
     /// the nonce used and a fee charged. Whether it executed.
-    fn land(&self, (id, nonce, revision, keys): KeyChange) -> bool {
+    pub(crate) fn land(&self, (id, nonce, revision, keys): KeyChange) -> bool {
         let mut nonces = self.nonces.lock().unwrap();
         let (state, height) = nonces.entry(id).or_insert((0, 1));
         if !super::super::withdrawal::takes(*state, nonce, id) {
@@ -219,6 +219,11 @@ impl FakeRequests {
         }
         copy.set_revision(revision + 1);
         true
+    }
+
+    /// `id`'s revision on Platform.
+    pub(crate) fn revision(&self, id: Identifier) -> u64 {
+        self.platform.lock().unwrap()[&id].revision()
     }
 
     /// The key upgrades in flight reach Platform; how many executed.
@@ -784,7 +789,7 @@ impl Fixture {
         platform.get_mut(&id(ME)).unwrap().set_revision(revision);
     }
 
-    fn enable_keys(&self, grant: &str) -> Result<(), ContactError> {
+    pub(crate) fn enable_keys(&self, grant: &str) -> Result<(), ContactError> {
         let (wallet_id, grant) = (self.wallet, grant.to_owned());
         self.call(move |net, s, w| async move {
             enable_keys(&*net, &s, &w, wallet_id, id(ME), grant).await
@@ -2614,6 +2619,28 @@ fn enabling_keys_builds_on_the_newest_revision_known() {
     assert_eq!(*g.net.add_keys_revisions.lock().unwrap(), [2]);
 }
 
+/// A newer revision once seen stays known for the whole call: older answers that
+/// agree with each other, and with the wallet's own copy, are not signed on.
+/// Nothing is signed until the newer one is read again. Mutant: judge each try
+/// by its own reads.
+#[test]
+fn enabling_keys_never_goes_back_behind_a_revision_it_has_seen() {
+    let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
+    let mut newer = f.net.platform_copy(id(ME)).unwrap();
+    newer.set_revision(1);
+    f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
+    *f.net.identity_heights.lock().unwrap() = VecDeque::from([10, 9, 9, 9]);
+    *f.net.lagging.lock().unwrap() = VecDeque::from([newer]);
+    let grant = f.grant(KEY_UPDATE_CREDITS);
+    assert_eq!(Fixture::code(f.enable_keys(&grant)), "platform.unavailable");
+    assert!(f.net.add_keys_revisions.lock().unwrap().is_empty());
+    assert!(f.unused(&grant));
+
+    f.platform_revision(1);
+    f.enable_keys(&grant).unwrap();
+    assert_eq!(*f.net.add_keys_revisions.lock().unwrap(), [1]);
+}
+
 /// The nonce and the revision are of one state: an identity read later than
 /// the nonce counts only if the nonce is still the same after it. Mutant: take
 /// any identity read at the nonce's height or above.
@@ -2756,70 +2783,63 @@ fn a_kept_key_change_and_the_update_execute_one_at_a_time() {
 }
 
 /// An update whose outcome is not known is asked again at its own nonce, also
-/// when the kept requests changed in between: at most one of the two executes
-/// and Platform charges for one. One that never went out frees its nonce.
-/// Mutants: forget the first's nonce; keep it though nothing was sent.
+/// once the identity moved on by another device's update: at most one of the two
+/// executes, and Platform charges for one. While a kept request holds that nonce
+/// it is refused instead. One that never went out is forgotten. Mutants: forget
+/// the first's nonce; keep it though nothing was sent; sign over the request.
 #[test]
 fn an_update_of_unknown_outcome_is_asked_again_at_its_own_nonce() {
     use super::super::app_sign::HeldNonce;
+    let started = || {
+        let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
+        f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
+        f
+    };
+    let unclear = |f: &Fixture| {
+        *f.net.fails.lock().unwrap() = Some(PlatformError::Timeout);
+        f.net.late.store(true, Ordering::SeqCst);
+        let grant = f.grant(KEY_UPDATE_CREDITS);
+        assert_eq!(Fixture::code(f.enable_keys(&grant)), "platform.timeout");
+        *f.net.fails.lock().unwrap() = None;
+        f.net.late.store(false, Ordering::SeqCst);
+    };
+    let again = |f: &Fixture| f.enable_keys(&f.grant(KEY_UPDATE_CREDITS));
+    for moved_on in [false, true] {
+        let f = started();
+        unclear(&f);
+        if moved_on {
+            assert!(f.net.land((id(ME), 6, 0, Vec::new())));
+        }
+        again(&f).unwrap();
+        assert_eq!(*f.net.add_keys_nonces.lock().unwrap(), [5, 5]);
+        let revisions = [0, u64::from(moved_on)];
+        assert_eq!(*f.net.add_keys_revisions.lock().unwrap(), revisions);
+        assert_eq!(f.net.land_late(), 0);
+        let charged = f.net.charged.load(Ordering::SeqCst);
+        assert_eq!(charged, 1 + u32::from(moved_on), "theirs and one of ours");
+    }
+
+    let f = started();
+    unclear(&f);
+    let sign = &f.s.platform.app_sign;
     let kept = HeldNonce {
         transition_hash: [9; 32],
         nonce: 5,
         revision: None,
     };
-    for kept_first in [false, true] {
-        let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
-        f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
-        let sign = &f.s.platform.app_sign;
-        if kept_first {
-            sign.keep(f.wallet, id(ME), kept);
-        }
-        *f.net.fails.lock().unwrap() = Some(PlatformError::Timeout);
-        f.net.late.store(true, Ordering::SeqCst);
-        let grant = f.grant(KEY_UPDATE_CREDITS);
-        assert_eq!(Fixture::code(f.enable_keys(&grant)), "platform.timeout");
-        if kept_first {
-            sign.clear_wallet(f.wallet);
-        } else {
-            sign.keep(f.wallet, id(ME), kept);
-        }
-        *f.net.fails.lock().unwrap() = None;
-        f.net.late.store(false, Ordering::SeqCst);
-        let again = f.grant(KEY_UPDATE_CREDITS);
-        f.enable_keys(&again).unwrap();
-        let at = if kept_first { 6 } else { 5 };
-        assert_eq!(*f.net.add_keys_nonces.lock().unwrap(), [at, at]);
-        assert_eq!(f.net.land_late(), 0);
-        assert_eq!(f.net.charged.load(Ordering::SeqCst), 1);
-    }
-
-    // The identity moved on meanwhile, by another device: still at that nonce.
-    let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
-    f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
-    *f.net.fails.lock().unwrap() = Some(PlatformError::Timeout);
-    f.net.late.store(true, Ordering::SeqCst);
-    let grant = f.grant(KEY_UPDATE_CREDITS);
-    f.enable_keys(&grant).unwrap_err();
-    assert!(f.net.land((id(ME), 6, 0, Vec::new())));
-    *f.net.fails.lock().unwrap() = None;
-    f.net.late.store(false, Ordering::SeqCst);
-    let again = f.grant(KEY_UPDATE_CREDITS);
-    f.enable_keys(&again).unwrap();
+    sign.keep(f.wallet, id(ME), kept);
+    assert_eq!(Fixture::code(again(&f)), "credits.move_pending");
+    sign.clear_wallet(f.wallet);
+    again(&f).unwrap();
     assert_eq!(*f.net.add_keys_nonces.lock().unwrap(), [5, 5]);
-    assert_eq!(*f.net.add_keys_revisions.lock().unwrap(), [0, 1]);
-    assert_eq!(f.net.land_late(), 0);
-    assert_eq!(f.net.charged.load(Ordering::SeqCst), 2, "theirs and ours");
 
-    let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
-    f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
+    let f = started();
     *f.net.fails.lock().unwrap() = Some(PlatformError::SignerUnavailable);
-    let grant = f.grant(KEY_UPDATE_CREDITS);
-    f.enable_keys(&grant).unwrap_err();
-    f.s.platform.app_sign.keep(f.wallet, id(ME), kept);
+    again(&f).unwrap_err();
     *f.net.fails.lock().unwrap() = None;
-    let again = f.grant(KEY_UPDATE_CREDITS);
-    f.enable_keys(&again).unwrap();
-    assert_eq!(*f.net.add_keys_nonces.lock().unwrap(), [5, 6]);
+    assert!(f.net.land((id(ME), 6, 0, Vec::new())));
+    again(&f).unwrap();
+    assert_eq!(*f.net.add_keys_nonces.lock().unwrap(), [5, 7]);
 }
 
 /// A try of which nothing was sent changes nothing about an earlier one that may
@@ -2827,7 +2847,6 @@ fn an_update_of_unknown_outcome_is_asked_again_at_its_own_nonce() {
 /// with the try that was not sent.
 #[test]
 fn a_try_that_was_not_sent_leaves_the_earlier_one_remembered() {
-    use super::super::app_sign::HeldNonce;
     let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
     f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
     f.net.late.store(true, Ordering::SeqCst);
@@ -2838,12 +2857,7 @@ fn a_try_that_was_not_sent_leaves_the_earlier_one_remembered() {
     *f.net.fails_unsigned.lock().unwrap() = Some(PlatformError::SignerUnavailable);
     let grant = f.grant(KEY_UPDATE_CREDITS);
     f.enable_keys(&grant).unwrap_err();
-    let kept = HeldNonce {
-        transition_hash: [9; 32],
-        nonce: 5,
-        revision: None,
-    };
-    f.s.platform.app_sign.keep(f.wallet, id(ME), kept);
+    assert!(f.net.land((id(ME), 6, 0, Vec::new())), "another device's");
 
     *f.net.fails_unsigned.lock().unwrap() = None;
     *f.net.fails.lock().unwrap() = None;
@@ -2851,45 +2865,130 @@ fn a_try_that_was_not_sent_leaves_the_earlier_one_remembered() {
     f.enable_keys(&grant).unwrap();
     assert_eq!(*f.net.add_keys_nonces.lock().unwrap(), [5, 5]);
     assert_eq!(f.net.land_late(), 0);
-    assert_eq!(f.net.charged.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        f.net.charged.load(Ordering::SeqCst),
+        2,
+        "theirs and one of ours"
+    );
 }
 
 /// A transfer approved in DashPay Sign that can still be sent keeps its nonce:
-/// the update signs at the next free one, and Platform still takes the transfer
-/// afterwards. A kept key change on the same revision shares its nonce, so only
-/// one of the two can execute; one of a later revision keeps its own. Mutants:
-/// leave either out; share with every kept key change.
+/// while it holds the one the update would take, enabling is refused with
+/// nothing signed and the grant unused, never signed past it. A kept key change
+/// on the same revision shares its nonce, so only one of the two can execute; at a
+/// later nonce it is waited for too, as both would be charged. Other requests at
+/// other nonces, of other identities or used up are in nobody's way. Mutants: leave
+/// either out; sign past the transfer; share with any key change; sign before the
+/// later key change.
 #[test]
-fn enabling_keys_leaves_a_kept_sign_requests_nonce() {
+fn enabling_keys_waits_for_a_kept_sign_request_at_its_nonce() {
     use super::super::app_sign::HeldNonce;
-    use super::super::withdrawal::takes;
     let kept = |n: u8, nonce, revision| HeldNonce {
         transition_hash: [n; 32],
         nonce,
         revision,
     };
-    let signed_beside = |all: &[HeldNonce]| {
+    let enable_at = |state: u64, all: &[HeldNonce]| {
         let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
-        f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
+        f.net.nonces.lock().unwrap().insert(id(ME), (state, 9));
         let sign = &f.s.platform.app_sign;
-        sign.keep(f.wallet, id(BOB), kept(1, 6, None));
+        sign.keep(f.wallet, id(BOB), kept(1, 5, None));
         all.iter().for_each(|k| sign.keep(f.wallet, id(ME), *k));
         let grant = f.grant(KEY_UPDATE_CREDITS);
-        f.enable_keys(&grant).unwrap();
-        let signed = f.net.add_keys_nonces.lock().unwrap()[0];
-        (signed, f.net.nonce(id(ME)).0)
+        let done = f.enable_keys(&grant);
+        let signed = f.net.add_keys_nonces.lock().unwrap().clone();
+        assert_eq!(f.unused(&grant), done.is_err());
+        done.map(|()| signed).map_err(|e| e.code())
     };
-    let transfers = [kept(2, 5, None), kept(3, 28, None), kept(4, 7, Some(2))];
-    let (signed, state) = signed_beside(&transfers);
-    assert_eq!(signed, 6);
-    for k in transfers {
-        assert!(takes(state, k.nonce, id(ME)), "{} afterwards", k.nonce);
-    }
-    assert!(!takes(taken(state, 5), 5, id(ME)), "once");
+    let enable_beside = |all: &[HeldNonce]| enable_at(4, all);
+    let pending = Err("credits.move_pending");
+    assert_eq!(enable_beside(&[kept(2, 5, None)]), pending);
+    assert_eq!(enable_beside(&[kept(2, 5, Some(2))]), pending);
+    assert_eq!(
+        enable_beside(&[kept(2, 5, None), kept(3, 5, Some(1))]),
+        pending
+    );
 
-    let (signed, state) = signed_beside(&[kept(2, 5, None), kept(3, 7, Some(1))]);
-    assert_eq!(signed, 7);
-    assert!(takes(state, 5, id(ME)) && !takes(state, 7, id(ME)));
+    let elsewhere = [kept(2, 4, None), kept(3, 6, None), kept(4, 7, Some(2))];
+    assert_eq!(enable_beside(&elsewhere), Ok(vec![5]));
+    assert_eq!(enable_beside(&[kept(2, 6, Some(1))]), pending);
+    assert_eq!(enable_beside(&[kept(2, 4, Some(1))]), Ok(vec![5]), "used");
+    let both = [kept(2, 5, Some(1)), kept(3, 6, Some(1))];
+    assert_eq!(enable_beside(&both), Ok(vec![5]));
+    assert_eq!(enable_beside(&[kept(2, 5, Some(1))]), Ok(vec![5]));
+    // Another device's write left the kept change's nonce free below its own.
+    let left = taken(4, 6);
+    assert_eq!(enable_at(left, &[kept(2, 5, Some(1))]), Ok(vec![5]));
+    assert_eq!(enable_at(left, &[kept(2, 5, None)]), Ok(vec![7]));
+}
+
+/// What enabling does beside one request kept in DashPay Sign, by what it is (a key
+/// change for the same revision, or anything else), by its nonce (below, at or
+/// above the next one) and by an earlier key change of ours whose outcome is not
+/// known. Trying that one again takes its nonce; else a key change for the same
+/// revision is shared up to the next nonce and waited for above it. Anything else is
+/// waited for at the nonce taken. Mutants: sign before the one above; wait for it
+/// where one of ours is tried again.
+#[test]
+fn enabling_keys_beside_each_kept_request() {
+    use super::super::app_sign::HeldNonce;
+    // Platform took 4, 6 and 7, so 5 is free and 8 is next.
+    let state = taken(taken(4, 6), 7);
+    let (below, next, above) = (5, 8, 9);
+    let wait = Err("credits.move_pending");
+    let table = [
+        (None, Some(1), below, Ok(5)),
+        (None, Some(1), next, Ok(8)),
+        (None, Some(1), above, wait),
+        (None, None, below, Ok(8)),
+        (None, None, next, wait),
+        (None, None, above, Ok(8)),
+        (Some(8), Some(1), below, Ok(8)),
+        (Some(8), Some(1), next, Ok(8)),
+        (Some(8), Some(1), above, Ok(8)),
+        (Some(8), None, below, Ok(8)),
+        (Some(8), None, next, wait),
+        (Some(8), None, above, Ok(8)),
+        (Some(5), Some(1), below, Ok(5)),
+        (Some(5), Some(1), next, Ok(5)),
+        (Some(5), Some(1), above, Ok(5)),
+        (Some(5), None, below, wait),
+        (Some(5), None, next, Ok(5)),
+        (Some(5), None, above, Ok(5)),
+    ];
+    for (ours, revision, nonce, want) in table {
+        let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
+        f.net.nonces.lock().unwrap().insert(id(ME), (state, 9));
+        if let Some(k) = ours {
+            f.s.withdrawal_nonces.key_change_signed(id(ME), k);
+        }
+        let kept = HeldNonce {
+            transition_hash: [2; 32],
+            nonce,
+            revision,
+        };
+        f.s.platform.app_sign.keep(f.wallet, id(ME), kept);
+        let grant = f.grant(KEY_UPDATE_CREDITS);
+        let done = f.enable_keys(&grant).map_err(|e| e.code());
+        let signed = f.net.add_keys_nonces.lock().unwrap().clone();
+        let case = format!("ours {ours:?}, kept {revision:?} at {nonce}");
+        assert_eq!(done.map(|()| signed[0]), want, "{case}");
+        assert_eq!(signed.len(), usize::from(want.is_ok()), "{case}");
+        assert_eq!(f.unused(&grant), want.is_err(), "{case}");
+    }
+}
+
+/// A read too far behind an update of ours of unknown outcome to take its nonce is
+/// from before it: refused with nothing signed, not signed at another nonce.
+#[test]
+fn enabling_keys_refuses_a_read_far_behind_an_earlier_try() {
+    let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
+    f.s.withdrawal_nonces.key_change_signed(id(ME), 40);
+    f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
+    let grant = f.grant(KEY_UPDATE_CREDITS);
+    assert_eq!(Fixture::code(f.enable_keys(&grant)), "platform.unavailable");
+    assert!(f.net.add_keys_nonces.lock().unwrap().is_empty());
+    assert!(f.unused(&grant));
 }
 
 /// A failed update whose keys are there proves nothing about its own nonce:
@@ -2904,26 +3003,30 @@ fn a_failed_update_with_its_keys_there_leaves_its_nonce() {
     assert_eq!(f.s.withdrawal_nonces.floor(id(ME)), 0);
 }
 
-/// Enabling keys beside a Disconnect of the same identity: refused while it
-/// may still execute; past the nonce of one that can only use its nonce up,
-/// on a read as recent as the one that showed that.
-#[test]
-fn enabling_keys_never_takes_a_disconnects_nonce() {
+/// A connected app's record with a Disconnect of it, `pending` or retired with a
+/// `conflict`.
+fn put_disconnect(f: &Fixture, pending: serde_json::Value, conflict: serde_json::Value) {
     use super::super::app_connect::{ConnectRecord, put_record};
-    let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
-    let record = |pending, conflict| {
-        let record: ConnectRecord = serde_json::from_value(serde_json::json!({
-            "request": "42", "app_id": b58(ME), "label": "App", "identity": b58(ME),
-            "connection_id": null, "session_keys": [], "encryption_keys": [], "selection": [0],
-            "funding_limit": 0, "expires_at_ms": 1, "state": "published", "created_ms": 1,
-            "returns_to": null, "session_key_data": {}, "response_delivery": "delivered",
-            "pending_disconnect": pending, "last_conflict": conflict,
-        }))
+    let record: ConnectRecord = serde_json::from_value(serde_json::json!({
+        "request": "42", "app_id": b58(ME), "label": "App", "identity": b58(ME),
+        "connection_id": null, "session_keys": [], "encryption_keys": [], "selection": [0],
+        "funding_limit": 0, "expires_at_ms": 1, "state": "published", "created_ms": 1,
+        "returns_to": null, "session_key_data": {}, "response_delivery": "delivered",
+        "pending_disconnect": pending, "last_conflict": conflict,
+    }))
+    .unwrap();
+    f.engine
+        .block_on(put_record(&f.s, f.wallet, record))
         .unwrap();
-        f.engine
-            .block_on(put_record(&f.s, f.wallet, record))
-            .unwrap();
-    };
+}
+
+/// Enabling keys beside a Disconnect of the same identity: refused while it
+/// may still execute; at the nonce of one that can only use its nonce up, as
+/// only one of the two can, on a read as recent as the one that showed that.
+#[test]
+fn enabling_keys_beside_a_disconnect() {
+    let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
+    let record = |pending, conflict| put_disconnect(&f, pending, conflict);
     let signed = || f.net.add_keys_nonces.lock().unwrap().clone();
     let grant = f.grant(KEY_UPDATE_CREDITS);
     f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
@@ -2949,5 +3052,62 @@ fn enabling_keys_never_takes_a_disconnects_nonce() {
 
     f.net.nonces.lock().unwrap().insert(id(ME), (4, 10));
     f.enable_keys(&grant).unwrap();
-    assert_eq!(signed(), [6]);
+    assert_eq!(signed(), [5]);
+}
+
+/// The same with a retired Disconnect, by its nonce: it gives that up to the next
+/// one to a key change that shares no other's, and is in nobody's way where one
+/// does. Above the next one, which no record of it is, it counts for nothing.
+/// Mutants: sign at the next one; take one above it.
+#[test]
+fn enabling_keys_beside_a_retired_disconnect_and_a_kept_request() {
+    use super::super::app_sign::HeldNonce;
+    // Platform took 4, 6 and 7, so 5 is free and 8 is next.
+    let state = taken(taken(4, 6), 7);
+    let wait = Err("credits.move_pending");
+    let (same, other) = (Some(1), None);
+    let kept = [
+        None,
+        Some((same, 5)),
+        Some((same, 8)),
+        Some((same, 9)),
+        Some((other, 5)),
+        Some((other, 8)),
+        Some((other, 9)),
+    ];
+    let table = [
+        (None, 5, [Ok(5), Ok(5), Ok(8), wait, wait, Ok(5), Ok(5)]),
+        (None, 8, [Ok(8), Ok(5), Ok(8), wait, Ok(8), wait, Ok(8)]),
+        (None, 9, [Ok(8), Ok(5), Ok(8), wait, Ok(8), wait, Ok(8)]),
+        (Some(8), 5, [Ok(8), Ok(8), Ok(8), Ok(8), Ok(8), wait, Ok(8)]),
+        (Some(5), 8, [Ok(5), Ok(5), Ok(5), Ok(5), wait, Ok(5), Ok(5)]),
+    ];
+    for (ours, disconnect, row) in table {
+        for (kept, want) in kept.into_iter().zip(row) {
+            let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
+            f.net.nonces.lock().unwrap().insert(id(ME), (state, 9));
+            let conflict = serde_json::json!({
+                "transition_hash": "", "nonce": disconnect, "observed_tip": 7,
+                "observed_height": 9,
+            });
+            put_disconnect(&f, serde_json::Value::Null, conflict);
+            if let Some(k) = ours {
+                f.s.withdrawal_nonces.key_change_signed(id(ME), k);
+            }
+            if let Some((revision, nonce)) = kept {
+                let kept = HeldNonce {
+                    transition_hash: [2; 32],
+                    nonce,
+                    revision,
+                };
+                f.s.platform.app_sign.keep(f.wallet, id(ME), kept);
+            }
+            let grant = f.grant(KEY_UPDATE_CREDITS);
+            let done = f.enable_keys(&grant).map_err(|e| e.code());
+            let signed = f.net.add_keys_nonces.lock().unwrap().clone();
+            let case = format!("ours {ours:?}, Disconnect at {disconnect}, kept {kept:?}");
+            assert_eq!(done.map(|()| signed[0]), want, "{case}");
+            assert_eq!(f.unused(&grant), want.is_err(), "{case}");
+        }
+    }
 }
