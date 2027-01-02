@@ -23,6 +23,7 @@
 pub mod backup;
 #[cfg(test)]
 mod blocking_io_tests;
+pub mod boot_clock;
 mod bounded_read;
 mod chain_files;
 mod chain_gaps;

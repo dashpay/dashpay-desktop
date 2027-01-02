@@ -1019,10 +1019,9 @@ fn withdraw(
             )
         }
     };
-    let (amount, credits) = match how.credits {
-        Some(credits) => (WithdrawAmount::Credits { credits }, credits),
-        None => (WithdrawAmount::All, quote.claimable_credits),
-    };
+    // Everything is what the quote showed, never planned anew.
+    let credits = how.credits.unwrap_or(quote.claimable_credits);
+    let amount = WithdrawAmount::Credits { credits };
     let max_credits = credits.saturating_add(quote.rules.fee_credits);
     let grant = session
         .vault()

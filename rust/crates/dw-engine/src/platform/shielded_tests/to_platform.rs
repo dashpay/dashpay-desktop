@@ -504,7 +504,7 @@ fn an_unshield_for_a_top_up_names_it_to_the_hook() {
         let l = lease(&fx);
         run(&fx, &lib, move |s, lib| async move {
             let to = (None, named);
-            pool::unshield_to_platform_fee(&s, wallet, &*lib, NOTE / 2, to, &l, false).await
+            pool::unshield_to_platform_fee(&s, wallet, &*lib, (NOTE / 2, None), to, &l, false).await
         })
         .unwrap();
     }
