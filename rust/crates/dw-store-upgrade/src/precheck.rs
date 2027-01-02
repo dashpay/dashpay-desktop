@@ -318,15 +318,18 @@ pub(crate) fn finding(report: rusqlite::Result<Vec<String>>) -> Option<String> {
     }
 }
 
-/// Whether the `report` of a file upstream refuses names damage in it: not a page the machine
-/// could not read, nor only broken links, which the next start can repair
+/// The lines of the `report` of a file upstream refuses that name damage in it. None where the
+/// machine could not read a page, nor of broken links, which the next start can repair
 /// ([`REPAIRED_TABLES`]). Upstream looks with a connection that can write, and only for one
 /// does SQLite check the rules of the tables: [`damage_inside`] finds all but those.
-pub fn names_damage(report: &str) -> bool {
-    let of_links = |line: &str| {
+pub fn named_damage(report: &str) -> Vec<&str> {
+    let of_links = |line: &&str| {
         line.starts_with("foreign_key_check: ") || line.ends_with(" further foreign-key violations")
     };
-    !report.lines().all(of_links) && finding(Ok(vec![report.to_owned()])).is_some()
+    if finding(Ok(vec![report.to_owned()])).is_none() {
+        return Vec::new();
+    }
+    report.lines().filter(|line| !of_links(line)).collect()
 }
 
 /// Whether `line` of SQLite's report names a page the machine could not read:

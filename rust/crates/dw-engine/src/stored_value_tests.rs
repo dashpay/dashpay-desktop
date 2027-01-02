@@ -56,7 +56,6 @@ fn closed() -> Closed {
 
 impl Closed {
     fn close(&self, session: Arc<NetworkSession>) {
-        *session.close_load_wait.lock().unwrap() = Some(super::LOAD_WAIT);
         drop(session);
         let close = self.engine.close_network(DashNetwork::Regtest);
         assert!(self.engine.block_on(close).unwrap());
@@ -425,9 +424,19 @@ fn a_version_that_does_not_read_leaves_the_ways_out() {
         "{buttons:?}"
     );
     let text = refused.screen.text("F");
-    for line in [WayOut::Newer.line(), WayOut::Damaged.line()] {
-        assert!(text.contains(&line.text.replace("{folder}", "F")), "{text}");
+    assert!(
+        text.contains("it may have been written by a newer version"),
+        "{text}"
+    );
+    let (first, second) = text.split_once("\n\n").unwrap();
+    for (paragraph, way_out) in [(first, WayOut::Newer), (second, WayOut::Damaged)] {
+        let line = way_out.line().text.replace("{folder}", "F");
+        assert!(paragraph.ends_with(&line), "{paragraph}");
     }
+    assert!(
+        second.starts_with("If the newer version can't open it either"),
+        "{second}"
+    );
     assert_eq!(
         wallet.setting(NEWEST).as_deref(),
         Some("not a version"),

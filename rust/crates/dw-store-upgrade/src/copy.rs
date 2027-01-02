@@ -483,6 +483,18 @@ impl WayOut {
     }
 }
 
+/// [`RefusedCause::detail`] where nobody can tell which version wrote the data.
+const MAYBE_NEWER: Line = line(
+    "storeUpgrade.refused.detail.maybeNewer",
+    "it may have been written by a newer version of DashPay Desktop.",
+);
+
+/// Leads from the newer version's way out to the damaged file's.
+const START_AGAIN: Line = line(
+    "storeUpgrade.refused.startAgain",
+    "If the newer version can't open it either, set DashPay Desktop up again as follows.",
+);
+
 /// The refusal screen: what it shows and the keys it shows it with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RefusedScreen {
@@ -495,8 +507,8 @@ pub struct RefusedScreen {
     /// [`ProvedState::unchanged`].
     pub unchanged: Line,
     pub way_out_line: Line,
-    /// A second way out, where the first may lead nowhere.
-    pub other_way_out: Option<Line>,
+    /// A second way out, where the first may lead nowhere: [`START_AGAIN`], and its line.
+    pub other_way_out: Vec<Line>,
     pub buttons: Vec<Button>,
     /// [`ISSUES_HINT`], under the buttons with Report a problem.
     pub hint: Option<Line>,
@@ -517,7 +529,7 @@ impl RefusedScreen {
                 None => REFUSED_KEEP,
             },
             way_out_line: way_out.line(),
-            other_way_out: None,
+            other_way_out: Vec::new(),
             buttons: way_out.buttons(),
             hint: way_out.reports().then_some(ISSUES_HINT),
         }
@@ -534,7 +546,8 @@ impl RefusedScreen {
     /// The ways out of a damaged file beside the screen's own: nobody can tell
     /// which version opens this data, and there may be none.
     pub fn offer_to_start_over(&mut self) {
-        self.other_way_out = Some(WayOut::Damaged.line());
+        self.detail = MAYBE_NEWER;
+        self.other_way_out = vec![START_AGAIN, WayOut::Damaged.line()];
         self.buttons = WayOut::Damaged.buttons();
         self.hint = Some(ISSUES_HINT);
     }
@@ -554,14 +567,18 @@ impl RefusedScreen {
     /// Its lines in their order: intro, detail, unchanged, and each way out.
     pub fn lines(&self) -> Vec<Line> {
         let lines = [self.intro, self.detail, self.unchanged, self.way_out_line];
-        lines.into_iter().chain(self.other_way_out).collect()
+        lines.iter().chain(&self.other_way_out).copied().collect()
     }
 
-    /// "{intro}: {detail} {unchanged} {wayOut}" with `{folder}` filled in.
+    /// "{intro}: {detail} {unchanged} {wayOut}" with `{folder}` filled in. A second way out is
+    /// a paragraph of its own.
     pub fn text(&self, folder: &str) -> String {
-        let lines: Vec<&str> = self.lines().iter().map(|l| l.text).collect();
-        let (intro, rest) = (lines[0], lines[1..].join(" "));
-        format!("{intro}: {rest}").replace("{folder}", folder)
+        let mut text = format!("{}:", self.intro.text);
+        for line in &self.lines()[1..] {
+            text += if *line == START_AGAIN { "\n\n" } else { " " };
+            text += line.text;
+        }
+        text.replace("{folder}", folder)
     }
 
     /// Title, text, buttons, hint: what the screen shows.

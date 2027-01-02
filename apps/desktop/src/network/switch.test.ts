@@ -113,7 +113,7 @@ describe("switchOutcome", () => {
     data: { kind: "networkBusy", flows, mixing, broadcast, stalled: false, draining: false, ...more },
   });
 
-  for (const name of ["damaged", "eitherWayOut"] as const)
+  for (const name of ["damaged", "unreadValue", "eitherWayOut"] as const)
     it(`keeps the target's recovery screen: ${name}`, () => {
       const refusal = STORE_SCREENS[name]("/data/testnet");
       expect(switchOutcome(storeRefusedError(refusal), "testnet", "mainnet")).toEqual({ recovery: refusal });

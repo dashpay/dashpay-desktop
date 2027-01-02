@@ -12,7 +12,7 @@ import { errorMessage } from "../api/errorText";
 import { useId, useState, type ReactNode } from "react";
 import { hasCode, type Backend } from "../api/backend";
 import type { ChosenNetwork } from "../api/generated/types";
-import { RESTORE_HOLD_CAUSES, storeRestore, type NotPrivateData, type RestoreState, type StoreButton, type StoreRefusedData, type StoreRestoreData, type StoreScreen } from "../api/storeOpen";
+import { RESTORE_HOLD_CAUSES, storeRestore, type NotPrivateData, type RestoreState, type StoreButton, type StoreLine, type StoreRefusedData, type StoreRestoreData, type StoreScreen } from "../api/storeOpen";
 import { useBackend, useRestoreAvailable } from "../api/queries";
 import { device } from "../app/device";
 import { ui } from "../app/ui";
@@ -42,17 +42,21 @@ const inCatalog = (key: string) => key.startsWith("storeUpgrade.") && ENGLISH.ha
 const LRI = "\u2066";
 const PDI = "\u2069";
 
-/** Lines joined as the engine joins a refusal's (`RefusedScreen::text`); `null` for none. */
-const joined = (texts: readonly string[]): string | null => (texts.length === 0 ? null : `${texts[0]}: ${texts.slice(1).join(" ")}`);
+const START_AGAIN = "storeUpgrade.refused.startAgain";
+
+/** Lines joined as the engine joins a refusal's (`RefusedScreen::text`), a second way out as a paragraph of its
+ * own; `null` for none. */
+const joined = (lines: readonly StoreLine[]): string | null =>
+  lines.length === 0 ? null : lines.slice(1).reduce((text, l) => `${text}${l.key === START_AGAIN ? "\n\n" : " "}${l.text}`, `${lines[0].text}:`);
 
 /** A refusal's text in the language: its lines by their keys, joined as the engine joins them. A line the
  * catalog lacks keeps the engine's English, isolated left to right in a right-to-left language. The
  * engine's text, unchanged, when it sends no lines or lines that don't join to it. */
 export function screenText(tr: Translate, screen: StoreScreen, folder: string, rtl: boolean): string {
   const lines = screen.lines ?? [];
-  if (joined(lines.map((l) => l.text)) !== screen.text) return screen.text;
+  if (joined(lines) !== screen.text) return screen.text;
   const english = (text: string) => (rtl ? `${LRI}${acrossParagraphs(text, LRI, PDI)}${PDI}` : text);
-  return joined(lines.map((l) => (inCatalog(l.key) ? textFor(tr, l.key, l.text, folder) : english(l.text)))) ?? screen.text;
+  return joined(lines.map((l) => ({ ...l, text: inCatalog(l.key) ? textFor(tr, l.key, l.text, folder) : english(l.text) }))) ?? screen.text;
 }
 
 const RECOVER_KEY = "storeUpgrade.refused.recover";
@@ -375,15 +379,22 @@ export function StoreRefusalView({ refusal, problem, failedLink = null, restoreA
   const hint = issuesHint ? tr(ISSUES_HINT) : screen.hint ? textFor(tr, screen.hint.key, screen.hint.text, folder) : null;
   // Report a problem always has the issues warning under it (MG); a screen whose one hint is another line gets it too.
   const warn = buttons.some((b) => b.action === "report") && screen.hint?.key !== ISSUES_HINT;
+  const [text, secondWayOut] = screenText(tr, textScreen, folder, currentLanguage().dir === "rtl").split("\n\n");
   return (
     <Panel
       id={id}
       testId="store-refused"
       title={textFor(tr, screen.titleKey, screen.title, folder)}
-      text={screenText(tr, textScreen, folder, currentLanguage().dir === "rtl")}
+      text={text}
       problem={problem}
       failedLink={failedLink}
+      describedBy={secondWayOut ? [`${id}-second`] : []}
     >
+      {secondWayOut && (
+        <p className="onboarding-text store-open-text" id={`${id}-second`} data-testid="store-refused-second">
+          {secondWayOut}
+        </p>
+      )}
       <Buttons id={id} testId="store-refused" buttons={buttons} hint={hint} busy={busy} onAction={onAction} />
       {warn && (
         <p className="field-hint" data-testid="store-refused-issues-hint">

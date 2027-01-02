@@ -51,7 +51,7 @@ use std::time::SystemTime;
 pub use adopters::{Adopters, EmbeddedMigration, P9aStatus, p9a_present, r1d_line_required};
 pub use error::{Result, StoreUpgradeError};
 pub use precheck::{
-    Precheck, REPAIRED_TABLES, decode_defect, names_damage, precheck, precheck_locked,
+    Precheck, REPAIRED_TABLES, decode_defect, named_damage, precheck, precheck_locked,
     precheck_locked_with, precheck_with, sweep_stale_scratch,
 };
 pub use reconcile::{Outcome, UpgradeNotice, reconcile_fork_store};

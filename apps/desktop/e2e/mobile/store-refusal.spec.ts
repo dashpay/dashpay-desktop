@@ -17,6 +17,8 @@ const SCREENS = [
   ["refusedRestore", "&openRefused=refusedRestore&restoreAvailable=yes", "store-refused"],
   ["retiredBackup", "&openRefused=retiredBackup", "store-refused"],
   ["damaged", "&openRefused=damaged", "store-refused"],
+  ["unreadValue", "&openRefused=unreadValue", "store-refused"],
+  ["eitherWayOut", "&openRefused=eitherWayOut", "store-refused"],
   ["notPrivate", "&notPrivate=otherWritable", "store-not-private"],
   ["retry", "&openRetry=yes", "store-retry"],
   ["incomplete", "&openRestore=incomplete:other", "store-restore"],

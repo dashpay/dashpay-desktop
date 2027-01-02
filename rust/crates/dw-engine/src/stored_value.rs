@@ -143,15 +143,12 @@ fn unread(e: &PersistenceError) -> Option<Unread> {
 
 /// What the store names in a file it refuses; `None` where it could not look.
 fn refused_file(e: &WalletStorageError) -> Option<Unread> {
-    match e {
-        WalletStorageError::IntegrityCheckFailed { report }
-            if dw_store_upgrade::names_damage(report) =>
-        {
-            let named: Vec<_> = report.lines().take(3).collect();
-            Some(Unread::File(named.join("; ")))
-        }
-        _ => None,
-    }
+    let WalletStorageError::IntegrityCheckFailed { report } = e else {
+        return None;
+    };
+    let mut named = dw_store_upgrade::named_damage(report);
+    named.truncate(3);
+    (!named.is_empty()).then(|| Unread::File(named.join("; ")))
 }
 
 /// Tests: network directories, each for one [`load_alone`] that meets a value that does not
@@ -366,14 +363,16 @@ mod tests {
             panic!("a broken rule is told");
         };
         assert!(!named.contains("no-such-word"), "{named}");
+        // Were they named in one report, the rule is what is kept of it.
+        let links = "foreign_key_check: a row 1 violates FK #0 into b\n".repeat(301);
+        let rule = "CHECK constraint failed in a";
         for (report, told) in [
-            ("foreign_key_check: a row 1 violates FK #0 into b", false),
-            (
-                "foreign_key_check: a row 1 violates FK #0 into b\nCHECK constraint failed in a",
-                true,
-            ),
+            (links.clone(), None),
+            (format!("{links}{rule}"), Some(Unread::File(rule.into()))),
+            (format!("{rule}\n{links}"), Some(Unread::File(rule.into()))),
         ] {
-            assert_eq!(dw_store_upgrade::names_damage(report), told, "{report}");
+            let e = WalletStorageError::IntegrityCheckFailed { report };
+            assert_eq!(refused_file(&e), told);
         }
     }
 
