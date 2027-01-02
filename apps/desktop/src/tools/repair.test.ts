@@ -493,12 +493,35 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
       const back = page();
       const seen = vi.fn();
       back.open(seen);
-      await vi.waitFor(() => expect(api.stuckShieldFundings).toHaveBeenCalledTimes(3));
+      await vi.waitFor(() => expect(api.stuckShieldFundings).toHaveBeenCalledTimes(2));
       const later = page();
       later.open(seen);
       await new Promise((done) => setTimeout(done, 20));
       expect([back.state, later.state]).toEqual([{ kind: "idle" }, { kind: "idle" }]);
       expect(seen).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["while its coins are checked", { repair: null, blocked: { reason: "coinsChecked", retryLater: true } }, true],
+      ["not once they can go back", { repair: { mixed: false, inputs: 1, totalDuffs: 100_000, feeDuffs: 340 }, blocked: null }, false],
+      ["not once the payment went through", null, false],
+    ] as const)("a stop nobody saw is said %s", async (_when, now, said) => {
+      const { model, api, grants } = setup({ encrypted: false });
+      const shield = "shield/0/funding";
+      const leave = model.open();
+      api.resolveStuckFunding.mockImplementationOnce(async () => {
+        leave();
+        throw appError("stuck_funding", { kind: "stuckFunding", refusal: { kind: "lockAbandoned", txid: "cd" }, retryLater: true });
+      });
+      await model.resolveStuck({ step: shield, state: "maybeSent", repair: null, blocked: { reason: "ownLockUnconfirmed", retryLater: true } });
+      api.stuckShieldFundings.mockResolvedValue(now ? [{ step: shield, state: "maybeSent", ...now }] : []);
+      const back = new RepairModel(api, grants, WALLET_A);
+      const seen = vi.fn();
+      back.open(seen);
+      await vi.waitFor(() => expect(api.stuckShieldFundings).toHaveBeenCalled());
+      await new Promise((done) => setTimeout(done, 20));
+      expect(back.state).toEqual(said ? { kind: "done", text: RepairText.stopped(false), stopped: true } : { kind: "idle" });
+      expect(seen).toHaveBeenCalledTimes(said ? 1 : 0);
     });
 
     it("a page closed again before it could say the answer leaves it for the next", async () => {

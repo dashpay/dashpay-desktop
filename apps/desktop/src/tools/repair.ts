@@ -303,7 +303,8 @@ export type RepairState =
   | { kind: "idle" }
   | { kind: "confirming"; what: Confirmation; target?: StuckTarget }
   | Working
-  | { kind: "done"; text: string }
+  /** `stopped`: a payment was stopped, nothing was sent. */
+  | { kind: "done"; text: string; stopped?: true }
   | { kind: "failed"; text: string };
 
 type Api = Pick<
@@ -327,11 +328,10 @@ type Api = Pick<
   DownloadApi &
   Partial<Pick<Backend, "historyGap" | "uiSettings">>;
 
-/** A wallet's Repair of a stuck payment goes on when its page is left: what runs, or what came of it until a page
- * showed it, with how the payment stood then (`#standing`). */
+/** A wallet's Repair of a stuck payment goes on when its page is left: what runs, or what came of it until a page showed it. */
 interface Kept {
   working: Working & { step: string };
-  answer: { said: RepairState; standing: string | null } | null;
+  answer: RepairState | null;
   page: RepairModel | null;
 }
 const keptBy = new WeakMap<object, Map<string, Kept>>();
@@ -397,15 +397,22 @@ export class RepairModel extends Model {
   }
 
   /** Says an answer nobody saw, unless its payment has gone on since: its row says how it stands then. */
-  async #tell(kept: Kept, { said, standing }: NonNullable<Kept["answer"]>, answered?: () => void) {
+  async #tell(kept: Kept, answer: RepairState, answered?: () => void) {
     await this.#readStuck();
     if (this.#left || this.#kept.get(this.#key) !== kept) return;
     this.#kept.delete(this.#key);
-    const now = this.#standing(kept.working.step);
-    const same = now === null || standing === null || now === standing;
-    this.#set(same ? said : { kind: "idle" });
-    this.#told = same;
-    if (same) answered?.();
+    const holds = this.#holds(answer, kept.working.step);
+    this.#set(holds ? answer : { kind: "idle" });
+    this.#told = holds;
+    if (holds) answered?.();
+  }
+
+  /** Whether `answer` still fits what is listed: a stop while its coins are being checked, a failure while the payment is
+   * there. What was sent was sent. */
+  #holds(answer: RepairState, step: string): boolean {
+    if (this.stuckUnreadable || this.stuckTopUpsUnreadable || this.stuckShieldsUnreadable) return true;
+    if (answer.kind === "done" && answer.stopped) return this.stuckShields.some((f) => f.step === step && f.blocked?.reason === "coinsChecked");
+    return answer.kind !== "failed" || this.#lists(step);
   }
 
   get rescanning(): boolean {
@@ -462,18 +469,7 @@ export class RepairModel extends Model {
   }
 
   #lists(step: string): boolean {
-    return !["", null].includes(this.#standing(step));
-  }
-
-  /** How the stuck payment of `step` is listed, or nothing; `null` where a list couldn't be read. */
-  #standing(step: string): string | null {
-    const registration = this.stuck.find((r) => fundingStep(r) === step);
-    if (registration) return `registration ${registration.waiting}`;
-    const topUp = this.stuckTopUps.find((f) => f.funding.step === step);
-    if (topUp) return `topUp ${topUp.funding.state}`;
-    const move = this.stuckShields.find((f) => f.step === step);
-    if (move) return `move ${move.state} ${move.blocked?.reason ?? "free"}`;
-    return this.stuckUnreadable || this.stuckTopUpsUnreadable || this.stuckShieldsUnreadable ? null : "";
+    return this.stuck.some((r) => fundingStep(r) === step) || this.stuckTopUps.some((f) => f.funding.step === step) || this.stuckShields.some((f) => f.step === step);
   }
 
   /** The answer to a phone's question about a rescan. Blocks that are stored are only looked through again. One that
@@ -593,7 +589,7 @@ export class RepairModel extends Model {
       }).finally(() => {
         this.grants.prompt = null;
       });
-      if (sent === "stopped") return { kind: "done", text: RepairText.stopped(isShield(target) && isPayment(target)) };
+      if (sent === "stopped") return { kind: "done", text: RepairText.stopped(isShield(target) && isPayment(target)), stopped: true };
       if (!sent) return { kind: "idle" };
       if (isShield(target)) return { kind: "done", text: RepairText.resolvedShield(sent.value.txid, isFund(target) || this.spendsOff()) };
       if (!isTopUp(target)) return { kind: "done", text: RepairText.resolved(sent.value.txid) };
@@ -648,9 +644,8 @@ export class RepairModel extends Model {
       this.#set(answer);
       return this.refresh();
     }
-    if (!kept.page) await this.#readStuck();
     if (!kept.page) {
-      kept.answer = { said: answer, standing: this.#standing(kept.working.step) };
+      kept.answer = answer;
       return;
     }
     this.#kept.delete(this.#key);
