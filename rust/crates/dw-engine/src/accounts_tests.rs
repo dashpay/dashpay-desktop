@@ -662,7 +662,7 @@ fn a_separate_wallets_own_accounts_get_their_keys_back() {
 fn use_past_a_restores_reach_lets_nothing_more_be_added() {
     let fx = Fx::new();
     let wallet = fx.import(ABANDON).unwrap();
-    let words = fx.phrase_at(wallet, 6);
+    let words = fx.phrase_at(wallet, 5);
     let far = fx.import(&words).unwrap();
     fx.transaction(far, chain_locked());
     let first = fx.add(wallet).unwrap();
