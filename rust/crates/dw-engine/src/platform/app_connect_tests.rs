@@ -8505,7 +8505,8 @@ fn a_proved_spent_disconnect_nonce_is_not_reused_after_failed_cleanup() {
     let grant = f.disconnect_grant(quote.request, quote.max_credits);
     f.disconnect(&me, &request, &grant).unwrap();
     assert_eq!(f.net.signed_disables.lock().unwrap()[0].1, 32);
-    assert!(first_record(&f).last_conflict.is_none());
+    let held = first_record(&f).last_conflict.unwrap().nonce;
+    assert_eq!(held, Some(32), "its own, until a read shows it used");
 }
 
 /// Reviewer F / Opus B1 at 2545d85dc fail-first test:

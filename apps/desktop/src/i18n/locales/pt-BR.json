@@ -6922,6 +6922,8 @@
   "settings.security.pin.change": "Alterar PIN",
   "settings.security.pin.changed": "PIN alterado",
   "settings.security.pin.confirmEvery": "Confirmar cada pagamento",
+  "settings.security.pin.hidePresses": "Ocultar toques do PIN",
+  "settings.security.pin.hidePressesNote": "As teclas do PIN não acendem quando você toca nelas. Uma gravação de tela ainda pode mostrar o ponteiro do mouse.",
   "settings.security.pin.isSet": "PIN definido",
   "settings.security.pin.next": "Avançar",
   "settings.security.pin.passphraseSet": "Senha definida",

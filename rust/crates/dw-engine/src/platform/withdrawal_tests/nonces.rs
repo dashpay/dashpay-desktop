@@ -281,6 +281,11 @@ fn enabling_keys_leaves_no_withdrawal_behind() {
     assert_eq!(sim.withdraw(), Err("platform.broadcast_unknown"));
     assert_eq!(sim.open(), [first; 4]);
     sim.execute(2);
+    assert_eq!(
+        sim.withdraw(),
+        Err("credits.earlier_withdrawal_unknown"),
+        "said once: the keys took the nonce, which nothing proves"
+    );
     assert_eq!(sim.withdraw(), Err("platform.broadcast_unknown"));
     sim.execute_all();
     assert_eq!(sim.executed.len(), 1);

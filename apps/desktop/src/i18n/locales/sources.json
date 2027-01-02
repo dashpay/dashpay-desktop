@@ -6922,6 +6922,8 @@
   "settings.security.pin.change": "0f513e907c",
   "settings.security.pin.changed": "5f5d83e054",
   "settings.security.pin.confirmEvery": "05293426c3",
+  "settings.security.pin.hidePresses": "e5c99ad437",
+  "settings.security.pin.hidePressesNote": "25daee04a1",
   "settings.security.pin.isSet": "56eadeadb2",
   "settings.security.pin.next": "9a8bb238dc",
   "settings.security.pin.passphraseSet": "82375cced8",

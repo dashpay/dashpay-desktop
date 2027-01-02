@@ -375,8 +375,8 @@ fn of_two_writes_at_a_nonce_only_a_sure_one_is_named() {
 }
 
 /// A withdrawal whose nonce is free 24 below the newest can't run any more: storing
-/// the nonce is refused. It is decided then, and the next one goes on at the next
-/// nonce; at 23 below they still share it. Mutant: share it at 24.
+/// the nonce is refused. Said once that it can't be told, the next one goes on at the
+/// next nonce; at 23 below they still share it. Mutant: share it at 24.
 #[test]
 fn a_withdrawal_at_the_end_of_the_window_holds_nothing_back() {
     for (below, shares) in [(23, true), (24, false)] {
@@ -387,6 +387,9 @@ fn a_withdrawal_at_the_end_of_the_window_holds_nothing_back() {
         (k + 1..=k + below).for_each(|n| w.net.other_write(n));
         restart(&w);
         w.net.answer(Answer::Applied { fee: FEE });
+        if !shares {
+            assert_eq!(code(w.ask()), "credits.earlier_withdrawal_unknown");
+        }
         w.ask().unwrap();
         let at = if shares { k } else { k + below + 1 };
         assert_eq!(nonce_of(&w.net.sent()[1]), at, "{below} below");
@@ -659,9 +662,11 @@ fn an_older_version_leaves_the_row_as_it_is() {
         w.net.execute_pending();
         restart(&w);
         w.net.answer(Answer::Applied { fee: FEE });
-        if !older_ran {
-            assert_eq!(w.ask().unwrap_err(), went_through(&w, k));
-        }
+        let told = match older_ran {
+            false => went_through(&w, k),
+            true => CreditsError::EarlierWithdrawalUnknown,
+        };
+        assert_eq!(w.ask().unwrap_err(), told);
         w.ask().unwrap();
         assert_eq!(nonce_of(&w.net.sent()[2]), k + 1);
         assert_eq!(w.net.landed(), 2);

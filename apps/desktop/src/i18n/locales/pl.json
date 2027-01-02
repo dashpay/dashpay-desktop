@@ -6922,6 +6922,8 @@
   "settings.security.pin.change": "Zmień PIN",
   "settings.security.pin.changed": "Zmieniono PIN",
   "settings.security.pin.confirmEvery": "Potwierdzaj każdą płatność",
+  "settings.security.pin.hidePresses": "Ukrywaj naciśnięcia PIN",
+  "settings.security.pin.hidePressesNote": "Klawisze PIN nie podświetlają się po naciśnięciu. Nagranie ekranu nadal może pokazać wskaźnik myszy.",
   "settings.security.pin.isSet": "PIN ustawiony",
   "settings.security.pin.next": "Dalej",
   "settings.security.pin.passphraseSet": "Hasło portfela ustawione",

@@ -6922,6 +6922,8 @@
   "settings.security.pin.change": "Modifier le code PIN",
   "settings.security.pin.changed": "Code PIN modifié",
   "settings.security.pin.confirmEvery": "Confirmer chaque paiement",
+  "settings.security.pin.hidePresses": "Masquer les appuis sur le code PIN",
+  "settings.security.pin.hidePressesNote": "Les touches du code PIN ne s’allument pas quand vous appuyez dessus. Un enregistrement de l’écran peut tout de même montrer le pointeur de la souris.",
   "settings.security.pin.isSet": "Code PIN défini",
   "settings.security.pin.next": "Suivant",
   "settings.security.pin.passphraseSet": "Phrase de passe définie",
