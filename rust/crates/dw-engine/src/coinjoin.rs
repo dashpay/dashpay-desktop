@@ -2748,7 +2748,7 @@ impl NetworkSession {
         Some((address, coins, plan))
     }
 
-    /// Whether a wallet without a denomination can make one once it made its
+    /// Whether a wallet with no denomination to mix can make one once it made its
     /// collateral: of what that leaves of the coins it takes, or of another
     /// address's. Without, the collateral would cost its fee for nothing.
     fn collateral_helps(&self, view: &MixView) -> bool {
@@ -2928,9 +2928,8 @@ impl NetworkSession {
             self.set_mix_status(wallet_id, StatusCode::Idle);
             return Ok(());
         }
-        let starts = b.denominated == 0 && rebalances.is_empty();
-        let value_min =
-            planner::min_value_to_mix(view.has_collateral_inputs(true), starts, FEE_PER_KB);
+        let starts = b.mixable_unfinished == 0 && rebalances.is_empty();
+        let value_min = planner::min_value_to_mix(view.has_collateral_inputs(true));
         let free_anonymizable =
             anonymizable_balance(&view.coins, self.network.core_network(), false);
         if free_anonymizable < value_min && rebalances.is_empty() {
@@ -2943,7 +2942,7 @@ impl NetworkSession {
             .map(|(_, coins)| coins.iter().map(|c| c.value()).sum::<u64>())
             .filter(|amount| *amount >= SMALLEST_DENOMINATION + COLLATERAL_AMOUNT)
             .sum();
-        // `value_min` has the fee in it: Core asks for another collateral here.
+        // Core asks for another collateral here: the plan itself refuses a tally too small.
         if anonymizable_non_denom >= value_min
             && to_denominate > 0
             && self

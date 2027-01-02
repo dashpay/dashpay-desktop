@@ -334,13 +334,12 @@ const fn tx_size(inputs: usize, outputs: usize) -> usize {
 
 /// Smallest wallet balance worth denominating
 /// (`DoAutomaticDenominating`, client.cpp:1035-1041): the smallest
-/// denomination, and a collateral while there are no collateral inputs. A wallet
-/// that `starts`, without a denomination, pays the fee that makes both as well.
-pub fn min_value_to_mix(has_collateral_inputs: bool, starts: bool, fee_per_kb: u64) -> u64 {
-    match (has_collateral_inputs, starts) {
-        (true, _) => SMALLEST_DENOMINATION,
-        (false, false) => SMALLEST_DENOMINATION + MAX_COLLATERAL_AMOUNT,
-        (false, true) => min_mixing_balance(fee_per_kb),
+/// denomination, and a collateral while there are no collateral inputs. One coin
+/// that pays for both needs their fee too ([`min_mixing_balance`]).
+pub const fn min_value_to_mix(has_collateral_inputs: bool) -> u64 {
+    match has_collateral_inputs {
+        true => SMALLEST_DENOMINATION,
+        false => SMALLEST_DENOMINATION + MAX_COLLATERAL_AMOUNT,
     }
 }
 
@@ -600,8 +599,8 @@ mod tests {
         assert_eq!(collateral_change(40_000), Some(30_000));
         assert_eq!(collateral_change(20_000), Some(10_000));
         assert_eq!(collateral_change(19_999), None);
-        assert_eq!(min_value_to_mix(false, true, FEE), 162_601);
-        assert_eq!(min_value_to_mix(false, false, FEE), 140_001);
-        assert_eq!(min_value_to_mix(true, true, FEE), 100_001);
+        assert_eq!(min_mixing_balance(FEE), 162_601);
+        assert_eq!(min_value_to_mix(false), 140_001);
+        assert_eq!(min_value_to_mix(true), 100_001);
     }
 }

@@ -3474,17 +3474,21 @@ fn the_least_to_mix_makes_a_denomination() {
 }
 
 /// A collateral costs a fee: a wallet that could make no denomination after it
-/// makes none, one that could does, and so does one that has a denomination.
+/// makes none, also beside a denomination the mixer doesn't take. One that could
+/// makes it, and so does one with a denomination to mix.
 #[test]
 fn a_collateral_is_made_only_where_mixing_follows() {
+    let nothing = (None, Some(super::StatusCode::NotEnoughFunds));
     // Two coins of one address pay for a collateral, or for a denomination.
-    let (made, status) = first_pass(&[85_000, 85_000], &[]);
-    assert_eq!(
-        (made, status),
-        (None, Some(super::StatusCode::NotEnoughFunds))
-    );
-    let (made, _) = first_pass(&[85_000, 85_000], &[60_000]);
-    assert_eq!(made.unwrap(), [18_700, 18_700]);
-    let (made, _) = first_pass(&[45_000], &[100_001]);
-    assert_eq!(made.unwrap().iter().filter(|v| **v <= 40_000).count(), 1);
+    assert_eq!(first_pass(&[85_000, 85_000], &[]), nothing);
+    assert_eq!(first_pass(&[150_000], &[]), nothing);
+    assert_eq!(first_pass(&[1_000_010, 150_000], &[]), nothing);
+    for (core, other, made) in [
+        (vec![85_000, 85_000], 60_000, 18_700),
+        (vec![45_000], 150_000, 11_200),
+        (vec![45_000], 1_000_010, 11_200),
+    ] {
+        let outputs = first_pass(&core, &[other]).0;
+        assert_eq!(outputs, Some(vec![made; 2]), "{core:?} {other}");
+    }
 }
