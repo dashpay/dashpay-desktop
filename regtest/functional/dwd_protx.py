@@ -71,6 +71,8 @@ def handed_off(op):
 # 10-block window. dashd's own RPCs then build version-3 payloads; the wallet's stay version 2.
 V24 = os.environ.get("DWD_MG04_V24") == "1"
 V24_PARAMS = "-vbparams=v24:0:999999999999:0:10:8:6:5:0"
+# DWD_MIN_RELAY_FEE=0.001: every node asks 100 duffs per byte (dashpay/dash#8303).
+MIN_RELAY_FEE = os.environ.get("DWD_MIN_RELAY_FEE")
 
 
 class DwdProtx(DwdMasternodes):
@@ -79,6 +81,8 @@ class DwdProtx(DwdMasternodes):
         super().set_test_params()
         if V24:
             self.extra_args = [args + [V24_PARAMS] for args in self.extra_args]
+        if MIN_RELAY_FEE:
+            self.extra_args = [args + [f"-minrelaytxfee={MIN_RELAY_FEE}"] for args in self.extra_args]
 
     def prepare_network(self):
         """As `dwd_masternodes.py`: InstantSend and ChainLocks off, then whole DIP24 cycles until

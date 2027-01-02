@@ -337,7 +337,7 @@ test("D9: a refused start says why and keeps the state", async ({ page }) => {
 test("S12: too little to mix, Start is disabled", async ({ page }) => {
   await openPage(page, "coinjoin-empty");
   await expect(page.getByTestId("coinjoin-action")).toBeDisabled();
-  await expect(page.getByTestId("coinjoin-status-line")).toHaveText("You need at least 0.00140001 tDASH to mix.");
+  await expect(page.getByTestId("coinjoin-status-line")).toHaveText("You need at least 0.00162601 tDASH to mix.");
 });
 
 test("D2: the level writes the network's rounds; another value is Custom", async ({ page }) => {

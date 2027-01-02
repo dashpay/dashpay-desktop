@@ -816,7 +816,9 @@ call permit when its task lands.
   `NotSent` and is refused `Step(Some(NotSent))` by its standing marker. Hence H12's exception (§5.7).
 - **Repair's refusals are typed** (review Opus O-5): `EngineError::StuckFunding(StuckFundingRefusal)`
   (`stuck_funding`), with `StuckFundingRefusal::code()` per refusal and `retry_later()` for those that pass unaided
-  (`rows_unknown`, `call_running`, `spend_unsettled`, `journal_unavailable`; O-13b). `lock_coins_uncounted` is a lock
+  (`rows_unknown`, `call_running`, `spend_unsettled`, `journal_unavailable`; O-13b). `SpendAbandonable` is
+  `spend_unsettled` for a spend that no block and no InstantSend lock holds and whose Abandon Activity offers, by the
+  check of the button itself. `lock_coins_uncounted` is a lock
   that Repair stopped and one or more of whose coins the wallet doesn't count, though nothing spent those: key-wallet
   credits a coin that became final this session only at the next load, so a restart is the way out. For the same reason
   the app gives up an overtaken payment by itself only once no such coin is among those it frees. `lock_inputs_spent` reads "asset
