@@ -563,6 +563,7 @@ fn a_new_payment_waits_for_the_one_that_is_being_sent() {
         ..To::default()
     };
     let (session, wallet) = (Arc::clone(&h.f.session), h.f.wallet);
+    *session.look_limit.lock().unwrap() = Some(Duration::from_secs(180));
     let sending = Sends::to(&session, wallet, to);
     assert!(h.admits(&known(bob(), None), &[]).is_ok());
     let payee = known(alice(), None).parse(&session, &[]).unwrap();

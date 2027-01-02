@@ -18,7 +18,7 @@ import { useCompact } from "../app/layout";
 import { scriptFocus } from "../app/userGesture";
 import { useSheetDrag } from "./sheetDrag";
 import { useFitFigures } from "./fitFigures";
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { notePressedAction, type GrantModel } from "../tools/grant";
 import type { GrantPurposeSpec } from "../api/generated/types";
@@ -514,6 +514,14 @@ export function focusIsLost(el?: Element | null, doc: Pick<Document, "activeElem
 
 /** How many frames a closed sheet keeps trying to give focus back while it is lost. */
 const RETURN_FOCUS_FRAMES = 30;
+
+/** Gives a lost focus to `el`, as a closed sheet does: not while it is inert, which it can be for a few frames. */
+export function returnFocusTo(el: RefObject<HTMLElement | null>, frames = RETURN_FOCUS_FRAMES) {
+  const to = el.current;
+  if (!to || !focusIsLost(to)) return;
+  if (!to.closest("[inert]")) placePageFocus(to, { preventScroll: true });
+  if (frames > 0 && document.activeElement !== to) requestAnimationFrame(() => returnFocusTo(el, frames - 1));
+}
 
 /** A selector that finds `el` again if it is drawn anew: its transaction. A test id names a kind of
  * control (every request's Accept), not the one that opened the sheet. */
