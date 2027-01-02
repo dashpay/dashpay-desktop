@@ -55,12 +55,16 @@ pub mod instance;
 #[cfg(windows)]
 mod owner_only;
 
+#[cfg(all(windows, debug_assertions, any(test, feature = "fault-inject")))]
+pub use owner_only::drive;
+
 pub use cache_dir::{CacheEntryId, CacheRead, PrivateCacheDir, Replaced, is_invalid_entry};
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Exclusively creates a file readable and writable by its owner only.
+/// Exclusively creates a file readable and writable by its owner only, and on
+/// Windows by the system and the computer's administrators too.
 pub fn create_new_owner_only(path: &Path) -> io::Result<std::fs::File> {
     #[cfg(windows)]
     return owner_only::create(path);

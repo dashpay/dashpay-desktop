@@ -10,7 +10,7 @@ use std::io;
 use std::mem::{MaybeUninit, size_of, size_of_val};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{
@@ -103,16 +103,38 @@ fn with_allowed<T>(f: impl FnOnce([PSID; 3]) -> io::Result<T>) -> io::Result<T> 
 
 /// The new file, its access checked: one that did not take it is deleted.
 pub(super) fn create(path: &Path) -> io::Result<File> {
-    let file = open_new(path)?;
-    match with_allowed(|sids| verify(&file, sids)) {
-        Ok(()) => Ok(file),
-        Err(error) => Err(discard(file, path, error)),
+    let at = resolved(path)?;
+    match make(&at)? {
+        (file, None) => Ok(file),
+        (file, Some(error)) => Err(discard(file, &at, error)),
     }
 }
 
-fn discard(file: File, path: &Path, error: io::Error) -> io::Error {
+/// `path` in its folder as that resolves now: what is made there is deleted there,
+/// wherever `path` leads by then.
+fn resolved(path: &Path) -> io::Result<PathBuf> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    // Not every drive can say what a folder resolves to (some RAM and encrypted disks).
+    let parent = std::fs::canonicalize(parent).or_else(|_| std::path::absolute(parent))?;
+    Ok(parent.join(name))
+}
+
+/// The new file, and why it does not have its access, if it doesn't.
+fn make(at: &Path) -> io::Result<(File, Option<io::Error>)> {
+    let file = open_new(at)?;
+    let error = with_allowed(|sids| verify(&file, sids)).err();
+    Ok((file, error))
+}
+
+fn discard(file: File, at: &Path, error: io::Error) -> io::Error {
     drop(file);
-    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(at);
     error
 }
 
@@ -120,14 +142,14 @@ fn discard(file: File, path: &Path, error: io::Error) -> io::Error {
 /// hands it back changed (FAT, some servers), gets the file all the same, as the
 /// drive makes it, and that is logged. Only a file that can't be made is an error.
 pub(super) fn create_sealed(path: &Path) -> io::Result<File> {
-    let (file, error) = match open_new(path) {
-        Ok(file) => match with_allowed(|sids| verify(&file, sids)) {
-            Ok(()) => return Ok(file),
-            Err(error) => (file, error),
-        },
-        Err(error) => (create_plain(path)?, error),
+    let at = resolved(path)?;
+    let (file, error) = match make(&at) {
+        Ok(made) => made,
+        Err(error) => (create_plain(&at)?, Some(error)),
     };
-    tracing::warn!(%error, "a sealed file has the access its drive gives it");
+    if let Some(error) = error {
+        tracing::warn!(%error, "a sealed file has the access its drive gives it");
+    }
     Ok(file)
 }
 
@@ -136,19 +158,19 @@ pub(super) fn create_sealed(path: &Path) -> io::Result<File> {
 /// Anything else that keeps the file from its access is an error, and leaves none.
 pub(super) fn create_where_kept(path: &Path) -> io::Result<File> {
     let refused = [ERROR_INVALID_OWNER, ERROR_NOT_SUPPORTED].map(|e| Some(e as i32));
-    let (file, error) = match open_new(path) {
-        Ok(file) => match with_allowed(|sids| verify(&file, sids)) {
-            Ok(()) => return Ok(file),
-            Err(error) => (file, error),
-        },
+    let at = resolved(path)?;
+    let (file, error) = match make(&at) {
+        Ok(made) => made,
         // Some such drives refuse the access instead of leaving it out.
-        Err(error) if refused.contains(&error.raw_os_error()) => (create_plain(path)?, error),
+        Err(error) if refused.contains(&error.raw_os_error()) => (create_plain(&at)?, Some(error)),
         Err(error) => return Err(error),
     };
-    if !matches!(keeps_permissions(&file), Ok(false)) {
-        return Err(discard(file, path, error));
+    if let Some(error) = error {
+        if !matches!(keeps_permissions(&file), Ok(false)) {
+            return Err(discard(file, &at, error));
+        }
+        tracing::warn!(%error, "the drive of a private file keeps no permissions");
     }
-    tracing::warn!(%error, "the drive of a private file keeps no permissions");
     Ok(file)
 }
 
@@ -161,6 +183,10 @@ fn create_plain(path: &Path) -> io::Result<File> {
 
 /// Whether the drive of `file` keeps access lists at all.
 fn keeps_permissions(file: &File) -> io::Result<bool> {
+    #[cfg(all(debug_assertions, any(test, feature = "fault-inject")))]
+    if drive::now().keeps_none() {
+        return Ok(false);
+    }
     let mut flags = 0;
     // SAFETY: The handle is live, `flags` is writable, and the rest is not asked for.
     unsafe {
@@ -178,18 +204,8 @@ fn keeps_permissions(file: &File) -> io::Result<bool> {
     Ok(flags & FILE_PERSISTENT_ACLS != 0)
 }
 
-fn open_new(path: &Path) -> io::Result<File> {
-    let name = path
-        .file_name()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    // Not every drive can say what a folder resolves to (some RAM and encrypted disks).
-    let parent = std::fs::canonicalize(parent).or_else(|_| std::path::absolute(parent))?;
-    let part = parent.join(name);
-    let mut wide: Vec<_> = part.as_os_str().encode_wide().collect();
+fn open_new(at: &Path) -> io::Result<File> {
+    let mut wide: Vec<_> = at.as_os_str().encode_wide().collect();
     if wide.contains(&0) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -198,8 +214,8 @@ fn open_new(path: &Path) -> io::Result<File> {
     }
     wide.push(0);
 
-    #[cfg(test)]
-    if tests::DRIVE.get() == tests::Drive::RefusesTheOwner {
+    #[cfg(all(debug_assertions, any(test, feature = "fault-inject")))]
+    if drive::now().refuses() {
         return Err(io::Error::from_raw_os_error(ERROR_INVALID_OWNER as i32));
     }
     with_allowed(|sids| {
@@ -274,8 +290,8 @@ fn verify(file: &File, sids: [PSID; 3]) -> io::Result<()> {
             "the destination did not retain the file's own permissions",
         )
     };
-    #[cfg(test)]
-    if tests::DRIVE.get() == tests::Drive::ChangesTheList {
+    #[cfg(all(debug_assertions, any(test, feature = "fault-inject")))]
+    if drive::now().changes() {
         return Err(denied());
     }
     let (mut owner, mut dacl) = (null_mut(), null_mut());
@@ -328,23 +344,64 @@ fn verify(file: &File, sids: [PSID; 3]) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Write;
+/// Tests: what the drive does with the access of the files this thread makes.
+#[cfg(all(debug_assertions, any(test, feature = "fault-inject")))]
+pub mod drive {
+    use std::cell::Cell;
 
-    /// What the drive does with the access of the files of this thread's test.
-    #[derive(Debug, Clone, Copy, PartialEq)]
-    pub(super) enum Drive {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Drive {
         KeepsIt,
+        /// A server that keeps access lists, but refuses this one.
         RefusesTheOwner,
+        /// A server that keeps access lists, and changes this one.
         ChangesTheList,
+        /// FAT, where it refuses the access.
+        KeepsNoneAndRefuses,
+        /// FAT, where it leaves the access out.
+        KeepsNone,
     }
 
     thread_local! {
-        pub(super) static DRIVE: std::cell::Cell<Drive> =
-            const { std::cell::Cell::new(Drive::KeepsIt) };
+        static DRIVE: Cell<Drive> = const { Cell::new(Drive::KeepsIt) };
     }
+
+    /// Runs `f` with every drive being `drive` for this thread.
+    pub fn with<T>(drive: Drive, f: impl FnOnce() -> T) -> T {
+        struct Back(Drive);
+        impl Drop for Back {
+            fn drop(&mut self) {
+                DRIVE.set(self.0);
+            }
+        }
+        let _back = Back(DRIVE.replace(drive));
+        f()
+    }
+
+    pub(super) fn now() -> Drive {
+        DRIVE.get()
+    }
+
+    impl Drive {
+        pub(super) fn refuses(self) -> bool {
+            matches!(self, Self::RefusesTheOwner | Self::KeepsNoneAndRefuses)
+        }
+
+        pub(super) fn changes(self) -> bool {
+            matches!(self, Self::ChangesTheList | Self::KeepsNone)
+        }
+
+        pub(super) fn keeps_none(self) -> bool {
+            matches!(self, Self::KeepsNone | Self::KeepsNoneAndRefuses)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::drive::{Drive, with};
+    use super::*;
+    use std::io::Write;
 
     /// A server that keeps access lists, but not this one: what is sealed is
     /// written all the same, and keys in the clear are not. Neither touches a file
@@ -354,23 +411,47 @@ mod tests {
         for drive in [Drive::RefusesTheOwner, Drive::ChangesTheList] {
             let dir = dw_testutil::private_tempdir();
             let path = |name: &str| dir.path().join(name);
-            DRIVE.set(drive);
-            let mut sealed = crate::create_new_sealed(&path("sealed")).unwrap();
-            sealed.write_all(b"sealed").unwrap();
-            drop(sealed);
-            assert!(
-                crate::create_new_private(&path("clear")).is_err(),
-                "{drive:?}"
-            );
-            assert!(!path("clear").exists(), "{drive:?}");
-            std::fs::write(path("taken"), b"another's").unwrap();
-            for create in [crate::create_new_sealed, crate::create_new_private] {
-                let taken = create(&path("taken")).unwrap_err();
-                assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists, "{drive:?}");
-            }
-            DRIVE.set(Drive::KeepsIt);
+            with(drive, || {
+                let mut sealed = crate::create_new_sealed(&path("sealed")).unwrap();
+                sealed.write_all(b"sealed").unwrap();
+                drop(sealed);
+                assert!(
+                    crate::create_new_private(&path("clear")).is_err(),
+                    "{drive:?}"
+                );
+                assert!(!path("clear").exists(), "{drive:?}");
+                std::fs::write(path("taken"), b"another's").unwrap();
+                for create in [crate::create_new_sealed, crate::create_new_private] {
+                    let taken = create(&path("taken")).unwrap_err();
+                    assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists, "{drive:?}");
+                }
+            });
             assert_eq!(std::fs::read(path("taken")).unwrap(), b"another's");
             assert_eq!(std::fs::read(path("sealed")).unwrap(), b"sealed");
+        }
+    }
+
+    /// A drive that keeps no permissions at all, whether it refuses the access or
+    /// leaves it out: keys in the clear are written there, as the user chose it. What
+    /// the app saves by itself is not, and a name that is taken stays as it is.
+    #[test]
+    fn a_drive_without_permissions_gets_keys_in_the_clear() {
+        for drive in [Drive::KeepsNoneAndRefuses, Drive::KeepsNone] {
+            let dir = dw_testutil::private_tempdir();
+            let path = |name: &str| dir.path().join(name);
+            with(drive, || {
+                let mut clear = crate::create_new_private(&path("clear")).unwrap();
+                clear.write_all(b"clear").unwrap();
+                drop(clear);
+                let taken = crate::create_new_private(&path("clear")).unwrap_err();
+                assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists, "{drive:?}");
+                assert!(
+                    crate::create_new_owner_only(&path("own")).is_err(),
+                    "{drive:?}"
+                );
+            });
+            assert!(!path("own").exists(), "{drive:?}");
+            assert_eq!(std::fs::read(path("clear")).unwrap(), b"clear");
         }
     }
 

@@ -120,6 +120,40 @@ fn mode(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
+/// A server that keeps access lists, but not this one, gets no link in clear:
+/// keeping it fails, and nothing of it is left. Sealed, once there is a vault, it
+/// is kept there. So is one in clear on a drive that keeps no permissions at all.
+#[cfg(windows)]
+#[test]
+fn a_link_in_clear_is_kept_only_where_it_stays_the_users_alone() {
+    use dw_fs::drive::{Drive, with};
+    for drive in [Drive::RefusesTheOwner, Drive::ChangesTheList] {
+        let f = Fixture::new();
+        let v = f.open();
+        let stash = || v.stash_link(StashedLinkKind::Invitation, INVITE);
+        assert!(with(drive, stash).is_err(), "{drive:?}");
+        assert_eq!(f.disk_text(), "", "{drive:?}");
+        assert!(v.stashed_links().unwrap().is_empty(), "{drive:?}");
+
+        v.create(Some(b"pass")).unwrap();
+        let meta = with(drive, stash).unwrap();
+        assert!(!f.disk_text().contains("cPlantedSecretKey"), "{drive:?}");
+        assert_eq!(
+            take(&v, &meta.id),
+            Some((StashedLinkKind::Invitation, INVITE.to_owned())),
+            "{drive:?}"
+        );
+    }
+    for drive in [Drive::KeepsNoneAndRefuses, Drive::KeepsNone] {
+        let f = Fixture::new();
+        let v = f.open();
+        let meta = with(drive, || v.stash_link(StashedLinkKind::Invitation, INVITE)).unwrap();
+        assert_eq!(v.stashed_links().unwrap(), [meta], "{drive:?}");
+        v.create(Some(b"pass")).unwrap();
+        assert!(!f.disk_text().contains("cPlantedSecretKey"), "{drive:?}");
+    }
+}
+
 /// D6: before a vault exists a link is a plaintext entry, owner-only; the
 /// vault seals it when it is created (§2.9's move), under the same id.
 #[test]
