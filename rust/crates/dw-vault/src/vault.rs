@@ -1062,15 +1062,18 @@ impl Vault {
     /// from [`Self::file_copy`] under the same `writer` guard. For what must outlast
     /// a power cut before anyone is told of it: new keys, or a new way to open the
     /// vault ([`Self::write_or_undo`]). Where the old file can't be written back,
-    /// memory takes the new one if the same passphrase opens both. Otherwise it
-    /// keeps the old one, whose passphrase this session goes on with: the next
-    /// write is the undoing, and a restart opens whichever is there.
+    /// memory takes the new one if it is there and the same passphrase opens both.
+    /// Otherwise it keeps the old one, whose passphrase this session goes on with: the
+    /// next write is the undoing, also of a file that an earlier change left there, and
+    /// a restart opens whichever is there.
     fn persist_or_undo(&self, writer: &WriteGuard<'_>, next: VaultFile) -> Result<(), VaultError> {
         let before = self.file_copy(writer)?;
         let written = self.write_or_undo(&before, &next);
         if matches!(written, Err(VaultError::ChangeUnclear(_))) && before.slot_p == next.slot_p {
-            self.inner().in_doubt = Some(InDoubt::Written(Box::new(next)));
-            let _ = self.settle(writer);
+            if !matches!(&self.look(), Ok(Some(there)) if *there != next) {
+                self.inner().in_doubt = Some(InDoubt::Written(Box::new(next)));
+                let _ = self.settle(writer);
+            }
             return written;
         }
         written?;
@@ -5117,7 +5120,7 @@ mod tests {
     /// After a change whose undo failed, the new file is there while the session goes
     /// on with the old passphrase. Another change that does not land either is never
     /// said to have left everything as it was: it ends with the old file back, or as
-    /// unclear as the first.
+    /// unclear as the first. Windows, where each try more takes long, says so at once.
     #[test]
     fn a_change_after_an_unclear_one_says_what_is_on_disk() {
         use crate::fault::Fault::Move;
@@ -5144,17 +5147,68 @@ mod tests {
             for _ in 0..if undone { 3 } else { 6 } {
                 crate::fault::arm(&dir.path().join("vault"), Move);
             }
+            let undone = undone && !cfg!(windows);
             let next = match undone {
                 true => Change::Undone,
                 false => Change::Unclear { new_on_disk: true },
             };
             next.check(v.apply_passphrase_change(checked), "the next");
             assert_eq!(same_as_on_disk(&v, dir.path()), undone);
+            crate::fault::disarm(&dir.path().join("vault"));
             drop(v);
             let v = open_in(dir.path(), &store);
             v.unlock(if undone { old } else { second }, UnlockScope::Full)
                 .unwrap();
             assert!(v.has_wallet_secret(&[1; 32]));
+        }
+    }
+
+    /// After a change whose undo failed, its file is there and the session goes on with
+    /// the old passphrase. Adding keys that fails as well keeps no later write back: the
+    /// next one that goes through is in force, with the old passphrase.
+    #[test]
+    fn a_failed_addition_after_an_unclear_change_keeps_no_write_back() {
+        use crate::fault::Fault::Move;
+        let (old, new): (&[u8], &[u8]) = (b"old pw", b"brand new pw");
+        for starts_over in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let vault_dir = dir.path().join("vault");
+            let store = Arc::new(crate::MemoryOsStore::new());
+            let v = vault_with_wallet_in(dir.path(), &store, Some(old), 3);
+            if starts_over {
+                v.lock();
+            }
+            let (faults, change) = CHANGES[6];
+            for fault in faults {
+                crate::fault::arm(&vault_dir, *fault);
+            }
+            let why = format!("starts over: {starts_over}");
+            if starts_over {
+                change.check(v.start_over(new), &why);
+                // The unlock's own write would put the old file back.
+                crate::fault::arm(&vault_dir, Move);
+                v.unlock(old, UnlockScope::Full).expect(&why);
+                crate::fault::disarm(&vault_dir);
+                assert!(!same_as_on_disk(&v, dir.path()), "{why}");
+            } else {
+                change.check(v.change_passphrase(old, new), &why);
+            }
+            for _ in 0..6 {
+                crate::fault::arm(&vault_dir, Move);
+            }
+            assert!(v.store_wallet_secret(&[8; 32], &new_secret()).is_err());
+            crate::fault::disarm(&vault_dir);
+            assert!(!same_as_on_disk(&v, dir.path()), "{why}");
+            assert!(!v.has_wallet_secret(&[8; 32]), "{why}");
+
+            v.store_wallet_secret(&[9; 32], &new_secret()).expect(&why);
+            assert!(same_as_on_disk(&v, dir.path()), "{why}");
+            drop(v);
+            let v = open_in(dir.path(), &store);
+            assert!(v.unlock(new, UnlockScope::Full).is_err(), "{why}");
+            v.unlock(old, UnlockScope::Full).expect(&why);
+            assert!(v.has_wallet_secret(&[1; 32]), "{why}");
+            assert!(v.has_wallet_secret(&[9; 32]), "{why}");
         }
     }
 

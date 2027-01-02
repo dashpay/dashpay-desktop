@@ -4,8 +4,8 @@ import { authorize, fixtureUrl, openPaySection } from "./helpers";
 import { PAYEE as SECOND } from "./wallet";
 import { dashWalletHolds, landed, made, pick, REACHED } from "./sendFunds";
 
-// A payment the user abandoned can still confirm, so a new one to the same address or person warns of it, whichever
-// balance pays (EarlierPayment.tsx). One that spends a coin of the abandoned one can't go beside it, and warns of nothing.
+// A payment the user abandoned can still confirm, and so can one that the network has not answered: a new one to the same
+// address or person warns of it, whichever balance pays (EarlierPayment.tsx). One that spends a coin of the abandoned one can't go beside it, and warns of nothing.
 
 const PAYEE = "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf";
 const PAID = ["contact_pay", "platform_send", "unshield_to_core", "draft_broadcast", "shielded_send", "shield_payment", "send_route_start"];
@@ -218,6 +218,21 @@ test("one abandoned behind the form is warned of once the coins it could share a
   await estimate.evaluate((go) => go());
   await reviews(page);
   await expect(warning(page)).toContainText("may still go through");
+});
+
+test("the warning goes once the network answers, and Review goes on", async ({ page }) => {
+  await open(page);
+  await abandoned(page, {});
+  await toAddress(page, "0.01");
+  await reviews(page);
+  await expect(warning(page)).toBeVisible();
+  await abandoned(page);
+  await expect(warning(page)).toHaveCount(0);
+  expect(await made(page, PAID)).toEqual([]);
+  await reviews(page);
+  await expect(page.getByTestId("pay-confirm")).toBeVisible();
+  await confirms(page);
+  await expect(page.getByTestId("pay-result-sent")).toBeVisible();
 });
 
 // Send stays open, and the history changes behind it: a username's earlier payments are not looked at again for that.

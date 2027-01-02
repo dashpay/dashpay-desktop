@@ -32,6 +32,7 @@ import { useGiftSellers } from "../giftCards/sellers";
 import { GiftServicesSheet } from "../services/ServicesSheet";
 import { sellersRefused, setSellersRefused } from "../../services/agreed";
 import { useGiftCardsAutoOn } from "./giftAutoOn";
+import { useSearchOverMap } from "./searchOverMap";
 import { MapBox, mapSupported, type MapPoint } from "./map/MapBox";
 import { MerchantDetailView, MerchantPlaces, type GiftActions } from "./MerchantDetail";
 import {
@@ -88,6 +89,7 @@ export function SpendTab({
   const [chosen, setChosen] = useState<string | null>(null);
   const [mapBounds, setMapBounds] = useState<Bounds | null>(null);
   const [buying, setBuying] = useState<{ merchant: UnifiedMerchant; place: MerchantSummary | null; focused: ExploreLocation | null } | null>(null);
+  const search = useSearchOverMap(text, buying !== null);
   // Each start of a purchase is a fresh one, even for the merchant already open.
   const [buyRun, setBuyRun] = useState(0);
   const [unit] = useState(() => distanceUnit());
@@ -267,7 +269,7 @@ export function SpendTab({
   const header = (
     <div className="explore-controls">
       <div className="explore-search-row">
-        <SearchBox value={text} onChange={setText} label={t("explore.search.merchants")} testId="explore-search" />
+        <SearchBox value={text} onChange={setText} onTyping={search.onTyping} label={t("explore.search.merchants")} testId="explore-search" />
         <button type="button" className="explore-filter-button" data-testid="explore-filters" aria-haspopup="dialog" aria-label={t("explore.filters.open")} onClick={() => setFiltersOpen(true)}>
           <Glyph20>{EXPLORE_ICONS.filter}</Glyph20>
           <span>{t("explore.filters.open")}</span>
@@ -288,7 +290,7 @@ export function SpendTab({
         ))}
       </div>
       <LocationBar current={spot} place={scope !== "online"} area={activeBounds !== null} locating={locating || locatingPlace} count={counted} onChange={() => setPlaceOpen(true)} testId="explore-location" />
-      {catalog.on && compact && (
+      {catalog.on && compact && !(map ? search.searching : text.trim()) && (
         <ul className="ph-group" role="list">
           <li>
             <ActionOnPhone variant="tintedGray" icon="giftCard" data-testid="explore-my-cards" onClick={onMyCards}>
@@ -477,7 +479,7 @@ export function SpendTab({
     <div className={split ? "explore-split" : "explore-stack"}>
       <div className="explore-list-pane">
         {split ? header : map}
-        <div className={map && !split ? "explore-sheet" : "explore-sheet-off"}>
+        <div ref={search.sheet} className={map && !split ? "explore-sheet" : "explore-sheet-off"} data-searching={search.searching || undefined}>
           {split ? map : header}
           {body}
         </div>

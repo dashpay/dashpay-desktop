@@ -10530,16 +10530,19 @@ fn trezor_a_stopped_payment_leaves_its_coin_to_the_next_one() {
     // An earlier try of it may have reached the network.
     let (draft, payment) = signed(&[first, second]).unwrap();
     let third = abandoned(9_000);
-    let mark = |payment: &dw_psbt::PartiallySignedTransaction, to: Option<&'static str>| {
-        let key = format!("sent:{}", dw_psbt::extract(payment).unwrap().txid());
+    let mark = |payment: &dw_psbt::PartiallySignedTransaction, sent: bool| {
+        let tx = dw_psbt::extract(payment).unwrap();
+        let key = format!("sent:{}", tx.txid());
+        let coin = sent.then(|| tx.input[0].previous_output.to_string());
         let scope = device.to_string();
-        let set = (f.session).appdb_op(move |db| db.set_setting_durable(&scope, &key, to));
+        let set =
+            (f.session).appdb_op(move |db| db.set_setting_durable(&scope, &key, coin.as_deref()));
         f.engine.block_on(set).unwrap();
     };
-    mark(&payment, Some("1"));
+    mark(&payment, true);
     stops(&draft, payment.clone(), "shielded.earlier_open");
     assert_eq!(held(&payment), 1);
-    mark(&payment, None);
+    mark(&payment, false);
     f.session.spends.forget_wallet(&device);
 
     // That it is sent can't be stored: its coin goes back, unless an earlier
@@ -10559,7 +10562,7 @@ fn trezor_a_stopped_payment_leaves_its_coin_to_the_next_one() {
     let unstored = |sent_before: bool, stays: bool| {
         let (draft, payment) = signed(&[first, second, third]).unwrap();
         if sent_before {
-            mark(&payment, Some("1"));
+            mark(&payment, true);
         }
         refuse("INSERT", "NEW", refused);
         if stays {
@@ -10581,40 +10584,52 @@ fn trezor_a_stopped_payment_leaves_its_coin_to_the_next_one() {
     assert_eq!(unstored(false, true), 1);
 
     // What its coins are can't be read, before it is stored as sent.
-    let unread = |reads: &str, sent_before: bool| {
+    let unread = |passes: Option<usize>, sent_before: bool| {
         let (draft, payment) = signed(&[first, second, third]).unwrap();
         if sent_before {
-            mark(&payment, Some("1"));
+            mark(&payment, true);
         }
-        if reads == "coins" {
+        if let Some(passes) = passes {
+            let (of, before) = ("settings.read_senttx:", dw_appdb::fault::Stage::Before);
+            dw_appdb::fault::arm_after(&path, of, before, passes);
+        } else {
             let (scope, key) = (dw_appdb::GLOBAL_SCOPE, crate::coins::DUST_PROTECTION_KEY);
             db.execute(
                 "INSERT INTO settings_kv (scope, key, value) VALUES (?1, ?2, 'damaged')",
                 [scope, key],
             )
             .unwrap();
-        } else {
-            dw_appdb::fault::arm(
-                &path,
-                "settings.read_senttx:",
-                dw_appdb::fault::Stage::Before,
-            );
         }
         let sent = f.engine.block_on(draft.broadcast_psbt(payment.clone()));
-        assert!(
-            matches!(sent, Err(EngineError::Storage(_))),
-            "{reads}: {sent:?}"
-        );
+        use crate::platform::ContactError;
+        let by_the_payment = match &sent {
+            Err(EngineError::Storage(_)) => true,
+            // What looks for an earlier payment: the page says the same of it.
+            Err(EngineError::Contact(ContactError::Platform(e))) if e.code() == "storage" => false,
+            _ => panic!("{passes:?}: {sent:?}"),
+        };
         let damaged = "DELETE FROM settings_kv WHERE value = 'damaged' OR key LIKE 'sent%'";
         db.execute_batch(damaged).unwrap();
         let kept = held(&payment);
         f.session.spends.forget_wallet(&device);
-        kept
+        (by_the_payment, kept)
     };
-    for reads in ["coins", "payments"] {
-        assert_eq!(unread(reads, false), 0, "{reads}");
-        assert_eq!(unread(reads, true), 1, "{reads}");
+    assert_eq!(unread(None, false), (true, 0));
+    assert_eq!(unread(None, true), (true, 1));
+    // The sent payments are read for the look first, and then for the payment itself.
+    let (mut passes, mut by_the_payment) = (0, false);
+    while !by_the_payment {
+        let kept;
+        (by_the_payment, kept) = unread(Some(passes), false);
+        assert_eq!(kept, 0, "after {passes}");
+        assert_eq!(
+            unread(Some(passes), true),
+            (by_the_payment, 1),
+            "after {passes}"
+        );
+        passes += 1;
     }
+    assert!(passes > 1, "the look reads them too");
 
     let (draft, payment) = signed(&[first, second, third]).unwrap();
     f.engine.block_on(draft.broadcast_psbt(payment)).unwrap();
