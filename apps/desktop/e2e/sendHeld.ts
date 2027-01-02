@@ -126,20 +126,65 @@ export const pressesThroughChanges = (page: Page, id: string, ms: number) =>
     return { swallowed, counted, moves };
   }, { id, ms });
 
-/** Changes what is held, and presses `id` as a key and a screen reader do, without a finger. Returns what it reached. */
+/** Changes what is held, and presses `id` as a key and a screen reader do, without a finger. Returns which of them reached it. */
 export const pressWithoutFinger = (page: Page, id: string, withheld: number) =>
   page.evaluate(async ({ id, withheld }) => {
     const f = window.__dwFixture!;
     const w = f.world.wallets[0];
+    const el = () => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+    const before = el().getBoundingClientRect().top;
     w.summary = { ...w.summary, balances: { ...w.summary.balances!, withheld } };
     f.emit({ kind: "balances", network: f.world.launch.network.dirName, walletId: w.summary.walletId, balances: w.summary.balances });
     await new Promise((done) => setTimeout(done, 120));
-    const el = document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
-    let reached = 0;
-    const heard = () => void reached++;
-    document.addEventListener("click", heard);
-    el.click();
-    el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
-    document.removeEventListener("click", heard);
-    return reached;
+    const target = el();
+    // Heard, and kept from doing anything: the second press finds the screen as it is.
+    const reaches = (press: () => void) => {
+      let reached = false;
+      const heard = (e: Event) => {
+        reached = true;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      };
+      target.addEventListener("click", heard, { capture: true, once: true });
+      press();
+      target.removeEventListener("click", heard, true);
+      return reached;
+    };
+    return {
+      moved: Math.abs(target.getBoundingClientRect().top - before) >= 2,
+      key: reaches(() => target.click()),
+      reader: reaches(() => void target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }))),
+    };
   }, { id, withheld });
+
+/** Opens Send with `id`, and for `ms` from then on a finger presses every control there is, in every frame. Returns how many
+ * presses there were, and the controls that did not get theirs. */
+export const pressesAsSendOpens = (page: Page, id: string, ms: number) =>
+  page.evaluate(async ({ id, ms }) => {
+    const hold = (e: Event) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    const lost = new Set<string>();
+    let presses = 0;
+    document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!.click();
+    for (const start = performance.now(); performance.now() - start < ms; await new Promise(requestAnimationFrame)) {
+      for (const el of document.querySelectorAll<HTMLElement>(".pay-form button")) {
+        let reached = false;
+        const heard = (e: Event) => {
+          reached = true;
+          hold(e);
+        };
+        const init = { bubbles: true, cancelable: true, composed: true, pointerId: 1, isPrimary: true, button: 0 };
+        for (const type of ["pointerdown", "pointerup"]) el.addEventListener(type, hold, { capture: true, once: true });
+        el.addEventListener("click", heard, { capture: true, once: true });
+        for (const type of ["pointerdown", "pointerup"]) el.dispatchEvent(new PointerEvent(type, init));
+        el.dispatchEvent(new MouseEvent("click", { ...init, detail: 1 }));
+        for (const type of ["pointerdown", "pointerup"]) el.removeEventListener(type, hold, true);
+        el.removeEventListener("click", heard, true);
+        presses++;
+        if (!reached) lost.add(el.dataset.testid ?? el.textContent ?? "");
+      }
+    }
+    return { presses, lost: [...lost] };
+  }, { id, ms });

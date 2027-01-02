@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
 import { fixtureUrl, FUNCTIONAL_THEMES, sendFromDash, trackPageErrors } from "./helpers";
 import { dashWalletHolds } from "./sendFunds";
-import { HELD, holdsMore, placesOf, pressAsHeldChanges, pressesThroughChanges, pressWithoutFinger, setCore, shot, takesPresses } from "./sendHeld";
+import { HELD, holdsMore, placesOf, pressAsHeldChanges, pressesThroughChanges, pressesAsSendOpens, pressWithoutFinger, setCore, shot, takesPresses } from "./sendHeld";
 import { PAYEE } from "./wallet";
 
 // Part of the Dash wallet is held until its payment confirms: Send names it where it names what is pending, with
@@ -212,6 +212,14 @@ test("the first press while Send opens counts", async ({ page }) => {
   await expect(page.getByTestId("pay-contacts")).toHaveAttribute("aria-expanded", "true");
 });
 
+test("no press is lost while Send opens", async ({ page }) => {
+  await page.goto(fixtureUrl("pending-unproven", "light"));
+  await page.getByTestId("sidebar-pay").waitFor();
+  const { presses, lost } = await pressesAsSendOpens(page, "sidebar-pay", 1_500);
+  expect(presses).toBeGreaterThan(50);
+  expect(lost).toEqual([]);
+});
+
 test("changes in a row hold a moved button back for a moment at most", async ({ page }) => {
   await openTransfer(page);
   const presses = await pressesThroughChanges(page, "transfer-max", 4_000);
@@ -222,5 +230,5 @@ test("changes in a row hold a moved button back for a moment at most", async ({ 
 
 test("a key and a screen reader press a moved button at once", async ({ page }) => {
   await openTransfer(page);
-  expect(await pressWithoutFinger(page, "transfer-max", 0)).toBe(2);
+  expect(await pressWithoutFinger(page, "transfer-max", 0)).toEqual({ moved: true, key: true, reader: true });
 });

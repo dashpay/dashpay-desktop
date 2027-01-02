@@ -1,6 +1,6 @@
 import { sendFromDash } from "../helpers";
 import { LANGS } from "../languageFit";
-import { HELD, placesOf, pressAsHeldChanges, pressesThroughChanges, pressWithoutFinger, setCore, shot, takesPresses } from "../sendHeld";
+import { HELD, placesOf, pressAsHeldChanges, pressesThroughChanges, pressesAsSendOpens, pressWithoutFinger, setCore, shot, takesPresses } from "../sendHeld";
 import { expect, test, type Page } from "./base";
 import { PAYEE } from "../wallet";
 import { horizontalOverflow, openPhone, settle } from "./phone";
@@ -139,6 +139,15 @@ test("the first tap while Send opens counts", async ({ page }, info) => {
   await expect(page.getByTestId("pay-from-fold-sheet")).toBeVisible();
 });
 
+test("no tap is lost while Send opens", async ({ page }, info) => {
+  await openPhone(page, "pending-unproven", "light", "", info.project.name.startsWith("android") ? "android" : "ios");
+  await page.getByTestId("tab-money").tap();
+  await page.getByTestId("money-send").waitFor();
+  const { presses, lost } = await pressesAsSendOpens(page, "money-send", 1_500);
+  expect(presses).toBeGreaterThan(50);
+  expect(lost).toEqual([]);
+});
+
 const tooMuchFromDash = async (page: Page, project: string) => {
   await open(page, project);
   await sendFromDash(page);
@@ -156,6 +165,5 @@ test("changes in a row hold a moved button back for a moment at most", async ({ 
 
 test("a screen reader presses a moved button at once", async ({ page }, info) => {
   await tooMuchFromDash(page, info.project.name);
-  expect(await pressWithoutFinger(page, "pay-from-use-any", 0)).toBeGreaterThan(0);
-  await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "auto");
+  expect(await pressWithoutFinger(page, "pay-from-use-any", 0)).toEqual({ moved: true, key: true, reader: true });
 });
