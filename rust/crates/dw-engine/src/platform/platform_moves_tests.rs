@@ -5448,6 +5448,32 @@ fn a_quote_past_the_kept_ones_evicts_the_oldest() {
     assert_eq!(w.net.credits(them), DASH);
 }
 
+/// An approval whose send was taken stays that send's, however many others were taken
+/// since; a new process knows none. Mutants: keep the newest of the taken ones alone;
+/// forget it once its send is taken; keep it over a restart.
+#[test]
+fn a_taken_sends_approval_pays_nothing_else_after_many_others() {
+    let w = World::new();
+    w.net.fund(w.address(0), 5 * DASH);
+    let (_, to) = w.theirs(9);
+    let one = WithdrawAmount::Credits { credits: DASH };
+    let ops = &w.f.s.platform.send_ops;
+    let take = |grant: &str| {
+        let op = w.send_quote(one, &to).unwrap().operation;
+        ops.bind(&op, w.f.wallet, grant).unwrap();
+        ops.take(&op, w.f.wallet, grant).unwrap();
+    };
+    let first = w.f.grant(20 * DASH);
+    take(&first);
+    (0..=super::OPS_KEPT).for_each(|n| take(&format!("another {n}")));
+    let moves = |grant: &String| ops.admit(FlowKind::PlatformAddressMove, &[grant.clone()]);
+    assert!(!moves(&first));
+    assert!(ops.admit(FlowKind::PlatformAddressSend, &[first.clone()]));
+    assert!(moves(&w.f.grant(DASH)), "one issued for no send");
+    ops.reset();
+    assert!(moves(&first));
+}
+
 /// A send pays someone else, so only a fresh grant pays it, once:
 /// no lease (a move's, or a send flow's a caller holds), and no grant
 /// twice.

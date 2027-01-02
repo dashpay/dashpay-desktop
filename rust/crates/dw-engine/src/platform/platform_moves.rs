@@ -4692,7 +4692,7 @@ struct SendOp {
 /// a quoted send, kept on when that is sent or no longer kept: none pays anything
 /// else.
 #[derive(Debug, Default)]
-pub(crate) struct SendOps(Mutex<Vec<(String, SendOp)>>, Mutex<Vec<String>>);
+pub(crate) struct SendOps(Mutex<Vec<(String, SendOp)>>, Mutex<HashSet<String>>);
 
 const OPS_KEPT: usize = 256;
 
@@ -4707,7 +4707,7 @@ impl SendOps {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn bound(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
+    fn bound(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
         self.1.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -4749,7 +4749,7 @@ impl SendOps {
         grant: &str,
     ) -> Result<Option<String>, PlatformError> {
         self.with(id, wallet, |ops, at| {
-            self.bound().push(grant.to_owned());
+            self.bound().insert(grant.to_owned());
             Ok(ops[at].1.grant.replace(grant.to_owned()))
         })
     }
@@ -4757,7 +4757,11 @@ impl SendOps {
     /// Whether `flow` may redeem `grants`: none pays a quoted send it does not
     /// make.
     pub(crate) fn admit(&self, flow: FlowKind, grants: &[String]) -> bool {
-        flow == FlowKind::PlatformAddressSend || !self.bound().iter().any(|g| grants.contains(g))
+        if flow == FlowKind::PlatformAddressSend {
+            return true;
+        }
+        let bound = self.bound();
+        !grants.iter().any(|g| bound.contains(g))
     }
 
     /// Whether the quoted send `id` of `wallet` is a held send's retry;
@@ -4781,10 +4785,11 @@ impl SendOps {
         })
     }
 
-    /// A new process's registry: nothing quoted.
+    /// A new process's registry: nothing quoted, no grant issued for one.
     #[cfg(test)]
     pub(crate) fn reset(&self) {
         self.ops().clear();
+        self.bound().clear();
     }
 }
 
