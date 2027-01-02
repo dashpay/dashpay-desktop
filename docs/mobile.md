@@ -265,8 +265,8 @@ Tauri's config does not reach:
   only. After a launch tao's window is not key, and in the background the plugin
   ends editing (`snapshotBackground`), so until a touch a lock screen got none.
   `takeKeys` (`Keyboard.swift`) makes the window key and the web view first
-  responder as the launch screen goes and as the return's cover lifts. No
-  on-screen keyboard comes up, as no field gets the focus.
+  responder as the launch screen goes and as the return's cover lifts, but not
+  while a field has the focus: the on-screen keyboard would come back up.
 - **Paste.** WKWebView answers `navigator.clipboard.readText()` with the
   system Paste bubble; `device_info.capabilities.pasteText` says so on iOS.
 - **Launch.** The launch screen, the web view and its parent are
