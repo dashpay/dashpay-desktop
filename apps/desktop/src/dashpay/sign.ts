@@ -399,12 +399,37 @@ export class SignFlow extends Model {
 
   close() {
     if (this.#closed || !this.closable) return;
+    if (this.phase === "broadcastFailed") return void this.#closeUnsent();
+    void this.#dismiss().catch(() => null);
+    this.#end();
+  }
+
+  /** The signed bytes are kept until they are dropped, and hold up later changes: the sheet stays until then. */
+  async #closeUnsent(): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.changed();
+    try {
+      await this.#dismiss();
+      this.#end();
+    } catch (e) {
+      this.actionError = e;
+    } finally {
+      this.busy = false;
+      this.changed();
+    }
+  }
+
+  #dismiss() {
+    return this.api.appSignDismiss(this.#sentBy ?? this.walletId, this.linkId);
+  }
+
+  #end() {
     this.#closed = true;
     this.#loads++;
     this.#wait.clear();
     this.grants.cancel();
     signFlows.delete(this.linkId);
-    void this.api.appSignDismiss(this.#sentBy ?? this.walletId, this.linkId).catch(() => null);
     this.onClose();
   }
 }

@@ -978,6 +978,31 @@ fn a_reopened_request_belongs_to_the_next_approval() {
     assert_eq!(super::resendable(&inbox.connect, &id).err().unwrap().code_str(), "connect.answered");
 }
 
+/// A request whose signed bytes are kept is forgotten after they are: one whose bytes
+/// can't be dropped stays. Without a network open they are gone already. Mutant:
+/// forget the request first.
+#[test]
+fn a_closed_sign_request_goes_after_its_signed_bytes() {
+    let demo = crate::ipc_tests::Demo::new();
+    let state = demo.state();
+    let inbox = &state.shell.inbox;
+    let st = base64url_encode(&[1, 2, 3, 4]);
+    let uri = format!("dashpay://sign?v=2&n=t&exp=1800000000&st={st}");
+    let dismissed = || {
+        let LinkRoute::AppSign { link_id, .. } = take(inbox, &uri, LinkOrigin::Os) else {
+            panic!("a sign request");
+        };
+        inbox.sign.start(&link_id).unwrap();
+        let args = serde_json::json!({ "walletId": "11".repeat(32), "linkId": link_id });
+        (demo.call("app_sign_dismiss", args), inbox.sign.get(&link_id))
+    };
+    let (done, kept) = dismissed();
+    assert!(done.is_ok() && kept.is_none(), "{done:?}");
+    demo.open();
+    let (refused, kept) = dismissed();
+    assert!(refused.is_err() && kept.is_some(), "{refused:?}");
+}
+
 #[test]
 fn dashpay_sign_intake_enforces_origin_limits_and_return_link_rules() {
     let inbox = Inbox::default();

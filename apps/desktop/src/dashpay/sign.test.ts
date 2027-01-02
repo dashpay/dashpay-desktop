@@ -429,6 +429,24 @@ describe("SignFlow over fixture IPC", () => {
     for (const call of [retry, dismiss]) expect(call.mock.calls).toEqual([[FIXTURE_WALLET_ID, SIGN_LINKS.broadcastFailed]]);
   });
 
+  it("closes a request that could not be sent only once its signed bytes are dropped", async () => {
+    const { flow, isClosed } = await open("broadcastFailed");
+    const approving = flow.approve();
+    await new Promise((r) => setTimeout(r, 0));
+    await flow.grants.submit(FIXTURE_PASSPHRASE);
+    await approving;
+    const locked = err("vault.locked");
+    const dismiss = vi.spyOn(backend, "appSignDismiss").mockRejectedValueOnce(locked).mockResolvedValue(null);
+    flow.close();
+    flow.close();
+    await vi.waitFor(() => expect(flow.busy).toBe(false));
+    expect([flow.closed, flow.phase, flow.actionError]).toEqual([false, "broadcastFailed", locked]);
+    expect(dismiss).toHaveBeenCalledTimes(1);
+    expect(isClosed()).toBe(false);
+    flow.close();
+    await vi.waitFor(() => expect(isClosed()).toBe(true));
+  });
+
   it("queues incoming appConnect while appSign is active instead of preempting it", () => {
     ui.set({ appConnect: null, appConnectQueue: [], appSign: null, appSignQueue: [] });
     applyLink({ kind: "appSign", linkId: SIGN_LINKS.ok, returnsTo: SIGN_HOST });
