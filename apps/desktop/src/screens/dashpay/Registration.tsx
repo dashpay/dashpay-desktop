@@ -590,7 +590,7 @@ function CostLines({
       />
       {model?.shortfall && (
         <p className="registration-line registration-problem" data-testid="registration-shortfall">
-          {wiz.identityOnly && model.cost !== null ? t("dashpay.identityOnly.short", { amount: model.cost }) : model.shortfall}
+          {wiz.identityOnly && model.cost !== null && !read?.tooManyCoins ? t("dashpay.identityOnly.short", { amount: model.cost }) : model.shortfall}
         </p>
       )}
       {block !== null && (
