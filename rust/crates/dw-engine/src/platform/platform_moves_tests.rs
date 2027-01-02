@@ -5418,18 +5418,24 @@ fn another_wallet_cannot_use_an_operation() {
 
 /// The session keeps the newest quotes only: the one past them evicts the
 /// oldest, which then names nothing (`invalid_argument`, nothing issued or
-/// paid) and no newer quote, while the next oldest still pays.
+/// paid) and no newer quote, while the next oldest still pays. An approval of the
+/// evicted one pays nothing else. Mutant: forget it with its quote.
 #[test]
 fn a_quote_past_the_kept_ones_evicts_the_oldest() {
     let w = World::new();
     w.net.fund(w.address(0), 5 * DASH);
     let (them, to) = w.theirs(9);
     let one = WithdrawAmount::Credits { credits: DASH };
-    let quotes: Vec<_> = (0..=super::OPS_KEPT)
-        .map(|_| w.send_quote(one, &to).unwrap().operation)
-        .collect();
     let ops = &w.f.s.platform.send_ops;
+    let quote = || w.send_quote(one, &to).unwrap().operation;
+    let approved = w.f.grant(20 * DASH);
+    let first = quote();
+    ops.bind(&first, w.f.wallet, &approved).unwrap();
+    let quotes: Vec<_> = (std::iter::once(first))
+        .chain((0..super::OPS_KEPT).map(|_| quote()))
+        .collect();
     let (oldest, kept) = (&quotes[0], &quotes[1..]);
+    assert!(!ops.admit(FlowKind::PlatformAddressMove, &[approved]));
     assert!(kept.iter().all(|q| q != oldest));
     let e = ops.cap(oldest, w.f.wallet).unwrap_err();
     assert_eq!(e.code(), "invalid_argument", "{e}");

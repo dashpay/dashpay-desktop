@@ -56,6 +56,7 @@ describe("fixture Shielded spends bounded by one transition", () => {
     const over = await opGrant(String(10n * VALUE), paid(name, needing(7n)));
     await expect(spend(needing(7n), over.id)).rejects.toMatchObject({ code: SHIELDED_CODES.tooManyNotes });
     expect(fixture.world.pending.shielded!.balance).toBe(String(8n * VALUE));
+    expect(fixture.world.grants.find((g) => g.grant.id === over.id)?.used).toBe(false);
     const grant = await opGrant(String(10n * VALUE), paid(name, needing(6n)));
     await expect(spend(needing(6n), grant.id)).resolves.toMatchObject({ state: "done" });
   });

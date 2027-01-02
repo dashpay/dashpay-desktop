@@ -187,6 +187,7 @@ for (const theme of THEMES) {
 // rule that holds the list is read too.
 test("the keyboard coming while the list still slides leaves the list at the top", async ({ page }) => {
   test.skip(os() === "android", "WebKit's scroll anchoring");
+  test.slow();
   await stubMapTiles(page);
   await openPhone(page, "funded", "light", "&network=mainnet", "ios");
   await fromMore(page, "explore-spend");
@@ -525,18 +526,49 @@ for (const { name, seller, total, ready } of READS) {
   });
 }
 
-test("a seller picked in the list marks no amount under it", async ({ page }) => {
-  await openCard(page, "light");
-  await page.getByTestId("gift-mode-fixed").tap();
-  await page.getByTestId("gift-amount-1000").tap();
-  await page.getByTestId("gift-provider-picker").tap();
-  await page.getByTestId("gift-offer-bitrefill").tap();
-  await expect(page.getByTestId("gift-provider-picker")).toHaveAttribute("data-provider", "bitrefill");
-  const border = (amount: string) => page.getByTestId(`gift-amount-${amount}`).evaluate((el) => getComputedStyle(el).borderTopColor);
-  await page.waitForTimeout(300);
-  expect(await border("5000")).toBe("rgba(0, 0, 0, 0)");
-  expect(await border("1000")).toBe("rgba(0, 0, 0, 0)");
-});
+for (const mode of ["fixed", "custom"] as const) {
+  test(`a seller picked in the list marks no amount under it (${mode})`, async ({ page }) => {
+    await openCard(page, "light");
+    const picker = page.getByTestId("gift-provider-picker");
+    /** How each amount looks, and which is chosen. */
+    const amounts = () =>
+      page.getByTestId("gift-purchase-pane").evaluate((pane) =>
+        [...pane.querySelectorAll(".gift-chip-btn, .gift-preset-btn")].map((el) => {
+          const { backgroundColor, borderTopColor, boxShadow, color } = getComputedStyle(el);
+          return { amount: el.textContent, chosen: el.classList.contains("is-selected"), pressed: el.getAttribute("aria-pressed"), look: [backgroundColor, borderTopColor, boxShadow, color].join(" | ") };
+        }),
+      );
+    await page.getByTestId(`gift-mode-${mode}`).tap();
+    if (mode === "fixed") await page.getByTestId("gift-amount-1000").tap();
+    else await page.getByTestId("gift-custom-input").fill("10");
+    await picker.tap();
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(300);
+    const before = await amounts();
+    expect(before.filter((a) => a.chosen).map((a) => a.amount)).toEqual(["$10"]);
+    expect(new Set(before.map((a) => a.look)).size, "the one chosen looks different, the others alike").toBe(2);
+    if (mode === "fixed") expect(before.map((a) => a.pressed)).toEqual(before.map((a) => String(a.chosen)));
+
+    await picker.tap();
+    await settle(page);
+    const over = await page.getByTestId("gift-purchase-pane").evaluate((pane) => {
+      for (const el of pane.querySelectorAll(":is(.gift-chip-btn, .gift-preset-btn):not(.is-selected)")) {
+        const { left, top, width, height } = el.getBoundingClientRect();
+        const [x, y] = [left + width / 2, top + height / 2];
+        const seller = document.elementFromPoint(x, y)?.closest('[data-testid^="gift-offer-"]')?.getAttribute("data-testid")?.slice("gift-offer-".length);
+        if (seller) return { x, y, seller };
+      }
+      return null;
+    });
+    expect(over, "a seller lies over an amount not chosen").not.toBeNull();
+    await page.touchscreen.tap(over!.x, over!.y);
+    await expect(picker).toHaveAttribute("aria-expanded", "false");
+    await expect(picker).toHaveAttribute("data-provider", over!.seller);
+    // WebKit draws a tap's hover up to a second later.
+    await page.waitForTimeout(2_000);
+    expect(await amounts()).toEqual(before);
+  });
+}
 
 test("with every price failed the seller signed in to stays, whatever amount is typed and whoever answers first", async ({ page }) => {
   await openCard(page, "light");

@@ -19,6 +19,7 @@
 //! with the backup's birth height and name, then inserts its app.sqlite
 //! rows. Wallet state is rebuilt by the scan from the birth height.
 
+use std::collections::HashSet;
 use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::compat::{
-    TEMP_MARK, is_staging_name, move_new, publish_new_private, publish_written, replace_private,
+    TEMP_MARK, is_staging_name, move_new, publish_portable, publish_written, replace_private,
     stage_private,
 };
 use crate::events::unix_now;
@@ -224,6 +225,46 @@ fn to_json(v: &SqlValue) -> serde_json::Value {
 #[cfg(test)]
 pub(crate) static FAIL_STORED_WALLET_DELETE_IN: std::sync::Mutex<Vec<PathBuf>> =
     std::sync::Mutex::new(Vec::new());
+
+/// A backup holds no blocks, so an answer from it is asked about again until the payment is
+/// found in one or the network answers. A second step may have its answer in its route's
+/// entry alone, which stays: the route shows by it.
+fn answers_are_over(tables: &mut [TableRows]) {
+    use crate::platform::abandoned_payment::{ANSWERED_PREFIX, answer_over};
+    use crate::tx_actions::{SENT_PREFIX, SENT_TX_PREFIX};
+    for t in tables.iter_mut().filter(|t| t.table == "settings_kv") {
+        let at = |name: &str| t.columns.iter().position(|c| c == name);
+        let (Some(key), Some(value)) = (at("key"), at("value")) else {
+            continue;
+        };
+        for row in &mut t.rows {
+            if matches!(row.get(key), Some(SqlValue::Text(k)) if k.starts_with(ANSWERED_PREFIX))
+                && let Some(value) = row.get_mut(value)
+            {
+                *value = SqlValue::Text(answer_over(None));
+            }
+        }
+        let text = |row: &[SqlValue], at: usize| match row.get(at) {
+            Some(SqlValue::Text(text)) => Some(text.clone()),
+            _ => None,
+        };
+        let keys: HashSet<String> = t.rows.iter().filter_map(|row| text(row, key)).collect();
+        let has = |prefix: &str, txid: &str| keys.contains(&format!("{prefix}{txid}"));
+        let steps: Vec<_> = (t.rows.iter())
+            .filter_map(|row| {
+                let txid = crate::send::step_handed_over(&text(row, key)?, &text(row, value)?)?;
+                let sent = has(SENT_PREFIX, &txid) || has(SENT_TX_PREFIX, &txid);
+                (sent && !has(ANSWERED_PREFIX, &txid)).then(|| {
+                    let mut note = row.clone();
+                    note[key] = SqlValue::Text(format!("{ANSWERED_PREFIX}{txid}"));
+                    note[value] = SqlValue::Text(answer_over(None));
+                    note
+                })
+            })
+            .collect();
+        t.rows.extend(steps);
+    }
+}
 
 /// Drops the bidi formatting characters an older build let into a wallet name
 /// from a bundle's name rows (`wallets.name`, the custom-name setting), as
@@ -855,7 +896,7 @@ impl NetworkSession {
             let size_bytes = bytes.len() as u64;
             let path = dest.clone();
             tokio::task::spawn_blocking(move || {
-                publish_new_private(&path, &bytes, MANUAL_STAGING_TAG)
+                publish_portable(&path, &bytes, MANUAL_STAGING_TAG)
             })
             .await?
             .map_err(|e| BackupFailure::DestinationUnwritable(e.to_string()))?;
@@ -1063,6 +1104,7 @@ impl NetworkSession {
                     .for_each(|since| *since = SqlValue::Integer(0));
             }
         }
+        answers_are_over(&mut tables);
         strip_name_bidi_controls(&mut tables);
         let issued = bundled_issued(&tables, id)?;
         // Checked only: a restore scans no fewer addresses ahead than any
@@ -1506,11 +1548,24 @@ impl NetworkSession {
                 let today = |b: &WalletBackupBundle| opens_today(&vault, b);
                 let unwritable =
                     |e: std::io::Error| BackupFailure::DestinationUnwritable(e.to_string());
+                if bytes.len() as u64 > MAX_FILE_BYTES {
+                    return Err(unwritable(std::io::ErrorKind::FileTooLarge.into()).into());
+                }
                 let names: Vec<_> = automatic_names(&id, now).map(|name| d.join(name)).collect();
                 // From the last one there: a name that the clean-up freed would
                 // sort a newer backup before an older one.
-                let last = (names.iter()).rposition(|path| path.symlink_metadata().is_ok());
-                let names = names.into_iter().skip(last.unwrap_or(0));
+                let mut last = 0;
+                for (at, path) in names.iter().enumerate().rev() {
+                    match path.symlink_metadata() {
+                        Ok(_) => {
+                            last = at;
+                            break;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(unwritable(e).into()),
+                    }
+                }
+                let names = names.into_iter().skip(last);
                 let stands = |(header, bundle): &(BackupHeader, WalletBackupBundle)| {
                     !anew && header.automatic && today(bundle)
                 };
