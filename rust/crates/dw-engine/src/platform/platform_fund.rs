@@ -317,12 +317,9 @@ fn fewest_inputs(coins: &[u64], duffs: u64) -> usize {
 /// ([`locks::detect`] over [`FundLocks`]): the ones a fund lists, blocks on
 /// and resumes. `platform.unavailable` until the journal is read.
 async fn own_open(
-    session: &NetworkSession,
-    wallet: WalletId,
-    lib: &impl FundLib,
+    kind: &FundLocks<'_, impl FundLib>,
 ) -> Result<Vec<UnfinishedLock>, PlatformError> {
-    let kind = FundLocks::new(session, wallet, lib);
-    Ok((locks::detect(&kind).await?.into_iter())
+    Ok((locks::detect(kind).await?.into_iter())
         .filter(|l| l.origin == LockOrigin::ThisDevice)
         .collect())
 }
@@ -332,7 +329,8 @@ pub(crate) async fn pending(
     wallet: WalletId,
     lib: &impl FundLib,
 ) -> Result<Vec<PendingPlatformFund>, CreditsError> {
-    Ok((own_open(session, wallet, lib).await?.into_iter())
+    let kind = FundLocks::new(session, wallet, lib);
+    Ok((own_open(&kind).await?.into_iter())
         .map(|l| PendingPlatformFund {
             txid: l.txid,
             duffs: l.duffs,
@@ -405,12 +403,13 @@ async fn no_open_fund(
 ) -> Result<(), CreditsError> {
     // A lock of unknown consumption may never settle, and one too small or
     // unsupported can't be finished: each stays listed and blocks nothing
-    // (as a shield's).
-    match (own_open(session, wallet, lib).await?.into_iter()).find(|l| {
-        !matches!(
-            l.state,
-            UnfinishedState::Checking | UnfinishedState::TooSmall | UnfinishedState::Unsupported
-        )
+    // (as a shield's). Without the records a Checking one may be one that
+    // can still be finished.
+    let kind = FundLocks::new(session, wallet, lib);
+    match (own_open(&kind).await?.into_iter()).find(|l| match l.state {
+        UnfinishedState::Checking => kind.unread(),
+        UnfinishedState::TooSmall | UnfinishedState::Unsupported => false,
+        _ => true,
     }) {
         Some(open) => Err(CreditsError::FundPending { txid: open.txid }),
         None => Ok(()),
@@ -821,7 +820,8 @@ pub(crate) async fn resume(
         .map_err(|_| PlatformError::InvalidArgument {
             detail: "txid is not a hex txid".into(),
         })?;
-    let pending = (own_open(session, wallet, lib).await?.into_iter())
+    let kind = FundLocks::new(session, wallet, lib);
+    let pending = (own_open(&kind).await?.into_iter())
         .find(|l| l.txid == txid.to_string())
         .ok_or_else(|| PlatformError::InvalidArgument {
             detail: "no pending fund has that txid".into(),
