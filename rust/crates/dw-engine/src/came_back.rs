@@ -59,6 +59,14 @@ impl NetworkSession {
         Ok(Some(Left { spends, holds }))
     }
 
+    /// Around the registration of wallet `id`, with whether the app has any payment
+    /// of it: no spend of it starts until they are loaded, as in an open.
+    pub(crate) fn wait_for_payments(&self, id: WalletId, any: bool) {
+        if any || self.hub.wallet_state(&id).is_some() {
+            self.hub.update_wallet_state(id, |s| s.loading = any);
+        }
+    }
+
     /// Once wallet `id` is registered: holds the coins of those payments, before a
     /// block is matched for it.
     pub(crate) async fn hold_payments_left(
@@ -67,12 +75,19 @@ impl NetworkSession {
         id: WalletId,
         left: Left,
     ) {
+        #[cfg(test)]
+        let pause = self.hub.pause_claims.lock().unwrap().take();
+        #[cfg(test)]
+        if let Some(pause) = pause {
+            (pause.reached).store(true, std::sync::atomic::Ordering::SeqCst);
+            pause.release.notified().await;
+        }
         self.hub.note_dropped_holds(left.holds);
         self.apply_stored_spends(manager, id, left.spends).await;
     }
 
-    /// After that: lists those payments, and holds the contacts whose payment's
-    /// result isn't known, as an open does.
+    /// After that: lists those payments, holds the contacts whose payment's result
+    /// isn't known, and lets spends in, as an open does.
     pub(crate) async fn load_payments_left(
         self: &Arc<Self>,
         manager: &crate::session::Manager,
@@ -80,6 +95,7 @@ impl NetworkSession {
     ) {
         #[cfg(test)]
         if crate::keys::take_test_failure(&STOP_BEFORE_HISTORY_IN, self.data_dir()) {
+            self.hub.note_opened(id);
             return;
         }
         if let Err(e) = self.load_history_for(vec![id]).await {
@@ -92,5 +108,6 @@ impl NetworkSession {
         self.refresh_wallet_state(manager, id).await;
         self.load_identity_choices(id).await;
         self.load_payment_locks(id).await;
+        self.hub.note_opened(id);
     }
 }

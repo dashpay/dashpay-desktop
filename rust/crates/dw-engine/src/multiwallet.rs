@@ -988,6 +988,10 @@ impl NetworkSession {
                 }
             };
             let was_unloaded = this.hub.admit(id);
+            let any_left = left.is_some();
+            if any_left {
+                this.wait_for_payments(id, true);
+            }
             let in_flight = live.manager.platform_address_sync_arc().is_syncing();
             this.hub.restore.forget_wallet_checks(id, in_flight);
             let registered = async {
@@ -1027,12 +1031,12 @@ impl NetworkSession {
                 Ok(wallet) => wallet,
                 Err(e) => {
                     this.unadmit(&live.manager, id, was_unloaded).await;
+                    this.wait_for_payments(id, false);
                     return Err(e);
                 }
             };
             #[cfg(test)]
             this.hub.run_on_published(id);
-            let any_left = left.is_some();
             if let Some(left) = left {
                 this.hold_payments_left(&live.manager, id, left).await;
             }

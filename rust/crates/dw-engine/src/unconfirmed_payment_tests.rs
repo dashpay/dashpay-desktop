@@ -396,6 +396,55 @@ fn a_wallet_with_a_damaged_payment_row_comes_back() {
     }
 }
 
+/// Stores a payment of a coin of wallet `id` as sent, and returns what funded the
+/// coin, and the payment.
+fn paid_from(
+    engine: &Engine,
+    session: &Arc<NetworkSession>,
+    id: WalletId,
+) -> (Transaction, Transaction) {
+    use super::super::own_spend_disk_tests::{fresh_address, funding};
+    let address = fresh_address(engine, session, id);
+    let funded = funding(9, std::slice::from_ref(&address), COIN);
+    let coin = OutPoint::new(funded.txid(), 0);
+    let paid = crate::send::l1_address(FOREIGN, dashcore::Network::Regtest).unwrap();
+    let tx = super::super::spend_of(coin, vec![(paid.script_pubkey(), COIN / 2)]);
+    let own = vec![(coin, Some((COIN, address.to_string())))];
+    let sent = engine.block_on(session.store_sent(id, tx.clone(), own, false));
+    sent.unwrap().2.unwrap();
+    (funded, tx)
+}
+
+/// Two wallets restored in one session have their own payments each.
+#[test]
+fn each_restored_wallet_has_its_own_payments() {
+    let wallet = Wallet::new();
+    let (engine, session) = (&wallet.engine, wallet.session());
+    let tx = wallet.pay(&new(&[FOREIGN], 0), Handed::Maybe);
+    let other = super::super::own_spend_disk_tests::second_wallet(engine, &session);
+    let (_, others) = paid_from(engine, &session, other);
+    let file = wallet._dir.path().join("other.dwbackup");
+    let saved = session.backup_wallet(other, file.clone(), Wallet::secret());
+    engine.block_on(saved).unwrap();
+    wallet.is_gone(Back::File);
+    let wipe = (session.vault())
+        .authorize(GrantPurpose::Wipe, Some(&other.0), Credential::None)
+        .unwrap();
+    engine
+        .block_on(session.remove_wallet(other, wipe.id))
+        .unwrap();
+    wallet.is_back(Back::File).unwrap();
+    engine
+        .block_on(session.restore_backup(file, Wallet::secret()))
+        .unwrap();
+    for (id, own) in [(wallet.id, &tx), (other, &others)] {
+        let listed: Vec<_> = (rows(engine, &session, id).into_iter())
+            .map(|row| row.0)
+            .collect();
+        assert_eq!(listed, [own.txid().to_string()]);
+    }
+}
+
 /// So it is for an account of a hardware wallet, which has no keys here: its key is
 /// added again while the app has a payment of it.
 #[test]
@@ -411,14 +460,7 @@ fn a_payment_is_known_at_once_when_a_wallet_without_keys_comes_back() {
         engine.block_on(added).unwrap()
     };
     let id = add();
-    let address = super::super::own_spend_disk_tests::fresh_address(engine, &wallet.session(), id);
-    let funded = super::super::own_spend_disk_tests::funding(9, &[address.clone()], COIN);
-    let coin = OutPoint::new(funded.txid(), 0);
-    let paid = crate::send::l1_address(FOREIGN, dashcore::Network::Regtest).unwrap();
-    let tx = super::super::spend_of(coin, vec![(paid.script_pubkey(), COIN / 2)]);
-    let own = vec![(coin, Some((COIN, address.to_string())))];
-    let sent = engine.block_on(wallet.session().store_sent(id, tx.clone(), own, false));
-    sent.unwrap().2.unwrap();
+    let (funded, tx) = paid_from(engine, &wallet.session(), id);
 
     let session = wallet.session.take().unwrap();
     let persister = Arc::clone(&session.live().unwrap().persister);
@@ -436,6 +478,98 @@ fn a_payment_is_known_at_once_when_a_wallet_without_keys_comes_back() {
     session.hub.settle_rereads();
     assert!(listed(), "scanned");
     assert_eq!(balances(&session, id).total, 0, "its coin is spent");
+}
+
+/// From its registration until its payments are loaded the wallet sends nothing,
+/// though a block with its coins comes in between.
+#[test]
+fn nothing_is_sent_before_the_payments_of_a_wallet_that_came_back_are_known() {
+    for back in [Back::File, Back::Phrase] {
+        let wallet = Wallet::new();
+        let tx = wallet.pay(&new(&[FOREIGN], 0), Handed::Maybe);
+        wallet.is_gone(back);
+        let session = wallet.session();
+        let pause = Arc::new(crate::coins::TestPause::default());
+        *session.hub.pause_claims.lock().unwrap() = Some(Arc::clone(&pause));
+        let file = wallet.backup();
+        let (s, id) = (wallet.session(), wallet.id);
+        let coming = session.rt.spawn(async move {
+            match back {
+                Back::File => s.restore_backup(file, Wallet::secret()).await.map(drop),
+                Back::Phrase => {
+                    let options = crate::ImportOptions {
+                        birth_height: Some(BIRTH),
+                        ..Default::default()
+                    };
+                    let phrase = Zeroizing::new(PHRASE.to_vec());
+                    let imported = s.import_wallet(phrase, Default::default(), options);
+                    imported.await.map(drop)
+                }
+            }
+        });
+        eventually("the registration", || {
+            pause.reached.load(std::sync::atomic::Ordering::SeqCst)
+        });
+        wallet.scan();
+        for coin in wallet.coins {
+            assert!(!spendable(&wallet.engine, &session, id, coin), "{back:?}");
+        }
+        for source in [
+            CoinSource::Any,
+            CoinSource::Outpoints(wallet.coins.to_vec()),
+        ] {
+            let most = session.max_spendable(id, source, FeeMode::PerKb(1_000));
+            let most = wallet.engine.block_on(most);
+            assert!(most.is_err(), "{back:?}: {most:?}");
+        }
+        pause.release.notify_one();
+        wallet.engine.block_on(coming).unwrap().unwrap();
+        wallet.assert_waits(&tx, &format!("{back:?}, once they are known"));
+    }
+}
+
+/// A payment that a block took meanwhile is confirmed by the scan, and holds
+/// nothing and nobody.
+#[test]
+fn a_payment_mined_before_its_wallet_comes_back_is_confirmed_by_the_scan() {
+    for back in [Back::File, Back::Phrase] {
+        let wallet = Wallet::new();
+        let tx = wallet.pay(&new(&[FOREIGN], 0), Handed::Maybe);
+        wallet.lock_contact(&tx);
+        wallet.is_gone(back);
+        wallet.in_the_next_block(&tx);
+        wallet.tip.set(wallet.tip.get() + 3);
+        wallet.is_back(back).unwrap();
+        assert_eq!(wallet.row(&tx), Some(Unconfirmed), "{back:?}: not scanned");
+        for started in [false, true] {
+            let case = format!("{back:?}, started again {started}");
+            if started {
+                wallet.restart();
+            } else {
+                wallet.scan();
+            }
+            assert_eq!(wallet.row(&tx), Some(Confirming), "{case}");
+            assert!(!wallet.waits(), "{case}");
+            let change = wallet.own_change(&tx);
+            wallet.assert_free_but(&[&tx], change, &case);
+        }
+    }
+}
+
+/// Once the network repeats the payment its change is pending, as after a start.
+#[test]
+fn the_change_of_a_payment_is_pending_when_its_wallet_comes_back() {
+    for back in [Back::File, Back::Phrase] {
+        let wallet = Wallet::new();
+        let tx = wallet.pay(&new(&[FOREIGN], 0), Handed::Maybe);
+        wallet.comes(back);
+        wallet.scan();
+        wallet.hears(&tx);
+        let expected = (2 * COIN + wallet.own_change(&tx), 2 * COIN);
+        assert_eq!(figures(&wallet), expected, "{back:?}: heard");
+        wallet.start_again();
+        assert_eq!(figures(&wallet), expected, "{back:?}: started again");
+    }
 }
 
 /// Its coin is held from the registration on, before its history is read.

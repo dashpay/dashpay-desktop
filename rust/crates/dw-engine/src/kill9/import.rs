@@ -3,7 +3,8 @@
 //! `import_secret_locked`: once its rows are stored, once its seed is
 //! stored, and once its wallet is registered. After the relaunch the wallet
 //! opens and is either fully there or not listed; running the operation
-//! again then leaves one wallet with its seed and the backup's coin lock.
+//! again then leaves one wallet with its seed, the backup's coin lock, and the
+//! payment that no block had when the backup was made.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -32,6 +33,24 @@ fn import(engine: &Engine, session: &Arc<NetworkSession>) -> Result<WalletId, En
             ..Default::default()
         },
     ))
+}
+
+/// A payment the backup's wallet sent.
+fn sent() -> dashcore::Transaction {
+    let coin = dashcore::OutPoint::new(TXID.parse().unwrap(), 4);
+    dashcore::Transaction {
+        version: 2,
+        lock_time: 0,
+        input: vec![dashcore::TxIn {
+            previous_output: coin,
+            ..Default::default()
+        }],
+        output: vec![dashcore::TxOut {
+            value: 1_000,
+            script_pubkey: dashcore::ScriptBuf::new(),
+        }],
+        special_transaction_payload: None,
+    }
 }
 
 fn backup_file(root: &Path) -> std::path::PathBuf {
@@ -94,6 +113,9 @@ fn restore_child() {
         engine
             .block_on(session.appdb_op(move |db| db.lock_manual(&scope, TXID, 3, 7)))
             .unwrap();
+        let own = vec![(sent().input[0].previous_output, None)];
+        let stored = engine.block_on(session.store_sent(id, sent(), own, false));
+        stored.unwrap().2.unwrap();
         engine
             .block_on(session.backup_wallet(id, backup_file(&root), None))
             .unwrap();
@@ -150,6 +172,10 @@ fn killed_at(child: &str, row: &str, point: &str) {
         IMPORT_ROW => vec![],
         _ => vec![(TXID.to_string(), 3)],
     };
+    let has_payment = |session: &NetworkSession| {
+        let listed = session.hub.history.get(&id, &sent().txid()).is_some();
+        assert_eq!(listed, row == RESTORE_ROW, "the payment on its way");
+    };
     let (engine, session) = kill9::engine_at(root, PASS, true);
     assert_eq!(locks(&engine, &session, id), lock, "stored before the seed");
     if point == IMPORT_REGISTER {
@@ -164,10 +190,12 @@ fn killed_at(child: &str, row: &str, point: &str) {
         assert_eq!(run(&engine, &session).unwrap(), id);
         assert_eq!(listed(&session), vec![id]);
     }
+    has_payment(&session);
     kill9::close(engine);
 
     let (engine, session) = kill9::engine_at(root, PASS, true);
     assert_eq!(listed(&session), vec![id]);
+    has_payment(&session);
     assert_eq!(locks(&engine, &session, id), lock);
     let again = run(&engine, &session);
     assert!(
