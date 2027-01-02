@@ -449,11 +449,9 @@ fn a_recovery_and_an_added_account_take_turns() {
     let words = |w: &str| Zeroizing::new(w.as_bytes().to_vec());
     let held = fx.engine.block_on(fx.s.wallet_lifecycle.hold());
     let s = Arc::clone(&fx.s);
-    let recovery = fx.engine.block_on(async {
-        tokio::spawn(async move {
-            s.recover_vault(other.0, words(LEGAL), words(""), words("new"))
-                .await
-        })
+    let recovery = fx.s.rt.spawn(async move {
+        s.recover_vault(other.0, words(LEGAL), words(""), words("new"))
+            .await
     });
     kill9::eventually("the recovery waits", || fx.s.wallet_lifecycle.waiting() > 0);
     assert!(fx.s.vault().has_wallet_mnemonic(&wallet.0));
