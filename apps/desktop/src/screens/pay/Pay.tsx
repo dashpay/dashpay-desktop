@@ -1564,10 +1564,14 @@ export function Pay({
   // its footer says only the rest (a wallet that cannot swap, a price or a quote not there).
   // Nor is what waits for Shielded a refusal of the amount.
   const externalWaits = externalRefusal?.why === "syncing";
+  // What it says under the card, where the window has its Available line: how much can go now and where the rest is.
+  const externalShort = externalRefusal?.why === "short" && externalFunds.choice !== "shielded"
+    ? heldShort(t("pay.error.exceedsBalance"), { asked: externalAmount.duffs!, most: externalFunds.available, parts: coreGapParts }, money) : null;
+  const externalHint = externalRefusal?.text ?? externalShort;
   const externalLine = externalAmount.line
     ?? (externalRefusal === null || externalWaits ? null
       : externalRefusal.why === "confirming" ? pendingLine(pendingCore, money)
-      : { line: t("pay.amountLine.moreThanCanSend"), ...(externalRefusal.text !== null && { hint: externalRefusal.text }) });
+      : { line: t("pay.amountLine.moreThanCanSend"), ...(externalHint !== null && { hint: externalHint }) });
   const phoneForm = compact && shown.phone;
   const externalQuiet = phoneForm && externalHold === null && !externalWaits && (externalLine !== null || externalAmount.shownError === null);
   const externalHeld = (duffs: number) => (discreet ? null : shown.briefWithUnit(duffs));

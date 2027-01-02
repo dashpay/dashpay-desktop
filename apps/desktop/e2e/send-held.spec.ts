@@ -92,6 +92,37 @@ test("a payment request the Dash wallet can't pay now says where the rest is", a
   await expect(page.getByTestId("pay-request-review")).toBeDisabled();
 });
 
+// The figure is what Max sends, with its fee taken out of it: typed, it needs the fee on top.
+test("exactly what can go now, typed, is refused for the fee and not with the same sentence again", async ({ page }) => {
+  await openSend(page);
+  await setCore(page, { unconfirmed: 0 });
+  await sendFromDash(page);
+  const footer = page.locator(".pay-footer");
+  await page.getByTestId("pay-amount").fill("30.19698288");
+  await expect(footer).toContainText("You can send up to 30.19698287 tDASH now. The rest: 0.7499 tDASH held.");
+  for (const amount of ["30.19698287", "30.19698286"]) {
+    await page.getByTestId("pay-amount").fill(amount);
+    await expect(footer).toContainText(/^The total exceeds your balance when the 0[.]000\d* tDASH transaction fee is included[.]/);
+    await expect(footer).not.toContainText("up to");
+  }
+  await page.getByTestId("pay-max").click();
+  await expect(page.getByTestId("pay-amount")).toHaveValue("30.19698287");
+  await expect(page.getByTestId("pay-continue")).toBeEnabled();
+});
+
+test("a payment request of exactly what can go now is refused for the fee", async ({ page }) => {
+  await page.goto(fixtureUrl("funded", "light"));
+  await page.getByTestId("hero").waitFor();
+  await dashWalletHolds(page, 15_000_000);
+  await setCore(page, { confirmed: 15_000_000, unconfirmed: 0, withheld: 50_000_000 });
+  await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "openUri" }));
+  await page.getByTestId("open-uri-input").fill("dash:?r=https://shop.example/pr/1042");
+  await page.getByTestId("open-uri-open").click();
+  await page.getByTestId("pay-from-core").click();
+  await expect(page.getByTestId("pay-request")).toContainText(/The total exceeds your balance when the 0[.]000\d* tDASH transaction fee is included[.]/);
+  await expect(page.getByTestId("pay-request")).not.toContainText("up to");
+});
+
 test("Swap and a payment to another coin name it in their Available line", async ({ page }) => {
   await page.goto(fixtureUrl("funded", "light", "&network=mainnet"));
   await page.getByTestId("hero").waitFor();

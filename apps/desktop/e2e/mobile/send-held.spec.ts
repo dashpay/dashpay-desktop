@@ -1,6 +1,6 @@
 import { sendFromDash } from "../helpers";
 import { LANGS } from "../languageFit";
-import { HELD, placesOf, pressAsHeldChanges, pressesThroughChanges, pressesAsSendOpens, pressWithoutFinger, setCore, shot, takesPresses } from "../sendHeld";
+import { HELD, placesOf, pressAsHeldChanges, pressesThroughChanges, pressesAsSendOpens, pressWithoutFinger, setCore, shot, takesPresses, tapsAsFromGrows } from "../sendHeld";
 import { expect, test, type Page } from "./base";
 import { PAYEE } from "../wallet";
 import { horizontalOverflow, openPhone, settle } from "./phone";
@@ -116,6 +116,89 @@ test("Use any balance takes no press while the held part's sentence moves it, an
   await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "core");
   await takesPresses(page, "pay-from-use-any");
 });
+
+test("a tap where Options was, as From grows over it, opens neither, and one on From itself opens it", async ({ page }, info) => {
+  await open(page, info.project.name);
+  await sendFromDash(page);
+  await type(page, "1");
+  await page.evaluate(() => window.__dwFixture!.setLanguage("ru"));
+  await expect(page.locator("html")).toHaveAttribute("lang", "ru");
+  await setCore(page, { withheld: 0 });
+  await expect(caption(page)).not.toContainText("7499");
+  await settle(page);
+  expect(await tapsAsFromGrows(page, 74_999_774)).toEqual({ grew: true, strip: { on: "pay-from-fold", reached: false }, itself: { on: "pay-from-fold", reached: true } });
+});
+
+test("exactly what can go now, typed, is refused for the fee and not with the same sentence again", async ({ page }, info) => {
+  await open(page, info.project.name);
+  await setCore(page, { unconfirmed: 0 });
+  await sendFromDash(page);
+  await type(page, "30.19698288");
+  await expect(notice(page)).toHaveText("You can send up to 30.19698287 tDASH now. The rest: 0.7499 held.");
+  await type(page, "30.19698287");
+  await expect(page.locator(".pay-amount-row .field-error")).toHaveText(/^Not enough .*fee/i);
+  await expect(page.locator(".pay-form")).not.toContainText("up to");
+});
+
+test("an amount too much for another coin's address says where the rest is", async ({ page }, info) => {
+  await openPhone(page, "funded", "light", "&network=mainnet", info.project.name.startsWith("android") ? "android" : "ios");
+  await setCore(page, { withheld: 50_000_000 });
+  await page.getByTestId("tab-money").tap();
+  await page.getByTestId("money-send").tap();
+  await page.getByTestId("pay-address").fill("0x52908400098527886E0F7030069857D2E4169EE7");
+  await expect(page.getByTestId("pay-recipient-kind")).toHaveText("Ethereum / EVM address");
+  await type(page, "99");
+  await expect(page.locator(".pay-amount-row .field-error")).toHaveText("More than you can send");
+  await expect(notice(page)).toHaveText(/^You can send up to 31[.]4\d* DASH now[.] The rest: 0[.]20 pending · 0[.]50 held[.]$/);
+  await page.getByTestId("pay-from-fold").tap();
+  await page.getByTestId("pay-from-shielded").tap();
+  await expect(notice(page)).toBeHidden();
+  await setCore(page, { withheld: 0 });
+  await page.getByTestId("pay-from-fold").tap();
+  await page.getByTestId("pay-from-auto").tap();
+  await expect(page.locator(".pay-amount-row .field-error")).toHaveText("More than you can send");
+  await expect(notice(page), "with nothing held, as before").toBeHidden();
+  expect(await horizontalOverflow(page)).toEqual([]);
+});
+
+for (const scale of ["1", "1.3", "1.6"])
+  test(`for another coin's address nothing moves as the sentence comes, and it is whole in every language: 360×740 at text size ${scale}`, async ({ page }, info) => {
+    test.slow();
+    await page.setViewportSize({ width: 360, height: 740 });
+    await openPhone(page, "funded", "light", `&network=mainnet&textScale=${scale}`, info.project.name.startsWith("android") ? "android" : "ios");
+    await setCore(page, { withheld: 0 });
+    await page.getByTestId("tab-money").tap();
+    await page.getByTestId("money-send").tap();
+    await page.getByTestId("pay-address").fill("0x52908400098527886E0F7030069857D2E4169EE7");
+    await page.getByTestId("pay-recipient-kind").waitFor();
+    for (const lang of ["en", ...LANGS]) {
+      await page.evaluate((tag) => window.__dwFixture!.setLanguage(tag), lang);
+      await expect(page.locator("html")).toHaveAttribute("lang", lang);
+      await type(page, "99");
+      await expect(notice(page)).toBeHidden();
+      const at = () => placesOf(page, ["pay-amount", "pay-max", "pay-from-fold", "pay-external-evm-select", "pay-external-receive", "pay-continue-dex"]);
+      const before = await at();
+      expect(Object.values(before), lang).not.toContain(null);
+      const wide = await horizontalOverflow(page);
+      await setCore(page, { withheld: 50_000_000 });
+      await expect(notice(page)).toBeVisible();
+      await settle(page);
+      expect(await at(), `${lang}: it comes`).toEqual(before);
+      // What is under the button's bar can be scrolled to, and no word is cut.
+      const end = () => notice(page).evaluate((e, to) => { for (let p: Element | null = e; p; p = p.parentElement) p.scrollTop = to; }, 1e6);
+      if (["en", "ru"].includes(lang)) await shot(page, `${info.project.name}-other-coin-${scale}-${lang}`);
+      await end();
+      const over = await notice(page).evaluate((e) => ({ cut: e.scrollWidth - e.clientWidth > 1 || e.scrollHeight - e.clientHeight > 1, covered: document.elementFromPoint(e.getBoundingClientRect().left + 2, e.getBoundingClientRect().bottom - 3)?.closest("[data-testid]")?.getAttribute("data-testid") }));
+      expect(over, `${lang}: ${await notice(page).innerText()}`).toEqual({ cut: false, covered: "pay-amount-notice" });
+      expect(await horizontalOverflow(page), `${lang}: it makes nothing wider`).toEqual(wide);
+      if (["en", "ru"].includes(lang)) await shot(page, `${info.project.name}-other-coin-${scale}-${lang}-end`);
+      await notice(page).evaluate((e) => { for (let p: Element | null = e; p; p = p.parentElement) p.scrollTop = 0; });
+      await setCore(page, { withheld: 0 });
+      await expect(notice(page)).toBeHidden();
+      await settle(page);
+      expect(await at(), `${lang}: it goes`).toEqual(before);
+    }
+  });
 
 test("on Transfer what the held part moves takes no press just then", async ({ page }, info) => {
   await openPhone(page, "pending-unproven", "light", "", info.project.name.startsWith("android") ? "android" : "ios");

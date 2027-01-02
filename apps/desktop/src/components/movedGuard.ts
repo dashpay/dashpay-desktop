@@ -1,6 +1,7 @@
 // A figure that comes or goes late can move what is under it: a press aimed at where a button was lands on another one,
-// or on nothing it was meant for. For a moment what moved takes no press. What stays where it is takes every press as
-// before. So does a control that a key or a screen reader presses: they go by the control, not by where it is.
+// or on nothing it was meant for. For a moment a control takes a press only where it was before too. What stays where it
+// is takes every press as before. So does a control that a key or a screen reader presses: they go by the control, not by
+// where it is.
 
 import { Component } from "react";
 import { ARM_MS } from "./arm";
@@ -12,19 +13,27 @@ const CONTROLS = "button, a, label, summary, [role='button'], input[type='checkb
 export const LONGEST_MS = 1_200;
 /** A finger's click comes this soon after it lifts (ms), or not at all. */
 const CLICK_MS = 700;
+/** The same for a click that doesn't say whose it is (WebKit's): a screen reader's press takes longer than this to come. */
+const UNNAMED_MS = 250;
 /** Less than this (px) moves nothing out from under a finger. */
 const STILL = 2;
+/** A click this near to where a finger lifted (px) can be that finger's. */
+const NEAR = 10;
 
-type Place = Pick<DOMRect, "top" | "left">;
-type Press = { control: Element | null; dropped: boolean; /** The changes there had been as it began. */ changes: number; liftedAt?: number };
+type Place = Pick<DOMRect, "top" | "left" | "right" | "bottom">;
+type Lift = { at: number; x: number; y: number };
+type Press = { control: Element | null; dropped: boolean; /** The changes there had been as it began. */ changes: number; lifted?: Lift };
 
 const controlOf = (target: EventTarget | null): Element | null => (target as Element | null)?.closest?.(CONTROLS) ?? null;
 const placeOf = (e: Element): Place => e.getBoundingClientRect();
+const holds = (place: Place, x: number, y: number) => x >= place.left && x < place.right && y >= place.top && y < place.bottom;
+const same = (a: Place, b: Place) => (["top", "left", "right", "bottom"] as const).every((side) => Math.abs(a[side] - b[side]) < STILL);
+const both = (a: Place, b: Place): Place => ({ top: Math.max(a.top, b.top), left: Math.max(a.left, b.left), right: Math.min(a.right, b.right), bottom: Math.min(a.bottom, b.bottom) });
 const allOf = (doc: Document) => [...doc.querySelectorAll(CONTROLS)];
 
 /** Hears the presses in `doc` until `end`. `before` is called ahead of a change being drawn, `changed` right after. */
 export function movedGuard(doc: Document, now = () => performance.now()) {
-  /** Where each control was before the change; `null`: it came with it. */
+  /** What each control covered before the change, and through the ones before it in a row; `null`: it came with one. */
   const was = new Map<Element, Place | null>();
   const presses = new Map<number, Press>();
   let lifted: number | null = null;
@@ -33,11 +42,11 @@ export function movedGuard(doc: Document, now = () => performance.now()) {
   let last = -Infinity;
   let changes = 0;
 
-  const moved = (control: Element): boolean => {
+  /** Whether the change brought `control` under a finger at `x`, `y`. */
+  const moved = (control: Element, x: number, y: number): boolean => {
     if (now() >= until || !was.has(control)) return false;
     const from = was.get(control)!;
-    const at = placeOf(control);
-    return from === null || Math.abs(at.top - from.top) >= STILL || Math.abs(at.left - from.left) >= STILL;
+    return from === null || !(same(from, placeOf(control)) || holds(from, x, y));
   };
   const drop = (e: Event) => {
     e.preventDefault();
@@ -45,24 +54,30 @@ export function movedGuard(doc: Document, now = () => performance.now()) {
   };
   const down = (e: PointerEvent) => {
     const control = controlOf(e.target);
-    const dropped = control !== null && moved(control);
+    const dropped = control !== null && moved(control, e.clientX, e.clientY);
     presses.set(e.pointerId, { control, dropped, changes });
     if (dropped) drop(e);
   };
   const up = (e: PointerEvent) => {
     lifted = e.pointerId;
     const press = presses.get(e.pointerId);
-    if (press) press.liftedAt = now();
+    if (press) press.lifted = { at: now(), x: e.clientX, y: e.clientY };
   };
   const cancel = (e: PointerEvent) => void presses.delete(e.pointerId);
   const click = (e: MouseEvent) => {
     if (e.detail === 0) return;
-    const id = presses.has((e as PointerEvent).pointerId) ? (e as PointerEvent).pointerId : lifted;
+    const { pointerId, pointerType } = e as Partial<PointerEvent>;
+    // The browser says that no pointer made it: a screen reader's.
+    if (pointerType === "") return;
+    const named = pointerId !== undefined && presses.has(pointerId);
+    const id = named ? pointerId : lifted;
     const press = id === null ? undefined : presses.get(id);
     if (!press) return;
+    // A finger's click that never came (a drag): this one is no finger's. Nor is one that doesn't say whose it is and
+    // comes later than a finger's or elsewhere than it lifted. In doubt the press counts.
+    const { at, x, y } = press.lifted ?? { at: now(), x: e.clientX, y: e.clientY };
+    if (now() - at > (named ? CLICK_MS : UNNAMED_MS) || (!named && Math.hypot(e.clientX - x, e.clientY - y) > NEAR)) return;
     presses.delete(id!);
-    // A finger's click that never came (a drag): this one is no finger's.
-    if (press.liftedAt !== undefined && now() - press.liftedAt > CLICK_MS) return;
     // It began before the change and ends on another control: the one that came under it.
     if (press.dropped || (press.changes !== changes && controlOf(e.target) !== press.control)) drop(e);
   };
@@ -90,7 +105,11 @@ export function movedGuard(doc: Document, now = () => performance.now()) {
         was.clear();
       }
       last = at;
-      for (const [e, place] of before) if (!was.has(e)) was.set(e, place);
+      for (const e of was.keys()) if (!before.has(e)) was.set(e, null);
+      for (const [e, place] of before) {
+        const from = was.get(e);
+        if (from !== null) was.set(e, from === undefined ? place : both(from, place));
+      }
       for (const e of allOf(doc)) if (!was.has(e)) was.set(e, null);
       until = Math.min(at + ARM_MS, began + LONGEST_MS);
       changes += 1;

@@ -5,12 +5,12 @@ import { ARM_MS } from "./arm";
 import { guards, LONGEST_MS, movedGuard } from "./movedGuard";
 
 class Control {
-  constructor(public top: number, public left = 0) {}
+  constructor(public top: number, public left = 0, public height = 16) {}
   closest() {
     return this;
   }
   getBoundingClientRect() {
-    return { top: this.top, left: this.left };
+    return { top: this.top, left: this.left, right: this.left + 100, bottom: this.top + this.height };
   }
 }
 
@@ -26,7 +26,7 @@ function screen(...controls: Control[]) {
   /** Whether the event gets through. */
   const fire = (type: string, target: Control | null, over: object = {}) => {
     let through = true;
-    heard.get(type)?.({ target, pointerId: 1, detail: 1, preventDefault: () => (through = false), stopPropagation: () => undefined, ...over });
+    heard.get(type)?.({ target, pointerId: 1, detail: 1, clientX: 50, clientY: target ? target.top + target.height / 2 : 0, preventDefault: () => (through = false), stopPropagation: () => undefined, ...over });
     return through;
   };
   return {
@@ -162,6 +162,72 @@ describe("a press as something late moves the screen", () => {
     s.wait(ARM_MS);
     s.change(() => (max.top += 18));
     expect(s.press(max)).toBe(false);
+  });
+
+  it("counts only where the control was before too: as one grows down, and pushes the next", () => {
+    const [from, options] = [new Control(100, 0, 40), new Control(140, 0, 40)];
+    const s = screen(from, options);
+    s.change(() => ((from.height += 18), (options.top += 18)));
+    expect(s.fire("pointerdown", from, { clientY: 145 }), "where Options was").toBe(false);
+    expect(s.fire("pointerdown", from, { clientY: 139 })).toBe(true);
+    expect(s.fire("pointerdown", options, { clientY: 190 }), "what it gained").toBe(false);
+    expect(s.fire("pointerdown", options, { clientY: 165 }), "its own before and now").toBe(true);
+    s.wait(ARM_MS);
+    expect(s.fire("pointerdown", from, { clientY: 145 })).toBe(true);
+  });
+
+  it("counts only where the control was before too: as one grows up, and sideways", () => {
+    const row = new Control(100, 20, 40);
+    const s = screen(row);
+    s.change(() => ((row.top -= 18), (row.height += 18), (row.left -= 10)));
+    expect(s.fire("pointerdown", row, { clientY: 90 })).toBe(false);
+    expect(s.fire("pointerdown", row, { clientY: 120, clientX: 15 })).toBe(false);
+    expect(s.fire("pointerdown", row, { clientY: 120 })).toBe(true);
+  });
+
+  it("counts after changes in a row only where the control was through all of them, and not on one that went and came", () => {
+    const [row, gone] = [new Control(100, 0, 40), new Control(300)];
+    const s = screen(row, gone);
+    s.change(() => ((row.top += 30), s.controls.pop()));
+    s.change(() => ((row.top -= 30), s.controls.push(gone)));
+    expect(s.fire("pointerdown", row, { clientY: 105 }), "it was away from here").toBe(false);
+    expect(s.fire("pointerdown", row, { clientY: 135 })).toBe(true);
+    expect(s.press(gone)).toBe(false);
+  });
+
+  it("just beside a control that stayed counts as before: the browser chose it", () => {
+    const [max, key] = [new Control(100), new Control(300)];
+    const s = screen(max, key);
+    s.change(() => (max.top += 18));
+    expect(s.fire("pointerdown", key, { clientY: 320 })).toBe(true);
+  });
+
+  describe("by a screen reader, right after a finger's that was dropped and made no click", () => {
+    const dropped = () => {
+      const [max, other] = [new Control(100), new Control(300)];
+      const s = screen(max, other);
+      s.change(() => (max.top += 18));
+      s.down(max);
+      s.fire("pointerup", max);
+      s.wait(100);
+      return { s, max, other };
+    };
+    const unnamed = { pointerId: undefined };
+
+    it("counts on another control", () => {
+      const { s, other } = dropped();
+      expect(s.fire("click", other, unnamed)).toBe(true);
+    });
+    it("counts where the finger lifted once the browser says that no pointer made it", () => {
+      const { s, max } = dropped();
+      expect(s.fire("click", max, { ...unnamed, pointerType: "" })).toBe(true);
+      expect(s.fire("click", max, { pointerType: "touch" }), "the finger's own, late").toBe(false);
+    });
+    it("counts where the finger lifted once it is later than a finger's", () => {
+      const { s, max } = dropped();
+      s.wait(200);
+      expect(s.fire("click", max, unnamed)).toBe(true);
+    });
   });
 
   it("by a screen reader counts, also after a finger's that was dropped and made no click", () => {

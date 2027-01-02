@@ -49,11 +49,13 @@ export async function pressAsHeldChanges(page: Page, id: string, withheld: numbe
     const settles = performance.now() + 200;
     while (Math.abs(box().top - before) < 2 && performance.now() < settles) await frame();
     const at = box();
-    const target = document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2)!;
+    // Where it was not before: at the edge it moved towards.
+    const [x, y] = [at.left + at.width / 2, at.top > before ? at.bottom - 2 : at.top + 2];
+    const target = document.elementFromPoint(x, y)!;
     const reached: string[] = [];
     const heard = (e: Event) => void reached.push((e.target as Element).closest("[data-testid]")?.getAttribute("data-testid") ?? "");
     document.addEventListener("click", heard);
-    const init = { bubbles: true, cancelable: true, composed: true, pointerId: 1, isPrimary: true, button: 0 };
+    const init = { bubbles: true, cancelable: true, composed: true, pointerId: 1, isPrimary: true, button: 0, clientX: x, clientY: y };
     target.dispatchEvent(new PointerEvent("pointerdown", init));
     target.dispatchEvent(new PointerEvent("pointerup", init));
     target.dispatchEvent(new MouseEvent("click", { ...init, detail: 1 }));
@@ -107,7 +109,8 @@ export const pressesThroughChanges = (page: Page, id: string, ms: number) =>
       await new Promise((done) => setTimeout(done, 120));
       const target = el();
       if (!target) continue;
-      if (before !== undefined && Math.abs(target.getBoundingClientRect().top - before) >= 2) moves++;
+      const at = target.getBoundingClientRect();
+      if (before !== undefined && Math.abs(at.top - before) >= 2) moves++;
       let reached = false;
       // Heard, and kept from doing anything: the next turn finds the screen as it is.
       const heard = (e: Event) => {
@@ -116,7 +119,8 @@ export const pressesThroughChanges = (page: Page, id: string, ms: number) =>
         e.stopImmediatePropagation();
       };
       target.addEventListener("click", heard, { capture: true, once: true });
-      const init = { bubbles: true, cancelable: true, composed: true, pointerId: 1, isPrimary: true, button: 0 };
+      // At the edge it moved towards, where it was not before.
+      const init = { bubbles: true, cancelable: true, composed: true, pointerId: 1, isPrimary: true, button: 0, clientX: at.left + at.width / 2, clientY: before !== undefined && at.top > before ? at.bottom - 2 : at.top + 2 };
       for (const type of ["pointerdown", "pointerup"]) target.dispatchEvent(new PointerEvent(type, init));
       target.dispatchEvent(new MouseEvent("click", { ...init, detail: 1 }));
       target.removeEventListener("click", heard, true);
@@ -175,7 +179,8 @@ export const pressesAsSendOpens = (page: Page, id: string, ms: number) =>
           reached = true;
           hold(e);
         };
-        const init = { bubbles: true, cancelable: true, composed: true, pointerId: 1, isPrimary: true, button: 0 };
+        const at = el.getBoundingClientRect();
+        const init = { bubbles: true, cancelable: true, composed: true, pointerId: 1, isPrimary: true, button: 0, clientX: at.left + at.width / 2, clientY: at.top + at.height / 2 };
         for (const type of ["pointerdown", "pointerup"]) el.addEventListener(type, hold, { capture: true, once: true });
         el.addEventListener("click", heard, { capture: true, once: true });
         for (const type of ["pointerdown", "pointerup"]) el.dispatchEvent(new PointerEvent(type, init));
@@ -188,3 +193,35 @@ export const pressesAsSendOpens = (page: Page, id: string, ms: number) =>
     }
     return { presses, lost: [...lost] };
   }, { id, ms });
+
+/** What is held becomes `withheld`, which grows From's row on a phone. A finger comes down just then where Options began,
+ * and one on From where it was already. Returns what each was on, and whether it got through. */
+export const tapsAsFromGrows = (page: Page, withheld: number) =>
+  page.evaluate(async (withheld) => {
+    const f = window.__dwFixture!;
+    const w = f.world.wallets[0];
+    const from = () => document.querySelector(`[data-testid="pay-from-fold"]`)!.getBoundingClientRect();
+    const before = from();
+    w.summary = { ...w.summary, balances: { ...w.summary.balances!, withheld } };
+    f.emit({ kind: "balances", network: f.world.launch.network.dirName, walletId: w.summary.walletId, balances: w.summary.balances });
+    const until = performance.now() + 10_000;
+    while (from().bottom - before.bottom < 2 && performance.now() < until) await new Promise(requestAnimationFrame);
+    const tap = (y: number) => {
+      const x = before.left + before.width / 2;
+      const target = document.elementFromPoint(x, y)!;
+      let reached = false;
+      // Heard, and kept from doing anything: the second one finds the screen as it is.
+      const heard = (e: Event) => {
+        reached = true;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      };
+      target.addEventListener("click", heard, { capture: true, once: true });
+      const init = { bubbles: true, cancelable: true, composed: true, pointerId: 1, isPrimary: true, button: 0, clientX: x, clientY: y };
+      for (const type of ["pointerdown", "pointerup"]) target.dispatchEvent(new PointerEvent(type, init));
+      target.dispatchEvent(new MouseEvent("click", { ...init, detail: 1 }));
+      target.removeEventListener("click", heard, true);
+      return { on: target.closest("[data-testid]:is(button, a)")?.getAttribute("data-testid") ?? "", reached };
+    };
+    return { grew: from().bottom - before.bottom >= 8 && Math.abs(from().top - before.top) < 2, strip: tap(before.bottom + 5), itself: tap(before.top + before.height / 2) };
+  }, withheld);
