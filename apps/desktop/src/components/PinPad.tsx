@@ -9,7 +9,7 @@ import { device } from "../app/device";
 import { FEW_PIN_TRIES, PIN_LENGTH, triesLeftText, wrongPinText, type PinLength } from "../app/pin";
 import { useT, type Translate } from "../i18n";
 import { monotonicMs } from "../app/monotonic";
-import { useCaptureGuard } from "../app/ui";
+import { useCaptureGuard, useUi } from "../app/ui";
 import { PinChoices } from "./PinChoices";
 import { untilGiveWay } from "./sheetExit";
 
@@ -344,6 +344,7 @@ export function PinKeys({ entry, disabled = false, biometric, testId }: { entry:
   const t = useT();
   // The press shows which digit was taken.
   useCaptureGuard();
+  const hidden = useUi((s) => s.prefs.hidePinPresses);
   const off = disabled || entry.busy;
   const key = (d: string) => (
     <button key={d} type="button" className="pin-key" data-testid={`${testId}-key-${d}`} disabled={off} onClick={() => entry.press(d)}>
@@ -351,7 +352,7 @@ export function PinKeys({ entry, disabled = false, biometric, testId }: { entry:
     </button>
   );
   return (
-    <div ref={entry.root} className="pin-keys" data-os={device.info.os === "ios" ? "ios" : "android"} data-testid={`${testId}-keys`} role="group" aria-label={t("components.pin.pad")}>
+    <div ref={entry.root} className="pin-keys" data-os={device.info.os === "ios" ? "ios" : "android"} data-testid={`${testId}-keys`} data-press-hidden={hidden || undefined} role="group" aria-label={t("components.pin.pad")}>
       {["1", "2", "3", "4", "5", "6", "7", "8", "9"].map(key)}
       {biometric ? (
         <button
