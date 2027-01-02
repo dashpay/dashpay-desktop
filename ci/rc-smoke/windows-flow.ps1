@@ -464,10 +464,11 @@ function Figures {
     $all | ForEach-Object { Write-Host "figure: $_" }
 }
 # What Home's history loses after the update, or '' when nothing. Home shows the newest rows only, so later payments push old ones
-# out at the end; what is left of the old ones keeps its order. Compared by amount: a row's time and state may change.
+# out at the end; what is left of the old ones keeps its order. Compared by amount: a row's time and state may change. A move into
+# Shielded can read "Shield" with the amount that arrived or, after a restart, "Top Up" with the amount that left: one and the same.
 function Lost-Rows([string[]] $before, [string[]] $after) {
     if ($after.Count -lt $before.Count) { return "$($after.Count) rows, $($before.Count) before the update" }
-    $amounts = { param($rows) @($rows | ForEach-Object { [regex]::Match($_, '\S*\d[.,]\d+(?= t?DASH)').Value }) }
+    $amounts = { param($rows) @($rows | ForEach-Object { if ($_ -cmatch '^(Shield|Top Up) ') { 'Shield/Top Up' } else { [regex]::Match($_, '\S*\d[.,]\d+(?= t?DASH)').Value } }) }
     $old = @(& $amounts $before)
     $new = @(& $amounts $after)
     for ($more = 0; $more -lt $new.Count; $more++) {
@@ -494,7 +495,9 @@ function Write-Rows([string] $name) {
     }
     $script:pending = $pending
     $script:rows = $rows
-    "$($rows.Count) rows, $pending pending"
+    $names = { param($rows) @($rows | ForEach-Object { if ($_ -cmatch '^(Shield|Top Up) ') { $Matches[1] } }) -join ', ' }
+    $moves = & $names $rows
+    "$($rows.Count) rows, $pending pending$(if ($moves) { " (moves named $moves)" })"
 }
 # Opt-in (-UpdateTo, on an older release): take the update the app offers from the live feed and
 # check the installer, the installed version, the restart and the wallet. The later steps then run
