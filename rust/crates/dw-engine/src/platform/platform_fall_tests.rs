@@ -1498,37 +1498,107 @@ fn a_payment_read_before_a_fund_beside_a_move_of_a_day_ago_is_not_taken_for_it()
 }
 
 /// The same beside two moves with other terms at one nonce, whose fall is not added
-/// back: the payment is listed less what they took.
+/// back: the payment is listed less what they took. The fund shown with nothing else
+/// is read at once, and what comes later listed whole.
 #[test]
 fn a_payment_read_before_a_fund_beside_a_group_is_not_taken_for_it() {
+    for came in [3 * DASH / 2, 0] {
+        let (mut w, a) = listed_with_ten();
+        let hold = w.held_for_a_fund(a);
+        w.net.then(Act::Lost);
+        w.move_to(one(), &w.to, &w.f.grant(2 * DASH)).unwrap();
+        w.net.tick();
+        w.activity();
+        w.net.then(Act::EarlierExecutes(0));
+        let half = WithdrawAmount::Credits { credits: DASH / 2 };
+        w.move_to(half, &w.to, &w.f.grant(2 * DASH)).unwrap();
+        assert!((w.moves().iter()).any(|m| m.group.is_some() && m.unread()));
+        w.net.tick();
+        w.net.fund(a, came);
+        let behind = w.platform();
+        let fund = w.fund_of(1, a, 5 * DASH);
+        w.net.tick();
+        w.net.fund(a, 5 * DASH);
+        w.fund_adds(1, a, 5 * DASH, 5 * DASH);
+        let now = w.platform();
+        drop((hold, fund));
+        w.reopen();
+        if came > 0 {
+            w.answered_at(behind.0, &behind.1);
+            assert_eq!(rows_of(&w, a), (10 * DASH, 0), "behind");
+            w.answered_at(now.0, &now.1);
+        }
+        let listed = 10 * DASH + came.saturating_sub(DASH + w.net.fee());
+        for _ in 0..2 {
+            assert_eq!(rows_of(&w, a), (listed, 0), "{came}");
+            w.net.tick();
+        }
+        w.net.fund(a, 3 * DASH);
+        assert_eq!(rows_of(&w, a), (listed + 3 * DASH, 0), "{came}, later");
+    }
+}
+
+/// A node behind both a move of over a day ago and a fund shows a payment larger
+/// than the move: it is not taken for the fund.
+#[test]
+fn a_payment_read_before_a_move_of_a_day_ago_and_a_fund_is_not_taken_for_it() {
     let (mut w, a) = listed_with_ten();
     let hold = w.held_for_a_fund(a);
-    w.net.then(Act::Lost);
-    w.move_to(one(), &w.to, &w.f.grant(2 * DASH)).unwrap();
-    w.net.tick();
-    w.activity();
-    w.net.then(Act::EarlierExecutes(0));
-    let half = WithdrawAmount::Credits { credits: DASH / 2 };
-    w.move_to(half, &w.to, &w.f.grant(2 * DASH)).unwrap();
-    assert!((w.moves().iter()).any(|m| m.group.is_some() && m.unread()));
-    w.net.tick();
     w.net.fund(a, 3 * DASH / 2);
     let behind = w.platform();
-    let fund = w.fund_of(1, a, 5 * DASH);
     w.net.tick();
-    w.net.fund(a, 5 * DASH);
-    w.fund_adds(1, a, 5 * DASH, 5 * DASH);
+    w.move_to(one(), &w.to, &w.f.grant(2 * DASH)).unwrap();
+    w.a_day_later();
+    let fund = w.fund_of(1, a, 2 * DASH);
+    w.net.tick();
+    w.net.fund(a, 2 * DASH);
+    w.fund_adds(1, a, 2 * DASH, 2 * DASH);
     let now = w.platform();
     drop((hold, fund));
     w.reopen();
     w.answered_at(behind.0, &behind.1);
     assert_eq!(rows_of(&w, a), (10 * DASH, 0), "behind");
     w.answered_at(now.0, &now.1);
-    let listed = 23 * DASH / 2 - DASH - w.net.fee();
     for _ in 0..2 {
-        assert_eq!(rows_of(&w, a), (listed, 0));
+        assert_eq!(rows_of(&w, a), (23 * DASH / 2, 0));
+        w.net.tick();
+    }
+}
+
+/// A fund beside a move of today whose fee is not proved is read with the first
+/// proof that shows both: what comes later is listed whole.
+#[test]
+fn a_fund_beside_a_move_of_today_whose_fee_is_not_proved_is_read_at_once() {
+    let (mut w, a) = listed_with_ten();
+    let hold = w.held_for_a_fund(a);
+    w.move_to(one(), &w.to, &w.f.grant(2 * DASH)).unwrap();
+    w.with_record(|m| (m.answered, m.fee_taken) = (true, None));
+    let fund = w.fund_of(1, a, 2 * DASH);
+    w.net.tick();
+    w.net.fund(a, 2 * DASH);
+    w.fund_adds(1, a, 2 * DASH, 2 * DASH);
+    drop((hold, fund));
+    w.reopen();
+    for _ in 0..2 {
+        assert_eq!(rows_of(&w, a), (10 * DASH, 0));
         w.net.tick();
     }
     w.net.fund(a, 3 * DASH);
-    assert_eq!(rows_of(&w, a), (listed + 3 * DASH, 0), "later");
+    assert_eq!(rows_of(&w, a), (13 * DASH, 0), "later");
+}
+
+/// An add read before a test network was started over takes nothing of what arrives
+/// on it since.
+#[test]
+fn a_fund_read_before_a_network_started_over_takes_nothing_of_what_arrives() {
+    let (w, at) = before_a_start_over();
+    drop(w.fund_of(1, at[0], 2 * DASH));
+    w.net.fund(at[0], 2 * DASH);
+    w.fund_adds(1, at[0], 2 * DASH, 2 * DASH);
+    assert_eq!(rows_of(&w, at[0]), (10 * DASH, 0));
+    w.starts_over(at, (0, 5 * DASH));
+    for _ in 0..2 {
+        assert_eq!(rows_of(&w, at[0]), (15 * DASH, 0));
+        w.net.tick();
+    }
 }
