@@ -1335,6 +1335,31 @@ fn test_QT_127_a_sent_key_change_with_several_fee_inputs_is_abandoned_by_one_spe
     assert_eq!(spend.output[0].value, value * reserved.len() as u64 - fee);
 }
 
+/// A key change pays nothing but its change, and the network takes no transaction
+/// without an output: a coin that pays the fee alone takes a second, or is refused
+/// before anything is signed.
+#[test]
+fn test_a_key_change_always_pays_its_change() {
+    let probe = fx(3, true);
+    let (_, txid) = keyed(&probe);
+    let (id, _) = complete(&probe, txid);
+    let with_change = probe.session_of(0, &id).fee.unwrap();
+    drop(probe);
+    let value = with_change - 34 * crate::send::RECOMMENDED_FEE_PER_KB / 1_000;
+    let f = fx(3, true);
+    let (_, txid) = keyed_with(&f, &[value]);
+    let alone = start(&f, 0, rotate(txid), 0).unwrap_err();
+    assert_eq!(
+        super::send_code(&alone),
+        "send.amount_with_fee_exceeds_balance"
+    );
+    f.credit(0, 62, value);
+    let (id, _) = complete(&f, txid);
+    send(&f, 0, &id, COIN).unwrap();
+    let sent = f.net.sent()[0].clone();
+    assert_eq!((sent.input.len(), sent.output.len()), (2, 1));
+}
+
 /// MG-10 §4.4 change 4 for a key change: the funder's abandon is refused
 /// `abandoning` while its spend back may be out, and the read lists the
 /// replay at that spend's fee; the approver's read is `discard{0}`, its
