@@ -3141,7 +3141,7 @@ fn put_disconnect(f: &Fixture, pending: serde_json::Value, conflict: serde_json:
 }
 
 /// Enabling keys beside a Disconnect of the same identity: refused while it
-/// may still execute; at the nonce of one that can only use its nonce up, as
+/// may still arrive; at the nonce of one that can only use its nonce up, as
 /// only one of the two can, on a read as recent as the one that showed that.
 #[test]
 fn enabling_keys_beside_a_disconnect() {
@@ -3151,7 +3151,10 @@ fn enabling_keys_beside_a_disconnect() {
     let grant = f.grant(KEY_UPDATE_CREDITS);
     f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
     record(
-        serde_json::json!({ "keys": [], "revision": 1, "nonce": 5, "transition_hex": "" }),
+        serde_json::json!({
+            "keys": [], "revision": 1, "nonce": 5, "transition_hex": "",
+            "signed_at": crate::events::unix_now(),
+        }),
         serde_json::Value::Null,
     );
     assert_eq!(Fixture::code(f.enable_keys(&grant)), "credits.move_pending");

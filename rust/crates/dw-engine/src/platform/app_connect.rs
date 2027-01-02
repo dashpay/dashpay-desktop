@@ -971,6 +971,9 @@ pub(crate) struct PendingDisconnect {
     /// incurred on a terminal conflict.
     #[serde(default)]
     pub(crate) balance_before: Option<u64>,
+    /// When it was signed, in unix seconds; 0 where an older version stored it.
+    #[serde(default)]
+    pub(crate) signed_at: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1814,7 +1817,7 @@ fn superseded(
         .collect()
 }
 
-async fn records(
+pub(super) async fn records(
     session: &NetworkSession,
     wallet: WalletId,
 ) -> Result<Vec<ConnectRecord>, PlatformError> {
@@ -1848,13 +1851,23 @@ fn reserved_nonce_on_retire(
     if proven_spent { None } else { Some(k) }
 }
 
+/// Whether a Disconnect can have cost as much as the balance fell since it was signed: a
+/// larger fall is another write's.
+fn debited_by_disconnect(delta: &u64) -> bool {
+    (1..=DISCONNECT_FEE_BOUND).contains(delta)
+}
+
 /// Whether an unresolved Disconnect nonce on an identity belongs to a live
 /// `pending_disconnect` (still able to modify keys/revision) or a retired
 /// conflict reservation (stale-revision dead bytes that can only consume
 /// their own nonce `k` via a paid bump).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DisconnectNonceKind {
+    /// It may still arrive.
     Pending,
+    /// It was signed longer ago than another write waits for it. Maybe nothing can send
+    /// it again, so the next write takes its nonce: only one of the two can execute.
+    Overdue,
     Reserved {
         observed_tip: Option<u64>,
         observed_height: Option<u64>,
@@ -1881,9 +1894,13 @@ pub(crate) async fn pending_disconnects_for_identity(
         .filter(|r| r.identity == owner)
         .flat_map(|r| {
             let pending_nonce = r.pending_disconnect.as_ref().map(|p| p.nonce);
-            let pending = r
-                .pending_disconnect
-                .map(|p| (p.nonce, p.transition_hash, DisconnectNonceKind::Pending));
+            let pending = r.pending_disconnect.map(|p| {
+                let kind = match super::unconfirmed::waits_since(p.signed_at) {
+                    true => DisconnectNonceKind::Pending,
+                    false => DisconnectNonceKind::Overdue,
+                };
+                (p.nonce, p.transition_hash, kind)
+            });
             let reserved = r.last_conflict.and_then(|c| {
                 let observed_tip = c.observed_tip;
                 let observed_height = c.observed_height;
@@ -3396,7 +3413,7 @@ pub(crate) async fn disconnect(
             let observed_debit = pending
                 .balance_before
                 .and_then(|before| before.checked_sub(fresh.balance()))
-                .filter(|&delta| delta > 0);
+                .filter(debited_by_disconnect);
             tracing::warn!(
                 transition_hash = %pending.transition_hash,
                 pending_revision = pending.revision,
@@ -3443,7 +3460,7 @@ pub(crate) async fn disconnect(
                 let observed_debit = pending
                     .balance_before
                     .and_then(|before| before.checked_sub(fresh.balance()))
-                    .filter(|&delta| delta > 0);
+                    .filter(debited_by_disconnect);
                 tracing::warn!(
                     transition_hash = %pending.transition_hash,
                     pending_nonce = pending.nonce,
@@ -3533,7 +3550,7 @@ pub(crate) async fn disconnect(
                 let observed_debit = pending
                     .balance_before
                     .and_then(|before| before.checked_sub(fresh2.balance()))
-                    .filter(|&delta| delta > 0);
+                    .filter(debited_by_disconnect);
                 tracing::warn!(
                     transition_hash = %pending.transition_hash,
                     pending_revision = pending.revision,
@@ -3698,6 +3715,7 @@ pub(crate) async fn disconnect(
         transition_hex: hex::encode(&transition_bytes),
         transition_hash: transition_hash.clone(),
         balance_before: Some(pre_sign.balance()),
+        signed_at: crate::events::unix_now(),
     };
     record.pending_disconnect = Some(pending.clone());
     if let Err(e) = put_record(session, wallet_id, record.clone()).await {
@@ -3751,7 +3769,7 @@ pub(crate) async fn disconnect(
             let observed_debit = fresh
                 .balance()
                 .checked_sub(fresh2.balance())
-                .filter(|&delta| delta > 0);
+                .filter(debited_by_disconnect);
             tracing::warn!(
                 transition_hash = %transition_hash,
                 target_revision,

@@ -63,7 +63,7 @@ impl Row {
     /// Whether one of its writes was signed so lately that it may still arrive. A
     /// time in the future, after a change of the clock, is over.
     pub(super) fn waits(&self) -> bool {
-        self.writes.iter().any(|w| within(w.at, WAIT_SECS))
+        self.writes.iter().any(|w| waits_since(w.at))
     }
 
     /// Whether all of it was signed longer ago than any answer of Platform can
@@ -107,6 +107,11 @@ impl Row {
 /// come, after a change of the clock.
 pub(super) fn is_old(at: u64) -> bool {
     (unix_now().checked_sub(at)).is_some_and(|ago| ago >= PROOF_SECS)
+}
+
+/// Whether another change of the identity still waits for a write signed at `at`.
+pub(super) fn waits_since(at: u64) -> bool {
+    within(at, WAIT_SECS)
 }
 
 fn within(at: u64, secs: u64) -> bool {

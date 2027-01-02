@@ -437,7 +437,7 @@ impl From<PlatformError> for KeyChangeWaits {
 /// - that of an earlier change of this session whose outcome isn't known;
 /// - that of a change kept in DashPay Sign for the same revision;
 /// - that of a withdrawal or transfer signed a while ago ([`NonceOwner::Open`]);
-/// - that of a retired Disconnect among `disconnects`.
+/// - that of a Disconnect among `disconnects` that is retired or overdue.
 ///
 /// It waits while a withdrawal, a transfer or a Disconnect may still arrive, while
 /// another request kept in DashPay Sign holds the nonce, and beside a change kept
@@ -468,6 +468,10 @@ pub(super) async fn key_change_nonce(
                 }
             }
             DisconnectNonceKind::Pending => return Err(KeyChangeWaits::For { id: name }),
+            DisconnectNonceKind::Overdue if held <= next => {
+                retired = Some(retired.map_or(held, |k| k.min(held)));
+            }
+            DisconnectNonceKind::Overdue => {}
             // A retired Disconnect can only use its nonce up, so the change may
             // take it. On a read as recent as the one that retired it.
             DisconnectNonceKind::Reserved {
@@ -894,6 +898,9 @@ pub(super) async fn nonce_for(
                     return Err(CreditsError::MovePending {
                         id: transition_hash,
                     });
+                }
+                DisconnectNonceKind::Overdue => {
+                    retired = Some(retired.map_or(d_nonce, |k| k.min(d_nonce)));
                 }
                 DisconnectNonceKind::Reserved {
                     observed_tip,

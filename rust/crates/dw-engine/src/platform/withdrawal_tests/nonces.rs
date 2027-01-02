@@ -1,9 +1,9 @@
 //! Every write of an identity signs at the nonce after Platform's newest, so at
 //! most one of those in flight executes: withdrawals, transfers other apps ask
-//! for in DashPay Sign, enabling DashPay keys and a retired Disconnect, in any
+//! for in DashPay Sign, enabling DashPay keys and a retired or lost Disconnect, in any
 //! order, each executing at any time, and over restarts.
 
-use super::super::super::app_connect::{ConnectRecord, put_record};
+use super::super::super::app_connect::{ConnectRecord, put_record, records};
 use super::super::super::app_sign::HeldNonce;
 use super::super::super::flows::KEY_UPDATE_CREDITS;
 use super::super::super::used_nonce;
@@ -119,17 +119,36 @@ impl Sim {
     /// that nonce up, and the wallet keeps a record of it.
     pub(super) fn disconnect(&mut self) {
         let nonce = self.next();
+        let conflict = serde_json::json!({
+            "transition_hash": "", "nonce": nonce, "observed_tip": nonce - 1,
+            "observed_height": 1,
+        });
+        self.disconnected(nonce, serde_json::Value::Null, conflict);
+    }
+
+    /// One was sent at the next nonce `ago` seconds ago and nothing was heard of it since.
+    pub(super) fn lost_disconnect(&mut self, ago: u64) {
+        let nonce = self.next();
+        let pending = serde_json::json!({
+            "keys": [7], "revision": self.w.f.net.revision(id(ME)) + 1, "nonce": nonce,
+            "transition_hex": "", "signed_at": crate::events::unix_now() - ago,
+        });
+        self.disconnected(nonce, pending, serde_json::Value::Null);
+    }
+
+    fn disconnected(
+        &mut self,
+        nonce: u64,
+        pending: serde_json::Value,
+        conflict: serde_json::Value,
+    ) {
         let me = id(ME).to_string(Encoding::Base58);
         let record: ConnectRecord = serde_json::from_value(serde_json::json!({
             "request": "42", "app_id": me, "label": "App", "identity": me,
             "connection_id": null, "session_keys": [], "encryption_keys": [], "selection": [0],
             "funding_limit": 0, "expires_at_ms": 1, "state": "published", "created_ms": 1,
             "returns_to": null, "session_key_data": {}, "response_delivery": "delivered",
-            "pending_disconnect": null,
-            "last_conflict": {
-                "transition_hash": "", "nonce": nonce, "observed_tip": nonce - 1,
-                "observed_height": 1,
-            },
+            "pending_disconnect": pending, "last_conflict": conflict,
         }))
         .unwrap();
         let f = &self.w.f;
@@ -144,7 +163,14 @@ impl Sim {
 
     /// More time passes than any write waits for another.
     fn wait(&mut self) {
-        age(&self.w.f.s, self.w.f.wallet, 10 * 60);
+        let f = &self.w.f;
+        age(&f.s, f.wallet, 10 * 60);
+        for mut record in f.engine.block_on(records(&f.s, f.wallet)).unwrap() {
+            if let Some(pending) = &mut record.pending_disconnect {
+                pending.signed_at = pending.signed_at.saturating_sub(10 * 60);
+            }
+            (f.engine.block_on(put_record(&f.s, f.wallet, record))).unwrap();
+        }
     }
 
     /// An app asks for a key change of the identity's present revision at `nonce`,
@@ -322,6 +348,41 @@ fn enabling_keys_beside_a_retired_disconnect_leaves_no_transfer_behind() {
     assert_eq!(sim.executed.len(), 1);
 }
 
+/// A Disconnect nothing was heard of holds the next write for ten minutes, and no longer:
+/// then the write takes its nonce, and whichever of the two arrives first, the other one
+/// does not run. Where the Disconnect did, the next withdrawal goes on past it, after a
+/// restart too. Mutants: wait for good; don't wait; sign past it.
+#[test]
+fn a_lost_disconnect_holds_no_withdrawal_for_good() {
+    const WAIT: u64 = 10 * 60;
+    for disconnect_first in [false, true] {
+        let mut sim = Sim::new();
+        let first = sim.next();
+        sim.lost_disconnect(WAIT - 60);
+        assert_eq!(sim.withdraw(), Err("credits.move_pending"));
+        assert_eq!(sim.enable(), Err("credits.move_pending"));
+        sim.flights.clear();
+        sim.lost_disconnect(WAIT);
+        assert_eq!(sim.withdraw(), Err("platform.broadcast_unknown"));
+        assert_eq!(sim.open(), [first; 2]);
+        sim.execute(usize::from(!disconnect_first));
+        sim.execute_all();
+        assert_eq!(sim.executed.len(), usize::from(!disconnect_first));
+        sim.restart();
+        assert!(sim.withdraws_in_the_end());
+    }
+}
+
+/// Keys are enabled at its nonce as well. Mutant: sign past it.
+#[test]
+fn a_lost_disconnect_holds_no_key_change_for_good() {
+    let mut sim = Sim::new();
+    let first = sim.next();
+    sim.lost_disconnect(10 * 60);
+    assert_eq!(sim.enable(), Err("platform.timeout"));
+    assert_eq!(sim.open(), [first; 2]);
+}
+
 /// A withdrawal that ran at a retired Disconnect's nonce, and a node that answers
 /// from before it: the next one is a second withdrawal at a nonce of its own, not
 /// the first one's document, after a restart too. Mutants: take the Disconnect's nonce
@@ -391,7 +452,11 @@ fn a_request_executes_once_in_any_order_of_writes() {
                 1 | 2 => {
                     let _ = sim.withdraw();
                 }
-                3 => sim.disconnect(),
+                3 => match draw(3) {
+                    0 => sim.lost_disconnect(0),
+                    1 => sim.lost_disconnect(10 * 60),
+                    _ => sim.disconnect(),
+                },
                 4 | 5 => {
                     let _ = sim.enable();
                 }

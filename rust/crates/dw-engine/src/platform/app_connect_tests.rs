@@ -5830,6 +5830,79 @@ fn e1_disconnect_timeout_blocks_transfer_from_stranding_pending_disconnect() {
     assert_eq!(*f.net.nonces.lock().unwrap().get(&id(ME)).unwrap_or(&0), 3);
 }
 
+/// A Disconnect that never arrived and can't be sent again, as its fee is over the
+/// wallet's bound by now: after ten minutes a transfer takes its nonce, and so does one
+/// beside a record that doesn't say when it was signed. Disconnecting again is then a new
+/// one with a new quote, which doesn't call the transfer a fee. Mutants: wait for good;
+/// take a record without a time for new; show any debit as the Disconnect's.
+#[test]
+fn a_disconnect_that_can_not_be_sent_again_holds_no_transfer_for_good() {
+    use crate::platform::errors::CreditsError;
+
+    for without_a_time in [false, true] {
+        let f = Fixture::new();
+        let me_b58 = b58(&id(ME));
+        let l = devnet(request());
+        let g = f.quoted_grant(&l, &Fixture::choice());
+        f.approve(&l, &Fixture::choice(), &g).unwrap();
+        let req_hex = hex::encode(l.request.request_hash());
+        let q = f.disconnect_quote(&me_b58, &req_hex).unwrap();
+        let grant = f.disconnect_grant(q.request, q.max_credits);
+        f.net.lose_updates.store(true, Ordering::SeqCst);
+        let not_confirmed = Err(ConnectError::Failed {
+            failure: ConnectFailure::NotConfirmed,
+        });
+        assert_eq!(f.disconnect(&me_b58, &req_hex, &grant), not_confirmed);
+        f.net.lose_updates.store(false, Ordering::SeqCst);
+        *f.net.disconnect_fee_override.lock().unwrap() = Some(DISCONNECT_FEE_BOUND + 1);
+        let grant = f.disconnect_grant(q.request, q.max_credits);
+        let too_high = Err(ConnectError::Failed {
+            failure: ConnectFailure::PendingFeeTooHigh,
+        });
+        assert_eq!(f.disconnect(&me_b58, &req_hex, &grant), too_high);
+
+        let amount = 2 * DISCONNECT_FEE_BOUND;
+        let tq = f.transfer_quote(&me_b58, amount).unwrap();
+        let transfer = f.withdraw_grant(amount + tq.fee_credits);
+        let waits = f.transfer_to_platform(&me_b58, &tq.to, amount, &transfer);
+        assert!(matches!(waits, Err(CreditsError::MovePending { .. })));
+        let mut record = (f
+            .engine
+            .block_on(records(&f.s, f.wallet))
+            .unwrap()
+            .into_iter())
+        .find(|r| r.request == req_hex)
+        .unwrap();
+        let pending = record.pending_disconnect.as_mut().unwrap();
+        assert!(pending.signed_at > 0);
+        pending.signed_at = match without_a_time {
+            true => 0,
+            false => pending.signed_at - 10 * 60,
+        };
+        let nonce = pending.nonce;
+        f.put_record(record);
+        f.transfer_to_platform(&me_b58, &tq.to, amount, &transfer)
+            .unwrap();
+        assert_eq!(f.net.nonces.lock().unwrap()[&id(ME)], nonce);
+
+        *f.net.disconnect_fee_override.lock().unwrap() = None;
+        let grant = f.disconnect_grant(q.request, q.max_credits);
+        let conflict = Err(ConnectError::Failed {
+            failure: ConnectFailure::DisconnectConflict,
+        });
+        assert_eq!(f.disconnect(&me_b58, &req_hex, &grant), conflict);
+        let q = f.disconnect_quote(&me_b58, &req_hex).unwrap();
+        assert!(q.prior_attempt_conflict);
+        assert_eq!(
+            q.prior_attempt_debit, None,
+            "the transfer's, not the Disconnect's"
+        );
+        let grant = f.disconnect_grant(q.request, q.max_credits);
+        let done = f.disconnect(&me_b58, &req_hex, &grant).unwrap();
+        assert_eq!(done.keys_disabled, q.keys);
+    }
+}
+
 #[test]
 fn refused_disconnect_holds_parked_response_without_cancelling_until_submit_or_explicit_retry() {
     let f = Fixture::new();
@@ -6579,7 +6652,7 @@ fn disconnect_step2_and_fresh_post_broadcast_revision_conflict_reserve_nonce_unt
         );
 
         // Stale read (`tip = 5`, `k = 30 > tip`) refuses Unavailable without signing.
-        let amount = 100_000_000;
+        let amount = 2 * DISCONNECT_FEE_BOUND;
         let tq = f.transfer_quote(&me_b58, amount).unwrap();
         let w_grant = f.withdraw_grant(amount + tq.fee_credits);
         *f.net.stale_nonce.lock().unwrap() = Some(5);
@@ -6667,7 +6740,7 @@ fn disconnect_step2_and_fresh_post_broadcast_revision_conflict_reserve_nonce_unt
             "fresh-path post-broadcast revision retire must reserve admissible nonce k"
         );
 
-        let amount = 100_000_000;
+        let amount = 2 * DISCONNECT_FEE_BOUND;
         let tq = f.transfer_quote(&me_b58, amount).unwrap();
         let w_grant = f.withdraw_grant(amount + tq.fee_credits);
         *f.net.stale_nonce.lock().unwrap() = Some(5);
@@ -6913,7 +6986,7 @@ fn disconnect_spent_retire_raises_nonce_floor_preventing_false_landed_on_lagging
     use dpp::state_transition::identity_credit_transfer_to_addresses_transition::accessors::IdentityCreditTransferToAddressesTransitionAccessorsV0;
 
     let assert_lagging_transfer_never_false_lands = |f: &Fixture, me_b58: &str, arm: &str| {
-        let amount = 100_000_000;
+        let amount = 2 * DISCONNECT_FEE_BOUND;
         let tq = f.transfer_quote(me_b58, amount).unwrap();
         let w_grant = f.withdraw_grant(amount + tq.fee_credits);
         assert_eq!(f.kept_nonce(), Some(30), "{arm}: over a restart too");
@@ -7126,7 +7199,7 @@ fn disconnect_step3_spent_nonce_retire_raises_nonce_floor_preventing_false_lande
     use dpp::state_transition::identity_credit_transfer_to_addresses_transition::accessors::IdentityCreditTransferToAddressesTransitionAccessorsV0;
 
     let assert_lagging_transfer_never_false_lands = |f: &Fixture, me_b58: &str, arm: &str| {
-        let amount = 100_000_000;
+        let amount = 2 * DISCONNECT_FEE_BOUND;
         let tq = f.transfer_quote(me_b58, amount).unwrap();
         let w_grant = f.withdraw_grant(amount + tq.fee_credits);
         assert_eq!(f.kept_nonce(), Some(30), "{arm}: over a restart too");
@@ -7672,7 +7745,7 @@ fn disconnect_nothing_to_disable_reservation_never_blocks_transfer_or_other_app_
     // --- Arm 1: Transfer signs at 30, times out, dead bytes land at 30, never Landed ---
     {
         let (f, me_b58, req1, _req2, dead_bytes) = setup_nothing_to_disable();
-        let amount = 100_000_000;
+        let amount = 2 * DISCONNECT_FEE_BOUND;
         let tq = f.transfer_quote(&me_b58, amount).unwrap();
         let w_grant = f.withdraw_grant(amount + tq.fee_credits);
         f.net.transfer_timeout.store(true, Ordering::SeqCst);
@@ -7773,7 +7846,7 @@ fn disconnect_nothing_to_disable_reservation_never_blocks_transfer_or_other_app_
         );
         // Transfer fails before signing (tiny grant) after reading nonce_for -> must NOT
         // have raised withdrawal_nonces.floor past 30.
-        let amount = 100_000_000;
+        let amount = 2 * DISCONNECT_FEE_BOUND;
         let tq = f.transfer_quote(&me_b58, amount).unwrap();
         let tiny_w = f.withdraw_grant(amount);
         assert!(matches!(
@@ -7929,7 +8002,7 @@ fn disconnect_reservation_survives_higher_floor_write_and_blocks_post_restart_la
                 .is_err()
         );
         *f.net.stale_nonce.lock().unwrap() = Some(29);
-        let amount = 100_000_000;
+        let amount = 2 * DISCONNECT_FEE_BOUND;
         let tq2 = f.transfer_quote(&me_b58, amount).unwrap();
         let w_grant2 = f.withdraw_grant(amount + tq2.fee_credits);
         let res2 = f.transfer_to_platform(&me_b58, &tq2.to, amount, &w_grant2);
@@ -8156,7 +8229,7 @@ fn disconnect_reservation_observed_tip_blocks_lagging_skip_and_allows_current_re
     {
         let (f, me_b58, _req1, req2) = setup_retire_at_tip_31();
         *f.net.stale_nonce.lock().unwrap() = Some(29);
-        let amount = 100_000_000;
+        let amount = 2 * DISCONNECT_FEE_BOUND;
         let tq = f.transfer_quote(&me_b58, amount).unwrap();
         let w_grant = f.withdraw_grant(amount + tq.fee_credits);
         let res = f.transfer_to_platform(&me_b58, &tq.to, amount, &w_grant);
@@ -8226,7 +8299,7 @@ fn disconnect_reservation_observed_tip_blocks_lagging_skip_and_allows_current_re
         );
 
         *f.net.stale_nonce.lock().unwrap() = Some(29);
-        let amount = 100_000_000;
+        let amount = 2 * DISCONNECT_FEE_BOUND;
         let tq = f.transfer_quote(&me_b58, amount).unwrap();
         let w_grant = f.withdraw_grant(amount + tq.fee_credits);
         assert_eq!(
@@ -8648,7 +8721,7 @@ fn disconnect_reservation_observed_height_blocks_split_read_lagging_skip() {
         // (a) Transfer at nonce_height = 100 (tip 29) refuses Unavailable with 0 sent.
         *f.net.stale_nonce.lock().unwrap() = Some(29);
         *f.net.nonce_height.lock().unwrap() = 100;
-        let amount = 100_000_000;
+        let amount = 2 * DISCONNECT_FEE_BOUND;
         let tq = f.transfer_quote(&me_b58, amount).unwrap();
         let w_grant = f.withdraw_grant(amount + tq.fee_credits);
         assert_eq!(
@@ -8784,7 +8857,7 @@ fn disconnect_reservation_observed_height_blocks_split_read_lagging_skip() {
 
         *f.net.stale_nonce.lock().unwrap() = Some(29);
         *f.net.nonce_height.lock().unwrap() = 100;
-        let amount = 100_000_000;
+        let amount = 2 * DISCONNECT_FEE_BOUND;
         let tq = f.transfer_quote(&me_b58, amount).unwrap();
         let w_grant = f.withdraw_grant(amount + tq.fee_credits);
         assert_eq!(
