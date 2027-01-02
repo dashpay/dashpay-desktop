@@ -904,7 +904,22 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
         #[cfg(not(unix))]
-        write_owner_only(&path, b"two").unwrap();
+        {
+            // One that others may read, as the save dialog lets the user choose.
+            std::fs::remove_file(&path).unwrap();
+            std::fs::write(&path, b"another program's").unwrap();
+            write_owner_only(&path, b"two").unwrap();
+        }
+        #[cfg(windows)]
+        {
+            dw_fs::check_owner_only(&path).unwrap();
+            // Open in another program: the old file stays whole.
+            use std::os::windows::fs::OpenOptionsExt;
+            let mut shared = std::fs::OpenOptions::new();
+            let reader = shared.read(true).share_mode(1).open(&path).unwrap();
+            assert!(write_owner_only(&path, b"three").is_err());
+            drop(reader);
+        }
         assert_eq!(std::fs::read(&path).unwrap(), b"two");
         // No temporary file stays behind.
         let names: Vec<_> = std::fs::read_dir(dir.path())

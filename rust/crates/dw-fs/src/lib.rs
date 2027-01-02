@@ -78,6 +78,25 @@ pub fn create_new_owner_only(path: &Path) -> io::Result<std::fs::File> {
     }
 }
 
+/// [`create_new_owner_only`] for a file that has to be written all the same where
+/// its drive says that it keeps no permissions (FAT, exFAT): it is then as open as
+/// that drive, as with a mode on Unix, and logged. On any other drive a file
+/// without its access is an error.
+pub fn create_new_private(path: &Path) -> io::Result<std::fs::File> {
+    #[cfg(windows)]
+    return owner_only::create_where_kept(path);
+    #[cfg(not(windows))]
+    create_new_owner_only(path)
+}
+
+/// An error unless the user owns the file at `path`, and its access list names
+/// the user, the system and the administrators alone, with nothing inherited from
+/// its folder.
+#[cfg(windows)]
+pub fn check_owner_only(path: &Path) -> io::Result<()> {
+    owner_only::check(path)
+}
+
 /// Creates `dir` and any missing parents, each 0700 whatever the umask.
 ///
 /// Directories that already exist keep their mode: when the user chose the

@@ -1,3 +1,9 @@
+//! Files of the user alone on Windows: the access list names the user, the system
+//! and the computer's administrators, as that of a profile folder does, and takes
+//! nothing from the folder. An administrator can take any file over anyway. Named
+//! here, they can also read it from a drive whose Windows is gone, where nobody is
+//! the user any more.
+
 use std::ffi::c_void;
 use std::fs::File;
 use std::io;
@@ -7,21 +13,24 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::null_mut;
 
-use windows_sys::Win32::Foundation::{BOOL, GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree};
+use windows_sys::Win32::Foundation::{
+    BOOL, ERROR_INVALID_OWNER, ERROR_NOT_SUPPORTED, GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree,
+};
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, AddAccessAllowedAce, DACL_SECURITY_INFORMATION,
-    EqualSid, GetAce, GetSecurityDescriptorControl, GetTokenInformation, INHERITED_ACE,
-    InitializeAcl, InitializeSecurityDescriptor, OWNER_SECURITY_INFORMATION, PSID,
+    ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, AddAccessAllowedAce, CreateWellKnownSid,
+    DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetSecurityDescriptorControl, GetTokenInformation,
+    INHERITED_ACE, InitializeAcl, InitializeSecurityDescriptor, OWNER_SECURITY_INFORMATION, PSID,
     SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE,
     SetSecurityDescriptorControl, SetSecurityDescriptorDacl, SetSecurityDescriptorOwner,
-    TOKEN_QUERY, TOKEN_USER, TokenUser,
+    TOKEN_QUERY, TOKEN_USER, TokenUser, WELL_KNOWN_SID_TYPE, WinBuiltinAdministratorsSid,
+    WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CREATE_NEW, CreateFileW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL,
+    CREATE_NEW, CreateFileW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL, GetVolumeInformationByHandleW,
 };
 use windows_sys::Win32::System::SystemServices::{
-    ACCESS_ALLOWED_ACE_TYPE, SECURITY_DESCRIPTOR_REVISION,
+    ACCESS_ALLOWED_ACE_TYPE, FILE_PERSISTENT_ACLS, SECURITY_DESCRIPTOR_REVISION,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -60,7 +69,97 @@ fn with_user_sid<T>(f: impl FnOnce(PSID) -> io::Result<T>) -> io::Result<T> {
     }
 }
 
+const SID_WORDS: usize = (SECURITY_MAX_SID_SIZE as usize).div_ceil(size_of::<usize>());
+
+/// The SID of an account that every Windows has.
+fn well_known(account: WELL_KNOWN_SID_TYPE) -> io::Result<[usize; SID_WORDS]> {
+    let mut sid = [0usize; SID_WORDS];
+    let mut len = size_of_val(&sid) as u32;
+    // SAFETY: The buffer is aligned, and as large as any SID.
+    unsafe {
+        checked(CreateWellKnownSid(
+            account,
+            null_mut(),
+            sid.as_mut_ptr().cast(),
+            &mut len,
+        ))?;
+    }
+    Ok(sid)
+}
+
+/// Calls `f` with those who have access: the user, first, then the system and the
+/// administrators. The SIDs live through the call.
+fn with_allowed<T>(f: impl FnOnce([PSID; 3]) -> io::Result<T>) -> io::Result<T> {
+    let mut system = well_known(WinLocalSystemSid)?;
+    let mut administrators = well_known(WinBuiltinAdministratorsSid)?;
+    with_user_sid(|user| {
+        f([
+            user,
+            system.as_mut_ptr().cast(),
+            administrators.as_mut_ptr().cast(),
+        ])
+    })
+}
+
+/// The new file, its access checked: one that did not take it is deleted.
 pub(super) fn create(path: &Path) -> io::Result<File> {
+    let file = open_new(path)?;
+    match with_allowed(|sids| verify(&file, sids)) {
+        Ok(()) => Ok(file),
+        Err(error) => Err(discard(file, path, error)),
+    }
+}
+
+fn discard(file: File, path: &Path, error: io::Error) -> io::Error {
+    drop(file);
+    let _ = std::fs::remove_file(path);
+    error
+}
+
+/// [`create`], but on a drive that says it keeps no permissions (FAT, exFAT) the
+/// file is made as the drive makes it, and that is logged. Anything else that
+/// keeps a file from its access is an error, and leaves none.
+pub(super) fn create_where_kept(path: &Path) -> io::Result<File> {
+    let refused = [ERROR_INVALID_OWNER, ERROR_NOT_SUPPORTED].map(|e| Some(e as i32));
+    let (file, error) = match open_new(path) {
+        Ok(file) => match with_allowed(|sids| verify(&file, sids)) {
+            Ok(()) => return Ok(file),
+            Err(error) => (file, error),
+        },
+        // Some such drives refuse the access instead of leaving it out.
+        Err(error) if refused.contains(&error.raw_os_error()) => {
+            let mut options = std::fs::OpenOptions::new();
+            (options.write(true).create_new(true).open(path)?, error)
+        }
+        Err(error) => return Err(error),
+    };
+    if !matches!(keeps_permissions(&file), Ok(false)) {
+        return Err(discard(file, path, error));
+    }
+    tracing::warn!(%error, "the drive of a private file keeps no permissions");
+    Ok(file)
+}
+
+/// Whether the drive of `file` keeps access lists at all.
+fn keeps_permissions(file: &File) -> io::Result<bool> {
+    let mut flags = 0;
+    // SAFETY: The handle is live, `flags` is writable, and the rest is not asked for.
+    unsafe {
+        checked(GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            &mut flags,
+            null_mut(),
+            0,
+        ))?;
+    }
+    Ok(flags & FILE_PERSISTENT_ACLS != 0)
+}
+
+fn open_new(path: &Path) -> io::Result<File> {
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
@@ -68,7 +167,9 @@ pub(super) fn create(path: &Path) -> io::Result<File> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let part = std::fs::canonicalize(parent)?.join(name);
+    // Not every drive can say what a folder resolves to (some RAM and encrypted disks).
+    let parent = std::fs::canonicalize(parent).or_else(|_| std::path::absolute(parent))?;
+    let part = parent.join(name);
     let mut wide: Vec<_> = part.as_os_str().encode_wide().collect();
     if wide.contains(&0) {
         return Err(io::Error::new(
@@ -78,25 +179,27 @@ pub(super) fn create(path: &Path) -> io::Result<File> {
     }
     wide.push(0);
 
-    with_user_sid(|sid| {
-        const ACL_BYTES: usize = size_of::<ACL>() + size_of::<ACCESS_ALLOWED_ACE>()
-            - size_of::<u32>()
-            + SECURITY_MAX_SID_SIZE as usize;
+    with_allowed(|sids| {
+        const ACE_BYTES: usize =
+            size_of::<ACCESS_ALLOWED_ACE>() - size_of::<u32>() + SECURITY_MAX_SID_SIZE as usize;
+        const ACL_BYTES: usize = size_of::<ACL>() + 3 * ACE_BYTES;
         let mut acl = [0u32; ACL_BYTES.div_ceil(size_of::<u32>())];
         let acl_len = size_of_val(&acl) as u32;
         let acl = acl.as_mut_ptr().cast();
         let mut descriptor = MaybeUninit::<SECURITY_DESCRIPTOR>::uninit();
         let descriptor = descriptor.as_mut_ptr().cast::<c_void>();
-        // SAFETY: The ACL, SID and descriptor live until CreateFileW returns.
+        // SAFETY: The ACL, SIDs and descriptor live until CreateFileW returns.
         // Each initialization is checked before passing the object on.
-        let file = unsafe {
+        unsafe {
             checked(InitializeAcl(acl, acl_len, ACL_REVISION))?;
-            checked(AddAccessAllowedAce(acl, ACL_REVISION, FILE_ALL_ACCESS, sid))?;
+            for sid in sids {
+                checked(AddAccessAllowedAce(acl, ACL_REVISION, FILE_ALL_ACCESS, sid))?;
+            }
             checked(InitializeSecurityDescriptor(
                 descriptor,
                 SECURITY_DESCRIPTOR_REVISION,
             ))?;
-            checked(SetSecurityDescriptorOwner(descriptor, sid, 0))?;
+            checked(SetSecurityDescriptorOwner(descriptor, sids[0], 0))?;
             checked(SetSecurityDescriptorDacl(descriptor, 1, acl, 0))?;
             checked(SetSecurityDescriptorControl(
                 descriptor,
@@ -120,15 +223,14 @@ pub(super) fn create(path: &Path) -> io::Result<File> {
             if file == INVALID_HANDLE_VALUE {
                 return Err(io::Error::last_os_error());
             }
-            File::from_raw_handle(file)
-        };
-        if let Err(error) = verify(&file, sid) {
-            drop(file);
-            let _ = std::fs::remove_file(&part);
-            return Err(error);
+            Ok(File::from_raw_handle(file))
         }
-        Ok(file)
     })
+}
+
+pub(super) fn check(path: &Path) -> io::Result<()> {
+    let file = File::open(path)?;
+    with_allowed(|sids| verify(&file, sids))
 }
 
 struct LocalDescriptor(*mut c_void);
@@ -140,11 +242,13 @@ impl Drop for LocalDescriptor {
     }
 }
 
-fn verify(file: &File, sid: PSID) -> io::Result<()> {
+/// An error unless the user owns `file`, and its access list names `sids`, each
+/// once with all rights, nobody else, and nothing that its folder gave it.
+fn verify(file: &File, sids: [PSID; 3]) -> io::Result<()> {
     let denied = || {
         io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "the destination did not retain the owner-only file permissions",
+            "the destination did not retain the file's own permissions",
         )
     };
     let (mut owner, mut dacl) = (null_mut(), null_mut());
@@ -174,18 +278,24 @@ fn verify(file: &File, sid: PSID) -> io::Result<()> {
             &mut control,
             &mut revision,
         ))?;
-        if control & SE_DACL_PROTECTED == 0 || EqualSid(owner, sid) == 0 || (*dacl).AceCount != 1 {
-            return Err(denied());
-        }
-        let mut ace = null_mut();
-        checked(GetAce(dacl, 0, &mut ace))?;
-        let ace = ace.cast::<ACCESS_ALLOWED_ACE>();
-        if u32::from((*ace).Header.AceType) != ACCESS_ALLOWED_ACE_TYPE
-            || u32::from((*ace).Header.AceFlags) & INHERITED_ACE != 0
-            || (*ace).Mask != FILE_ALL_ACCESS
-            || EqualSid((&raw mut (*ace).SidStart).cast(), sid) == 0
+        if control & SE_DACL_PROTECTED == 0
+            || EqualSid(owner, sids[0]) == 0
+            || usize::from((*dacl).AceCount) != sids.len()
         {
             return Err(denied());
+        }
+        // In the order they were given in, which Windows keeps.
+        for (index, sid) in sids.into_iter().enumerate() {
+            let mut ace = null_mut();
+            checked(GetAce(dacl, index as u32, &mut ace))?;
+            let ace = ace.cast::<ACCESS_ALLOWED_ACE>();
+            if u32::from((*ace).Header.AceType) != ACCESS_ALLOWED_ACE_TYPE
+                || u32::from((*ace).Header.AceFlags) & INHERITED_ACE != 0
+                || (*ace).Mask != FILE_ALL_ACCESS
+                || EqualSid((&raw mut (*ace).SidStart).cast(), sid) == 0
+            {
+                return Err(denied());
+            }
         }
     }
     Ok(())
@@ -195,8 +305,25 @@ fn verify(file: &File, sid: PSID) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    /// Lets everyone read and change the files made in `dir` from now on.
+    fn share(dir: &Path) {
+        let open = std::process::Command::new("icacls")
+            .arg(dir)
+            .args(["/grant", "*S-1-1-0:(OI)(CI)F"])
+            .output()
+            .unwrap();
+        assert!(open.status.success(), "{open:?}");
+    }
+
+    /// What `icacls` prints of the access to `path`.
+    fn listed(path: &Path) -> String {
+        let out = std::process::Command::new("icacls").arg(path).output();
+        String::from_utf8_lossy(&out.unwrap().stdout).into_owned()
+    }
+
     #[test]
-    fn renamed_export_has_only_the_users_explicit_access() {
+    fn a_renamed_export_has_only_its_own_access() {
         let dir = dw_testutil::private_tempdir();
         let part = dir.path().join("export.part");
         let output = dir.path().join("export.dat");
@@ -205,7 +332,60 @@ mod tests {
         file.sync_all().unwrap();
         drop(file);
         std::fs::rename(part, &output).unwrap();
-        let file = File::open(output).unwrap();
-        with_user_sid(|sid| verify(&file, sid)).unwrap();
+        check(&output).unwrap();
+    }
+
+    /// In a folder open to everyone: the file has its access from the moment it is
+    /// there, put over a file that others may read, and linked to a new name, as the
+    /// wallet's own writers do. Windows' own tool names the three and nobody else,
+    /// and nothing inherited.
+    #[test]
+    fn a_private_file_keeps_its_access_over_another_and_under_another_name() {
+        let dir = dw_testutil::private_tempdir();
+        share(dir.path());
+        let path = |name: &str| dir.path().join(name);
+        std::fs::write(path("open"), b"old").unwrap();
+        assert!(check(&path("open")).is_err());
+        assert!(
+            listed(&path("open")).contains("(I)"),
+            "{}",
+            listed(&path("open"))
+        );
+        let file = crate::create_new_private(&path("new")).unwrap();
+        with_allowed(|sids| verify(&file, sids)).unwrap();
+        drop(file);
+        crate::rename_write_through(&path("new"), &path("open"), true).unwrap();
+        check(&path("open")).unwrap();
+        std::fs::hard_link(path("open"), path("linked")).unwrap();
+        check(&path("linked")).unwrap();
+        let taken = crate::create_new_private(&path("linked")).unwrap_err();
+        assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
+        check(&path("linked")).unwrap();
+        let access = listed(&path("open"));
+        assert_eq!(access.matches(":(F)").count(), 3, "{access}");
+        assert!(!access.contains("(I)"), "{access}");
+    }
+
+    /// The drive of the tests keeps access lists, so a file there that has none of
+    /// its own is an error, not the case of a drive that keeps none.
+    #[test]
+    fn a_drive_that_keeps_permissions_is_told_apart() {
+        let dir = dw_testutil::private_tempdir();
+        let file = File::create(dir.path().join("plain")).unwrap();
+        assert!(keeps_permissions(&file).unwrap());
+    }
+
+    /// Prints who has access in the folder that holds the wallet, as a fact for
+    /// whoever changes the list here.
+    #[test]
+    #[ignore = "prints the access of this computer's profile folder"]
+    fn print_the_profile_folders_access() {
+        for folder in ["APPDATA", "LOCALAPPDATA"] {
+            let folder = std::path::PathBuf::from(std::env::var_os(folder).unwrap());
+            let file = folder.join(format!("dw-fs-access-{}", std::process::id()));
+            std::fs::write(&file, b"x").unwrap();
+            println!("{}{}", listed(&folder), listed(&file));
+            std::fs::remove_file(&file).unwrap();
+        }
     }
 }

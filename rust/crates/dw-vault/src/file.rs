@@ -279,16 +279,9 @@ pub(crate) fn sync_placed(dir: &Path) -> Result<(), VaultError> {
     Ok(())
 }
 
-/// Writes a file that is not there yet (mode 0600), and fsyncs it.
+/// Writes a file that is not there yet, its owner's alone, and fsyncs it.
 fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut f = opts.open(path)?;
+    let mut f = dw_fs::create_new_private(path)?;
     f.write_all(bytes)?;
     f.sync_all()
 }
@@ -625,6 +618,21 @@ mod tests {
         write(dir, &new).unwrap();
         assert_eq!(read(dir).unwrap().unwrap(), new);
         assert!(!dir.join(TMP_NAME).exists());
+    }
+
+    /// The vault file and the copies kept of it are the user's alone, also over one that others may read.
+    #[cfg(windows)]
+    #[test]
+    fn the_vault_file_is_the_users_alone_on_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        std::fs::write(file_path(dir), b"old").unwrap();
+        assert!(dw_fs::check_owner_only(&file_path(dir)).is_err());
+        write(dir, &a_vault_file(1)).unwrap();
+        dw_fs::check_owner_only(&file_path(dir)).unwrap();
+        let copy = dir.join("copy");
+        write_copy(dir, &copy, b"kept").unwrap();
+        dw_fs::check_owner_only(&copy).unwrap();
     }
 
     /// The same with a program that does not let the file be deleted: the save says that it failed.

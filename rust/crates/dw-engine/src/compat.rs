@@ -1459,17 +1459,25 @@ impl NetworkSession {
     }
 }
 
-/// Creates `dest` (failing `AlreadyExists` if it exists) with mode 0600, and
+/// Creates `dest` (failing `AlreadyExists` if it exists), its owner's alone, and
 /// writes and syncs `bytes`. A failed write removes the partial file.
 fn write_new_private_io(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut f = opts.open(dest)?;
+    write_synced(dw_fs::create_new_private(dest)?, dest, bytes)
+}
+
+/// [`write_new_private_io`] for a sealed backup that the user takes elsewhere.
+/// Windows names a user by this installation of it, so after another one only an
+/// administrator could open a file that is theirs: it takes its folder's access
+/// there, and its passphrase protects it.
+fn write_new_portable_io(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let f = (std::fs::OpenOptions::new().write(true).create_new(true)).open(dest)?;
+    #[cfg(not(windows))]
+    let f = dw_fs::create_new_private(dest)?;
+    write_synced(f, dest, bytes)
+}
+
+fn write_synced(mut f: std::fs::File, dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
         drop(f);
         let _ = std::fs::remove_file(dest);
@@ -1478,12 +1486,15 @@ fn write_new_private_io(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Writes `bytes` to a hidden staging file beside `dest` (mode 0600, named
-/// after `tag`), syncs it, reads it back and only then gives it the name `dest`, failing
-/// `AlreadyExists` if that exists: a stop mid-write leaves nothing at
-/// `dest`.
-pub(crate) fn publish_new_private(dest: &Path, bytes: &[u8], tag: &str) -> std::io::Result<()> {
-    publish_staged(&staging_path(dest, tag)?, dest, bytes)
+/// Writes a sealed backup to a hidden staging file beside `dest`, where the user
+/// chose ([`write_new_portable_io`]; named after `tag`), syncs it, reads it back
+/// and only then gives it the name `dest`, failing `AlreadyExists` if that
+/// exists: a stop mid-write leaves nothing at `dest`.
+pub(crate) fn publish_portable(dest: &Path, bytes: &[u8], tag: &str) -> std::io::Result<()> {
+    let staging = staging_path(dest, tag)?;
+    write_new_portable_io(&staging, bytes)?;
+    staged_holds(&staging, bytes)?;
+    publish_only(&staging, dest, hard_link)
 }
 
 /// Checks that the file at `path` reads back as `want`. What is read may be keys
@@ -1613,9 +1624,10 @@ pub(crate) fn is_staging_name(name: &str, tag: &str) -> bool {
         })
 }
 
-/// [`publish_new_private`] through `staging`. Its result covers the folder's
-/// sync, so `Ok` means the name is durable. A staging file it could not
-/// delete after the publish fails it too, the error naming the file.
+/// Gives `dest` its `bytes` through a `staging` file, its owner's alone. Its
+/// result covers the folder's sync, so `Ok` means the name is durable. A staging
+/// file it could not delete after the publish fails it too, the error naming
+/// the file.
 fn publish_staged(staging: &Path, dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
     publish_staged_with(staging, dest, bytes, hard_link)
 }
@@ -1631,6 +1643,15 @@ fn publish_staged_with(
     link: impl Fn(&Path, &Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     write_staging(staging, bytes)?;
+    publish_only(staging, dest, link)
+}
+
+/// [`publish_written_with`] of a staging file that is for no other name.
+fn publish_only(
+    staging: &Path,
+    dest: &Path,
+    link: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let published = publish_written_with(staging, dest, link);
     if matches!(&published, Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists) {
         let _ = std::fs::remove_file(staging);
@@ -2583,6 +2604,47 @@ mod tests {
             let mode = std::fs::metadata(&f).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+        #[cfg(windows)]
+        dw_fs::check_owner_only(&f).unwrap();
+    }
+
+    /// An automatic backup, and one put in the place of a file that others may
+    /// read, are the user's alone. One the user saves is readable wherever they
+    /// take it.
+    #[cfg(windows)]
+    #[test]
+    fn backups_are_the_users_alone_on_windows() {
+        let dir = dw_testutil::private_tempdir();
+        let (new, open) = (dir.path().join("a.dwbackup"), dir.path().join("b.dwbackup"));
+        publish_written(&stage_private(&new, b"new", "tag").unwrap(), &new).unwrap();
+        dw_fs::check_owner_only(&new).unwrap();
+        let saved = dir.path().join("c.dwbackup");
+        publish_portable(&saved, b"new", "tag").unwrap();
+        assert!(dw_fs::check_owner_only(&saved).is_err());
+        std::fs::write(&open, b"old").unwrap();
+        assert!(dw_fs::check_owner_only(&open).is_err());
+        replace_private(&open, b"old", b"new", "tag").unwrap();
+        dw_fs::check_owner_only(&open).unwrap();
+
+        // Open in another program, or read-only: the old one stays whole, and nothing else.
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        let mut shared = std::fs::OpenOptions::new();
+        let reader = (shared.read(true).share_mode(FILE_SHARE_READ)).open(&open);
+        assert!(replace_private(&open, b"new", b"newer", "tag").is_err());
+        drop(reader.unwrap());
+        let mut read_only = std::fs::metadata(&open).unwrap().permissions();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&open, read_only).unwrap();
+        assert!(replace_private(&open, b"new", b"newer", "tag").is_err());
+        assert_eq!(std::fs::read(&open).unwrap(), b"new");
+        let mut left = names(dir.path());
+        left.sort();
+        assert_eq!(left, ["a.dwbackup", "b.dwbackup", "c.dwbackup"]);
+        let mut writable = std::fs::metadata(&open).unwrap().permissions();
+        #[expect(clippy::permissions_set_readonly_false, reason = "Windows only")]
+        writable.set_readonly(false);
+        std::fs::set_permissions(&open, writable).unwrap();
     }
 
     fn names(dir: &Path) -> Vec<String> {
@@ -2598,9 +2660,9 @@ mod tests {
     fn a_publish_replaces_no_file_and_leaves_no_temporary_file() {
         let dir = dw_testutil::private_tempdir();
         let f = dir.path().join("out.dwbackup");
-        publish_new_private(&f, b"x", "t").unwrap();
+        publish_portable(&f, b"x", "t").unwrap();
         assert_eq!(
-            publish_new_private(&f, b"y", "t").unwrap_err().kind(),
+            publish_portable(&f, b"y", "t").unwrap_err().kind(),
             std::io::ErrorKind::AlreadyExists
         );
         assert_eq!(std::fs::read(&f).unwrap(), b"x");
@@ -2675,7 +2737,7 @@ mod tests {
         let dir = dw_testutil::private_tempdir();
         let f = dir.path().join(format!("{}.dwbackup", "w".repeat(231)));
         assert_eq!(f.file_name().unwrap().len(), 240);
-        publish_new_private(&f, b"x", "dash-wallet-backup").unwrap();
+        publish_portable(&f, b"x", "dash-wallet-backup").unwrap();
         assert_eq!(std::fs::read(&f).unwrap(), b"x");
         assert_eq!(names(dir.path()).len(), 1);
     }
@@ -2708,7 +2770,7 @@ mod tests {
         let dir = dw_testutil::private_tempdir();
         let f = dir.path().join("out.dwbackup");
         dw_appdb::fault::arm(dir.path(), "backup.publish", dw_appdb::fault::Stage::After);
-        assert!(publish_new_private(&f, b"x", "t").is_err());
+        assert!(publish_portable(&f, b"x", "t").is_err());
         assert_eq!(std::fs::read(&f).unwrap(), b"x");
         assert_eq!(names(dir.path()), ["out.dwbackup"]);
     }
@@ -2793,9 +2855,9 @@ mod tests {
         let dir = dw_testutil::private_tempdir();
         let f = dir.path().join("out.dwbackup");
         dw_appdb::fault::arm(dir.path(), "backup.publish", dw_appdb::fault::Stage::Before);
-        assert!(publish_new_private(&f, b"x", "t").is_err());
+        assert!(publish_portable(&f, b"x", "t").is_err());
         assert!(names(dir.path()).is_empty());
-        publish_new_private(&f, b"x", "t").unwrap();
+        publish_portable(&f, b"x", "t").unwrap();
         assert_eq!(std::fs::read(&f).unwrap(), b"x");
     }
 

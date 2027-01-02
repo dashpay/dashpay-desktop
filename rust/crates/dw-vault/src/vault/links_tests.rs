@@ -139,6 +139,8 @@ fn a_link_before_the_vault_is_sealed_when_the_vault_is_created() {
         assert_eq!(mode(&f.links_dir()), 0o700);
         assert_eq!(mode(&f.links_dir().join(format!("{}.dwl", meta.id))), 0o600);
     }
+    #[cfg(windows)]
+    dw_fs::check_owner_only(&f.links_dir().join(format!("{}.dwl", meta.id))).unwrap();
     // A restart before onboarding keeps it.
     drop(v);
     let v = f.open();
