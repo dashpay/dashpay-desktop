@@ -32,7 +32,7 @@ use super::store::{ChainView, Loaded, reserved_of, session_hash, signed_inputs, 
 use crate::coins::{own_address_info, read_coins};
 use crate::history::TxEntry;
 use crate::send::plan::{dust_threshold, fee_for};
-use crate::send::{HandoffOutcome, MIN_FEE_PER_KB, outcome_of_code};
+use crate::send::{HandoffOutcome, RECOMMENDED_FEE_PER_KB, outcome_of_code};
 use crate::tx_actions::{ActivityRefusal, TxActionRefusal};
 use crate::{EngineError, NetworkSession, WalletId};
 
@@ -295,10 +295,11 @@ fn first_spender(history: &HashMap<Txid, TxEntry>, coins: &[OutPoint]) -> Option
     })
 }
 
-/// The relay minimum of an abandon spend of `inputs` coins.
+/// The fee of an abandon spend of `inputs` coins, at the rate every payment
+/// uses. One signed earlier goes out again as it was.
 pub(super) fn spend_fee(inputs: usize) -> u64 {
     fee_for(
-        FeeRate::new(MIN_FEE_PER_KB),
+        FeeRate::new(RECOMMENDED_FEE_PER_KB),
         tx_size(inputs, &[CHANGE_SCRIPT_LEN], 0),
     )
     .unwrap_or(u64::MAX)
