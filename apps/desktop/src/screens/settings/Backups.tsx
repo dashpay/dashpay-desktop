@@ -21,6 +21,7 @@ import { ProtectionPending, ProtectionText } from "../../components/phrase";
 import { Sheet } from "../../components/sheet";
 import { WalletName, walletNamePart } from "../../components/walletName";
 import { detailDate } from "../../format/tx";
+import { shownName } from "../../format/accounts";
 import { walletDisplayName } from "../../format/walletName";
 import { formatLocale, useT } from "../../i18n";
 import { failureText, useModel } from "../../onboarding/model";
@@ -87,7 +88,7 @@ function WalletFileCard({ kind, own, activeWalletId, onOpen }: {
           >
             {own.map((wallet) => (
               <option key={wallet.walletId} value={wallet.walletId}>
-                {walletDisplayName(wallet)}
+                {shownName(wallet, own)}
               </option>
             ))}
           </select>
@@ -140,7 +141,7 @@ export function BackupsTab({ activeWalletId }: { activeWalletId: string | null }
     <>
       {phraseOnly && <PhraseCard wallet={own.find((w) => w.walletId === activeWalletId) ?? own[0]} />}
       {phraseOnly === false && <WalletFileCard kind="backup" own={own} activeWalletId={activeWalletId} onOpen={(wallet) => setSheet({ kind: "backup", wallet })} />}
-      {phraseOnly === false && <AutomaticBackupsCard names={new Map((wallets.data ?? []).map((w) => [w.walletId, walletDisplayName(w)]))} own={own} onBackUp={(wallet) => setSheet({ kind: "backup", wallet })} />}
+      {phraseOnly === false && <AutomaticBackupsCard names={new Map((wallets.data ?? []).map((w) => [w.walletId, shownName(w, wallets.data ?? [])]))} own={own} onBackUp={(wallet) => setSheet({ kind: "backup", wallet })} />}
       {phraseOnly !== null && device.info.mobile && <ListedBackupsCard onOpen={(b) => openListed(b)} />}
       {!restoreOnly && (
         <SettingsCard title={t("settings.backups.cardImportTitle")} testId="settings-import-card">
@@ -335,7 +336,7 @@ function AutomaticBackupFailures({ own, onBackUp }: { own: WalletSummary[]; onBa
     return (
       <div key={walletId} className="settings-backup-failed" data-testid="settings-backup-failed">
         <p className="settings-backup-failed-title">{t("settings.backups.automaticFailed.title")}</p>
-        <p>{t.rich("settings.backups.automaticFailed.body", { wallet: <span className="verbatim">{walletNamePart(walletDisplayName(wallet))}</span>, date })}</p>
+        <p>{t.rich("settings.backups.automaticFailed.body", { wallet: <span className="verbatim">{walletNamePart(shownName(wallet, own))}</span>, date })}</p>
         <DashButton variant="filledBlue" size="small" data-testid="settings-backup-failed-back-up" onClick={() => onBackUp(wallet)}>
           {t("settings.backups.backUp")}
         </DashButton>
@@ -348,7 +349,7 @@ function BackupSheet({ wallet, onClose }: { wallet: WalletSummary; onClose: () =
   const t = useT();
   const backend = useBackend();
   const lock = useLockStatus();
-  const displayName = walletDisplayName(wallet);
+  const displayName = shownName(wallet, useWallets().data ?? []);
   const model = useKeptSheet({ kind: "backup", wallet }, () => new BackupModel(backend, () => backend.now()), (m) => m.working || m.done !== null || m.error !== null);
   useModel(model);
   const encrypted = lock.data?.encrypted !== false;
@@ -717,7 +718,7 @@ function ImportKeysSheet({ onClose }: { onClose: () => void }) {
 function ExportSheet({ wallet, onClose }: { wallet: WalletSummary; onClose: () => void }) {
   const t = useT();
   const backend = useBackend();
-  const displayName = walletDisplayName(wallet);
+  const displayName = shownName(wallet, useWallets().data ?? []);
   const model = useKeptSheet(
     { kind: "export", wallet },
     () => new ExportModel(backend, () => backend.now(), wallet.walletId, wallet.name),

@@ -57,6 +57,8 @@ const WATCH_ONLY_XPUB_KEY: &str = "watch_only_xpub";
 pub struct WalletLoadState {
     /// The wallet this one is a further account of (`accounts.rs`).
     pub account: Option<crate::accounts::AccountOf>,
+    /// That wallet's name.
+    pub account_wallet_name: Option<String>,
     pub wallet_id: WalletId,
     pub name: String,
     /// User-set custom name, when explicitly chosen; `None` when unnamed or cleared.
@@ -310,10 +312,8 @@ impl NetworkSession {
                 let account = crate::accounts::account_of(&live.appdb, id).ok().flatten();
                 WalletLoadState {
                     account,
-                    name: stored
-                        .as_ref()
-                        .map(|n| n.name.clone())
-                        .unwrap_or_else(|| format!("Wallet {}", &id.to_string()[..8])),
+                    account_wallet_name: account.map(|of| self.wallet_name(&of.wallet_id)),
+                    name: self.wallet_name(&id),
                     custom_name: stored.and_then(|n| n.custom_name),
                     dpns_username: is_loaded
                         .then(|| self.verified_dpns_username(&id))

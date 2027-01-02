@@ -11,7 +11,7 @@ import { DashButton } from "../../components/basics";
 import { Sheet } from "../../components/sheet";
 import { WalletName, walletNamePart } from "../../components/walletName";
 import { detailDate } from "../../format/tx";
-import { walletDisplayName } from "../../format/walletName";
+import { shownName } from "../../format/accounts";
 import { useT } from "../../i18n";
 import { networkName } from "../../network/choice";
 import { failureText, useModel } from "../../onboarding/model";
@@ -32,7 +32,7 @@ export function useBackupWallets() {
     known: !read.isPending,
     nameOf: (b: BackupSummary) => {
       const wallet = open.find((w) => w.walletId === b.walletId) ?? states.find((w) => w.walletId === b.walletId);
-      return wallet ? walletDisplayName(wallet) : t("settings.backups.removedWallet", { id: b.walletId.slice(0, 8) });
+      return wallet ? shownName(wallet, states.length > 0 ? states : open) : t("settings.backups.removedWallet", { id: b.walletId.slice(0, 8) });
     },
     /** In the app with its keys, open or closed. One that only watches gets them from its backup. */
     present: (b: BackupSummary) => {

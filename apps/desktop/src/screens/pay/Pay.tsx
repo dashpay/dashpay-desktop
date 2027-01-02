@@ -6,7 +6,7 @@ import { errorMessage } from "../../api/errorText";
 import type { AbandonedPayment, ContactDetailInfo, ContactRecipient, KnownPayee, NetworkInfo, TipKindName } from "../../api/generated/types";
 import { isAnswered, keys, useBackend, useBalance, useDexAssets, useEarlierPayments, useLockStatus, usePaymentPending, usePlatformActivity, usePlainSpendable, usePoolBalances, useShieldedStatus, useWalletDashPayInfoMap, useWallets } from "../../api/queries";
 import { txNotesKey } from "../../history/taxCategory";
-import { walletDisplayName } from "../../format/walletName";
+import { shownName } from "../../format/accounts";
 import { heldForRescan } from "../../app/rescanHold";
 import { RescanHoldAction } from "../RescanHoldAction";
 import { navigate, ui, useUi, type PayPrefill } from "../../app/ui";
@@ -117,7 +117,7 @@ export function Pay({
     [allWallets, walletId, walletDashPay],
   );
   const currentWalletName = currentWallet
-    ? walletDisplayName(currentWallet, walletDashPay.get(walletId)?.mainName)
+    ? shownName(currentWallet, allWallets, walletDashPay.get(walletId)?.mainName)
     : null;
   const { owner, retry: retryOwner } = useContactsOwner(walletId);
   const selection = useUi((s) => s.payContact?.walletId === walletId ? s.payContact : null);
@@ -1857,7 +1857,7 @@ export function Pay({
             disabled={phase.kind !== "editing" || balanceOpen || platformSubmitting}
             addressError={walletError ?? addrError ?? fieldError("address")}
             shieldedHint={(!trezor && shieldedTo && !spendsOff && !tip) || (shieldedUnread && address?.route === "shielded" && !tip)}
-            note={tip ? t.rich(`dashpay.tips.receives.${tip.kind}`, { name: <span className="verbatim">{tipName(tip)}</span> }) : externalNote}
+            note={tip ? t.rich(`dashpay.tips.receives.${tip.kind}`, { name: <span className="verbatim">{tipName(tip)}</span> }) : targetWallet?.sameWallet ? t("accounts.linked") : externalNote}
             scanner={scanner}
             onText={changeRecipient}
             onValidation={validate}

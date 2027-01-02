@@ -441,6 +441,10 @@ pub struct WalletSummary {
     pub trezor: bool,
     /// The vault holds the wallet's recovery phrase.
     pub has_mnemonic: bool,
+    /// The wallet this one is a further account of.
+    pub account: Option<WalletAccount>,
+    /// Its recovery phrase was not made on this device, so it may have had accounts that aren't here.
+    pub restored: bool,
     /// Imported from a Dash Core wallet that had gone further than a restore
     /// of the recovery phrase scans.
     pub legacy_issued: bool,
@@ -455,6 +459,27 @@ pub struct WalletSummary {
     pub balances: Option<Balances>,
 }
 
+/// The wallet an account belongs to, its number (1 is the first after the wallet itself) and that wallet's
+/// own name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WalletAccount {
+    pub wallet_id: String,
+    pub index: u32,
+    pub wallet_name: String,
+}
+
+impl WalletAccount {
+    pub(crate) fn of(account: Option<dw_engine::AccountOf>, wallet_name: Option<String>) -> Option<Self> {
+        let of = account?;
+        Some(Self {
+            wallet_id: of.wallet_id.to_string(),
+            index: of.index,
+            wallet_name: wallet_name.unwrap_or_default(),
+        })
+    }
+}
+
 /// What a wallet is called, and nothing else of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -465,6 +490,8 @@ pub struct WalletName {
     pub custom_name: Option<String>,
     /// As in `WalletSummary`.
     pub dpns_username: Option<String>,
+    /// As in `WalletSummary`.
+    pub account: Option<WalletAccount>,
 }
 
 impl From<WalletInfo> for WalletName {
@@ -474,6 +501,7 @@ impl From<WalletInfo> for WalletName {
             name,
             custom_name,
             dpns_username,
+            account,
             ..
         } = w.into();
         WalletName {
@@ -481,6 +509,7 @@ impl From<WalletInfo> for WalletName {
             name,
             custom_name,
             dpns_username,
+            account,
         }
     }
 }
@@ -495,7 +524,9 @@ impl From<WalletInfo> for WalletSummary {
             watch_only,
             trezor,
             has_mnemonic,
-            account: _,
+            account,
+            account_wallet_name,
+            restored,
             legacy_issued,
             raised_lookahead,
             hd,
@@ -511,6 +542,8 @@ impl From<WalletInfo> for WalletSummary {
             watch_only,
             trezor,
             has_mnemonic,
+            account: WalletAccount::of(account, account_wallet_name),
+            restored,
             legacy_issued,
             raised_lookahead,
             hd,

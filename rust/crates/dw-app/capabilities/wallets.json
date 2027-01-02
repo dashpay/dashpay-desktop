@@ -14,6 +14,7 @@
     "allow-wallet-scan-height",
     "allow-create-wallet",
     "allow-import-wallet",
+    "allow-add-account",
     "allow-import-watch-only",
     "allow-trezor-account",
     "allow-trezor-prompt",

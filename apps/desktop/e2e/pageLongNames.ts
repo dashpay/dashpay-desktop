@@ -5,7 +5,7 @@ import { CONNECT_LINKS } from "../src/fixture/connect";
 import { CLUB } from "../src/fixture/masternodes";
 import { FIXTURE_BACKUP_DIR } from "../src/fixture/settings";
 import { said } from "../src/i18n/testing";
-import { LONG_NAME, LONG_WALLET, lineFits, nameWallet, sheetOverruns } from "./sheetFits";
+import { ellipsisFits, LONG_NAME, LONG_WALLET, lineFits, nameWallet, sheetOverruns } from "./sheetFits";
 
 // The pages and remaining sheets that name something, each driven to where it draws a 63-character username, a
 // 64-character wallet or node name, a long host or a 25-character token name. Values the fixture cannot hold are
@@ -75,6 +75,42 @@ export const CASES: Record<string, (w: Where) => Promise<void>> = {
     await w.page.getByTestId("settings-backup-list").waitFor();
     await lineFits(w.page, "backup list", `[data-testid="settings-backup-list"] ${w.phone ? ".ph-item-value" : "li"}`, LONG_WALLET);
     await lineFits(w.page, "failed backup", '[data-testid="settings-backup-failed"] p', LONG_WALLET);
+  },
+
+  "Accounts: a 64-character wallet and account in the switcher, Settings ▸ Wallets and its sheets": async (w) => {
+    const account = LONG_WALLET.split("").reverse().join("");
+    await open(w, "accounts");
+    await w.page.evaluate(([wallet, account]) => {
+      const f = window.__dwFixture!;
+      const all = f.world.wallets;
+      const first = all[0].summary;
+      all.forEach((x) => {
+        const of = x.summary.account;
+        if (x.summary.walletId === first.walletId) x.summary = { ...first, name: wallet, customName: wallet };
+        else if (of) x.summary = { ...x.summary, account: { ...of, walletName: wallet }, ...(of.index === 1 ? { name: account, customName: account } : {}) };
+      });
+      f.emit({ kind: "walletCreated", network: f.world.launch.network.dirName, walletId: first.walletId });
+    }, [LONG_WALLET, account] as const);
+    await press(w, "toolbar-wallet-picker");
+    await w.page.getByTestId("toolbar-wallet-menu").waitFor();
+    await ellipsisFits(w.page, "menu, wallet", ".wallet-menu-group-name");
+    await ellipsisFits(w.page, "menu, account", ".wallet-menu-group > .wallet-menu-item:nth-child(3) .wallet-menu-name");
+    await press(w, "toolbar-menu-manage-wallets");
+    await w.page.getByTestId("settings-add-account").waitFor();
+    if (w.phone) await ellipsisFits(w.page, "settings", ':is([data-testid="settings-group-a1a1a1a1"], [data-testid="settings-wallet-01aca1a1"]) .settings-wallet-name');
+    else for (const name of [LONG_WALLET, account]) await lineFits(w.page, "settings", ".settings-wallet-name", name);
+    await press(w, "settings-group-a1a1a1a1-remove");
+    await w.page.getByTestId("settings-remove-accounts").waitFor();
+    await lineFits(w.page, "remove sheet", '[data-testid="settings-remove-accounts"] li', account);
+    await sheetFits(w.page, "remove sheet");
+    await w.page.keyboard.press("Escape");
+    await press(w, "settings-wallet-01aca1a1-remove");
+    await w.page.getByTestId("settings-remove-funded").waitFor();
+    await sheetFits(w.page, "remove an account");
+    await w.page.keyboard.press("Escape");
+    await press(w, "settings-add-account");
+    await w.page.getByRole("dialog").waitFor();
+    await sheetFits(w.page, "add account");
   },
 
   "Settings ▸ Advanced: a 63-character own username in an identity's row and in Connected apps' intro": async (w) => {

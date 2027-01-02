@@ -396,6 +396,11 @@ function Done({ model, onDone }: { model: OnboardingModel; onDone: (walletId: st
             ? t(model.withBip39Passphrase ? "onboarding.ready.createdWithBip39" : "onboarding.ready.created")
             : t("onboarding.ready.restored")}
       </p>
+      {model.flow !== "create" && model.flow !== "hardware" && (
+        <p className="field-hint" data-testid="onboarding-accounts-hint">
+          {t("accounts.afterRestore")}
+        </p>
+      )}
       {model.restoredSkipped && (
         <p className="onboarding-text" role="status" data-testid="onboarding-file-skipped">
           {model.restoredSkipped.keys > 0 && t("onboarding.file.keysSkipped", { count: model.restoredSkipped.keys })}

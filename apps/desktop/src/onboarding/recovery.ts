@@ -6,6 +6,7 @@
 
 import type { Backend } from "../api/backend";
 import type { PhraseCheck, RevealedMnemonic } from "../api/generated/types";
+import { groupName, phraseWallet } from "../format/accounts";
 import { walletDisplayName } from "../format/walletName";
 import { t } from "../i18n";
 import { LockModel } from "./lock";
@@ -176,9 +177,15 @@ export class RecoveryPhraseModel extends Model {
       if (epoch !== this.#epoch) return;
       const secrets = new Set(status.walletsWithSecrets);
       this.encrypted = status.encrypted;
-      this.wallets = summaries
-        .filter((s) => s.hasMnemonic && !s.watchOnly && secrets.has(s.walletId))
-        .map((s) => ({ walletId: s.walletId, name: walletDisplayName(s) }));
+      const held = summaries.filter((s) => s.hasMnemonic && !s.watchOnly && secrets.has(s.walletId));
+      // An account's phrase is its wallet's, which restores all of its accounts.
+      this.wallets = held
+        .filter((s) => phraseWallet(s.walletId, held) === s.walletId)
+        .map((s) => {
+          const accounts = held.some((a) => a.account?.walletId === s.walletId) ? groupName(s) : null;
+          return { walletId: s.walletId, name: accounts ?? walletDisplayName(s), accounts };
+        });
+      if (preferred !== null) preferred = phraseWallet(preferred, held);
       this.#pending = new Set(byPhone.filter((b) => b.state === "pending").map((b) => b.walletId));
     } catch (e) {
       if (epoch !== this.#epoch) return;

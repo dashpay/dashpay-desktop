@@ -38,10 +38,6 @@ use crate::state::{AppState, parse_wallet_id};
 
 pub(crate) const EXCLUDED: &[(&str, &str)] = &[
     (
-        "NetworkSession::add_account",
-        "dwcli only, until the app has its screens (docs/design/ACCOUNTS.md)",
-    ),
-    (
         "NetworkSession::account_wallets",
         "internal: an account's phrase backup fact is its wallet's",
     ),

@@ -312,6 +312,13 @@ impl Looks {
     }
 }
 
+/// Whether this device made `id`'s phrase.
+pub(crate) fn phrase_made_here(db: &dw_appdb::AppDb, id: WalletId) -> dw_appdb::Result<bool> {
+    let scope = dw_appdb::local_scope(&id.to_string());
+    Ok(db.setting(&scope, CREATED_HERE_KEY)?.is_some()
+        || db.setting(&scope, GENERATED_HERE_KEY)?.is_some())
+}
+
 impl NetworkSession {
     /// Starts SPV (DASHPAY §2.5). Returns once the start is scheduled: an
     /// engine task brings the wallets' DashPay state up first and then
@@ -1640,12 +1647,7 @@ impl NetworkSession {
 
     /// Whether this device made `id`'s phrase.
     pub(crate) async fn made_here(&self, id: WalletId) -> Result<bool, EngineError> {
-        let scope = dw_appdb::local_scope(&id.to_string());
-        self.appdb_op(move |db| {
-            Ok(db.setting(&scope, CREATED_HERE_KEY)?.is_some()
-                || db.setting(&scope, GENERATED_HERE_KEY)?.is_some())
-        })
-        .await
+        self.appdb_op(move |db| phrase_made_here(db, id)).await
     }
 
     /// Forgets that Platform proved `id` owns no identity: a search found one.

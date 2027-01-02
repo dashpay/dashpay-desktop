@@ -3,7 +3,7 @@
 
 import type { WalletSummary } from "../../api/generated/types";
 import type { WalletDashPayInfo } from "../../api/queries";
-import { walletAvatarLetter, walletDisplayName } from "../../format/walletName";
+import { accountLetters, phraseWallet, shownName } from "../../format/accounts";
 import { t } from "../../i18n";
 
 /** Another open wallet in this app that Pay can send to directly. */
@@ -16,6 +16,8 @@ export interface WalletPayee {
   /** Main DashPay identity of the target wallet, if any (for its own verified avatar picture). */
   identity: string | null;
   watchOnly: boolean;
+  /** An account of the same wallet as the one that pays: a public payment shows that they belong together. */
+  sameWallet: boolean;
 }
 
 const cleanUsername = (username: string | null | undefined): string | null =>
@@ -29,9 +31,10 @@ export interface ReviewedWallet {
   note: string;
 }
 
-/** Builds a `WalletPayee` using the same display-name and avatar rules as the wallet switcher. */
-export function walletPayeeOf(wallet: WalletSummary, dashPay?: WalletDashPayInfo): WalletPayee {
-  const name = walletDisplayName(wallet, dashPay?.mainName);
+/** Builds a `WalletPayee` using the same display-name and avatar rules as the wallet switcher. `wallets`: all that
+ * are open, `currentWalletId` the one that pays. */
+export function walletPayeeOf(wallet: WalletSummary, dashPay?: WalletDashPayInfo, wallets: readonly WalletSummary[] = [wallet], currentWalletId = ""): WalletPayee {
+  const name = shownName(wallet, wallets, dashPay?.mainName);
   const username = cleanUsername(dashPay?.mainName) ?? cleanUsername(wallet.dpnsUsername);
   const sub =
     username !== null && name.toLocaleLowerCase() !== `${username}.dash`.toLocaleLowerCase()
@@ -41,9 +44,10 @@ export function walletPayeeOf(wallet: WalletSummary, dashPay?: WalletDashPayInfo
     walletId: wallet.walletId,
     name,
     sub,
-    letters: walletAvatarLetter(name),
+    letters: accountLetters(wallet, name),
     identity: dashPay?.identity ?? null,
     watchOnly: wallet.watchOnly,
+    sameWallet: phraseWallet(wallet.walletId, wallets) === phraseWallet(currentWalletId, wallets),
   };
 }
 
@@ -55,7 +59,7 @@ export function otherWalletPayees(
 ): WalletPayee[] {
   return wallets
     .filter((w) => w.walletId !== currentWalletId)
-    .map((w) => walletPayeeOf(w, dashPay?.get(w.walletId)));
+    .map((w) => walletPayeeOf(w, dashPay?.get(w.walletId), wallets, currentWalletId));
 }
 
 /** Wallets matching a typed recipient query (case-insensitive), prefix matches ranked first. */

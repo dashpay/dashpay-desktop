@@ -28,6 +28,8 @@ const WALLET: WalletSummary = {
   watchOnly: false,
   trezor: false,
   hasMnemonic: true,
+  account: null,
+  restored: false,
   legacyIssued: false,
   raisedLookahead: false,
   hd: true,

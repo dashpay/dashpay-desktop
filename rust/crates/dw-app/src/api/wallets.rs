@@ -11,7 +11,7 @@ use ts_rs::TS;
 use zeroize::Zeroizing;
 
 use crate::api::vault::adding_wallet;
-use crate::dto::{Balances, WalletName, WalletSummary, mirror_enum};
+use crate::dto::{Balances, WalletAccount, WalletName, WalletSummary, mirror_enum};
 use crate::error::AppError;
 use crate::ipc::commands;
 use crate::phrase_backup;
@@ -405,12 +405,15 @@ pub struct WalletLoadStatus {
     pub trezor: bool,
     /// Where the Trezor keeps the account, such as `m/44'/5'/0'`.
     pub trezor_path: Option<String>,
+    /// The wallet this one is a further account of.
+    pub account: Option<WalletAccount>,
 }
 
 impl From<WalletLoadState> for WalletLoadStatus {
     fn from(w: WalletLoadState) -> Self {
         let WalletLoadState {
-            account: _,
+            account,
+            account_wallet_name,
             wallet_id,
             name,
             custom_name,
@@ -431,6 +434,7 @@ impl From<WalletLoadState> for WalletLoadStatus {
             watch_only,
             trezor,
             trezor_path,
+            account: WalletAccount::of(account, account_wallet_name),
         }
     }
 }
@@ -652,6 +656,17 @@ commands! {
             tracing::warn!(error = %e, "the new wallet's phrase backup was not recorded; it stays pending");
         }
         Ok(id)
+    }
+
+    /// Adds a wallet's next account, a wallet of its own whose seed comes from the wallet's recovery
+    /// phrase (docs/design/ACCOUNTS.md): one removed before comes back at its number. Needs the
+    /// unlocked wallet, as adding one does. Returns its wallet id.
+    #[facade("NetworkSession::add_account")]
+    fn add_account(state, wallet_id: String, name: Option<String>) -> String {
+        let id = parse_wallet_id(&wallet_id)?;
+        let session = state.session().await?;
+        let _limit = adding_wallet(&state, &session).await?;
+        Ok(session.add_account(id, name).await?.to_string())
     }
 
     /// `path` is the account's on the device, such as `m/44'/5'/1'`; `null` the first Dash account's.
@@ -1142,7 +1157,11 @@ mod tests {
     #[test]
     fn load_states_map_to_hex_ids() {
         let s = WalletLoadStatus::from(WalletLoadState {
-            account: None,
+            account: Some(dw_engine::AccountOf {
+                wallet_id: dw_engine::WalletId([0x33; 32]),
+                index: 1,
+            }),
+            account_wallet_name: Some("Savings".into()),
             wallet_id: dw_engine::WalletId([0x22; 32]),
             name: "W".into(),
             custom_name: Some("W".into()),
@@ -1157,5 +1176,8 @@ mod tests {
         assert_eq!(s.custom_name.as_deref(), Some("W"));
         assert!(!s.loaded && s.load_on_startup && s.watch_only && s.trezor);
         assert_eq!(s.trezor_path.as_deref(), Some("m/44'/5'/2'"));
+        let of = s.account.unwrap();
+        assert_eq!((of.wallet_id, of.index), ("33".repeat(32), 1));
+        assert_eq!(of.wallet_name, "Savings");
     }
 }

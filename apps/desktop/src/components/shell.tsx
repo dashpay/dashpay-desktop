@@ -9,9 +9,11 @@ import { useBackHandler } from "../app/navigation";
 import { useSheetDrag } from "./sheetDrag";
 import { useClosing } from "./sheetExit";
 import { useCompact } from "../app/layout";
+import { useLaunch } from "../app/launch";
 import { IS_MAC, isSidebarShortcut, sidebarShortcutLive, toggleSidebar } from "../app/sidebar";
 import { useShownMainName } from "../dashpay/queries";
 import { namesState, type NamesState } from "../dashpay/status";
+import { accountLetters, accountName, groupName, shownName, walletGroups } from "../format/accounts";
 import { walletAvatarLetter, walletDisplayName } from "../format/walletName";
 import { useT, type Translate } from "../i18n";
 import { useModel } from "../onboarding/model";
@@ -19,6 +21,7 @@ import { updatesModel } from "../settings/updates";
 import { DashButton, DashLogo, EyeIcon } from "./basics";
 import { VectorIcon } from "./icons/vector";
 import { WalletName } from "./walletName";
+import { WalletTotal } from "./walletTotal";
 import { barSync, type SyncItem } from "../format/syncItems";
 import { Avatar } from "../screens/contacts/Avatar";
 
@@ -293,24 +296,26 @@ function chipText(t: Translate, chip: Exclude<ChipState, { kind: "identity" } | 
 
 type MenuFocusTarget = "active" | "first" | "last";
 
-/** A wallet in the switcher's menu; the selected one keeps the trigger's `currentName`. */
+/** A wallet or account in the switcher's menu; the selected one keeps the trigger's username. */
 function WalletMenuItem({
   wallet,
+  nested,
   identity,
   selected,
-  currentName,
   liveName,
   onSelect,
 }: {
   wallet: WalletSummary;
+  /** Under its wallet's name, among its other accounts. */
+  nested: boolean;
   identity: string | null;
   selected: boolean;
-  currentName: string;
   liveName: string | null;
   onSelect: () => void;
 }) {
-  const shown = useShownMainName(selected ? null : wallet.walletId, liveName);
-  const name = selected ? currentName : walletDisplayName(wallet, shown);
+  const launch = useLaunch();
+  const shown = useShownMainName(wallet.walletId, liveName);
+  const name = nested ? accountName(wallet, shown) : walletDisplayName(wallet, shown);
   return (
     <button
       type="button"
@@ -321,8 +326,11 @@ function WalletMenuItem({
       data-wallet-id={wallet.walletId}
       onClick={onSelect}
     >
-      <Avatar letters={walletAvatarLetter(name)} size="chip" identity={identity} own walletId={wallet.walletId} />
-      <WalletName className="wallet-menu-name" name={name} />
+      <Avatar letters={nested ? accountLetters(wallet, name) : walletAvatarLetter(name)} size="chip" identity={identity} own walletId={wallet.walletId} />
+      <span className="wallet-menu-text">
+        <WalletName className="wallet-menu-name" name={name} />
+        {launch && <WalletTotal walletId={wallet.walletId} network={launch.network} className="wallet-menu-balance" testId="toolbar-wallet-balance" />}
+      </span>
       {selected && <CheckIcon />}
     </button>
   );
@@ -409,7 +417,9 @@ export function WalletSwitcher({
   if (!current) return null;
 
   const currentIdentity = currentInfo?.identity ?? (chip?.kind === "identity" ? chip.identity : null);
-  const displayName = walletDisplayName(current, currentMainName);
+  const displayName = shownName(current, wallets, currentMainName);
+  const several = walletGroups(wallets).some((g) => g.accounts.length > 1 && g.accounts.some((w) => w.walletId === current.walletId));
+  const letters = several ? accountLetters(current, accountName(current, currentMainName)) : walletAvatarLetter(displayName);
 
   const onTriggerKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
     if (e.key === "ArrowDown") {
@@ -464,8 +474,9 @@ export function WalletSwitcher({
         onClick={() => (open ? close({ refocus: false }) : openMenu("active"))}
         onKeyDown={onTriggerKeyDown}
       >
-        <Avatar letters={walletAvatarLetter(displayName)} size="chip" identity={currentIdentity} own walletId={current.walletId} />
-        <WalletName className="toolbar-wallet-name" name={displayName} />
+        <Avatar letters={letters} size="chip" identity={currentIdentity} own walletId={current.walletId} />
+        {/* A phone has room for the account only; its menu names the wallet above it. */}
+        <WalletName className="toolbar-wallet-name" name={compact && several ? accountName(current, currentMainName) : displayName} />
         <ChevronIcon open={open} />
       </button>
       {/* A phone draws the menu as a bottom sheet over this scrim; a tap on it closes the menu. */}
@@ -497,24 +508,36 @@ export function WalletSwitcher({
               </button>
             </span>
           </div>
-          {wallets.map((w) => {
-            const selected = w.walletId === current.walletId;
-            const info = walletDashPay?.get(w.walletId);
-            return (
-              <WalletMenuItem
-                key={w.walletId}
-                wallet={w}
-                identity={selected ? currentIdentity : (info?.identity ?? null)}
-                selected={selected}
-                currentName={displayName}
-                liveName={info?.mainName ?? null}
-                onSelect={() => {
-                  close({ refocus: true });
-                  if (!selected) switchWallet(w.walletId);
-                }}
-              />
-            );
-          })}
+          <div className="wallet-menu-wallets">
+            {walletGroups(wallets).map(({ wallet, accounts }) => {
+              const nested = accounts.length > 1;
+              const items = accounts.map((w) => {
+                const selected = w.walletId === current.walletId;
+                const info = walletDashPay?.get(w.walletId);
+                return (
+                  <WalletMenuItem
+                    key={w.walletId}
+                    wallet={w}
+                    nested={nested}
+                    identity={selected ? currentIdentity : (info?.identity ?? null)}
+                    selected={selected}
+                    liveName={info?.mainName ?? (selected && chip?.kind === "identity" ? chip.username : null)}
+                    onSelect={() => {
+                      close({ refocus: true });
+                      if (!selected) switchWallet(w.walletId);
+                    }}
+                  />
+                );
+              });
+              if (!nested) return items;
+              return (
+                <div key={wallet.walletId} role="group" aria-label={groupName(wallet)} className="wallet-menu-group" data-testid={`toolbar-wallet-group-${wallet.walletId.slice(0, 8)}`}>
+                  <WalletName className="wallet-menu-group-name" name={groupName(wallet)} />
+                  {items}
+                </div>
+              );
+            })}
+          </div>
           <div role="separator" className="wallet-menu-sep" />
           {(chip?.kind === "identity" || chip?.kind === "contest") && (
             <button

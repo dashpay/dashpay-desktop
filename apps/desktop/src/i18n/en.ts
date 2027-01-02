@@ -3,6 +3,7 @@
 // ./glossary.md keep their meaning in every language. docs/design/LOCALIZATION.md says how to add one.
 
 import type { Tree } from "./core";
+import { accounts } from "./catalog/accounts";
 import { activity } from "./catalog/activity";
 import { app } from "./catalog/app";
 import { coinjoin } from "./catalog/coinjoin";
@@ -57,6 +58,7 @@ export const en = {
   explore,
   walletconnect,
   home,
+  accounts,
   activity,
   receive,
   pay,

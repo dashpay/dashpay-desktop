@@ -6,7 +6,7 @@
 
 import { hasCode, type Backend } from "../api/backend";
 import { forgetWalletLocalState } from "../app/walletLocalState";
-import type { ShieldedHoldReason } from "../api/generated/types";
+import type { ShieldedHoldReason, WalletAccount } from "../api/generated/types";
 import { withTable } from "../dashpay/status";
 import { hasRefusedNameCharacter } from "../format/walletName";
 import { messageTable, t } from "../i18n";
@@ -86,8 +86,14 @@ export interface WalletRow {
   trezor: boolean;
   trezorPath: string | null;
   hasMnemonic: boolean | null;
+  /** Its phrase came from elsewhere: it may have had accounts that aren't here. */
+  restored: boolean;
   legacyIssued: boolean | null;
+  account: WalletAccount | null;
 }
+
+/** Whether `row` can have accounts: it is open, its recovery phrase is here, and it isn't an account itself. */
+export const canHaveAccounts = (row: Pick<WalletRow, "loaded" | "hasMnemonic" | "watchOnly" | "account">) => row.loaded && !row.watchOnly && row.hasMnemonic === true && row.account === null;
 
 const MAX_NAME = 64;
 
@@ -138,9 +144,9 @@ export class WalletsModel extends Model {
       this.rows = states
         ? states.map((s) => {
             const summary = open.get(s.walletId);
-            return { ...s, hasMnemonic: summary?.hasMnemonic ?? null, legacyIssued: summary?.legacyIssued ?? null };
+            return { ...s, hasMnemonic: summary?.hasMnemonic ?? null, legacyIssued: summary?.legacyIssued ?? null, restored: summary?.restored ?? false };
           })
-        : summaries.map(({ walletId, name, customName, dpnsUsername, watchOnly, trezor, hasMnemonic, legacyIssued }) => ({ walletId, name, customName, dpnsUsername, loaded: true, loadOnStartup: true, watchOnly, trezor, trezorPath: paths.get(walletId) ?? null, hasMnemonic, legacyIssued }));
+        : summaries.map(({ walletId, name, customName, dpnsUsername, watchOnly, trezor, hasMnemonic, legacyIssued, account, restored }) => ({ walletId, name, customName, dpnsUsername, loaded: true, loadOnStartup: true, watchOnly, trezor, trezorPath: paths.get(walletId) ?? null, hasMnemonic, legacyIssued, account, restored }));
       if (this.#readFailed) this.error = null;
       this.#readFailed = false;
     } catch (e) {
@@ -161,10 +167,11 @@ export class WalletsModel extends Model {
     return !this.fallback && row.loaded && this.openCount > 1;
   }
 
-  /** Remove is refused for the last open wallet while closed ones exist: onboarding would open
-   * with no way back to them (D26). */
+  /** Remove is refused when only closed wallets would be left: onboarding would open with no way
+   * back to them (D26). A wallet's accounts go with it. */
   canRemove(row: WalletRow): boolean {
-    return row.loaded && !(this.openCount === 1 && this.rows.some((r) => !r.loaded));
+    const left = this.rows.filter((r) => r.walletId !== row.walletId && r.account?.walletId !== row.walletId);
+    return row.loaded && (left.length === 0 || left.some((r) => r.loaded));
   }
 
   /** The last wallet on the load-on-startup list stays on it: with no wallet open at start, closed ones cannot be reached. */
@@ -237,7 +244,7 @@ export class WalletsModel extends Model {
   }
 }
 
-type RemoveApi = Pick<Backend, "lockStatus" | "unlock" | "unlockMixingOnly" | "authorize" | "removeWallet" | "revokeGrant" | "balance">;
+type RemoveApi = Pick<Backend, "lockStatus" | "unlock" | "unlockMixingOnly" | "authorize" | "removeWallet" | "revokeGrant" | "balance" | "loadWallet">;
 
 /** Remove wallet (IOS-110, D18): the confirmation, a fresh `heldAwaiting` check, the passphrase for
  * a `wipe` grant, then `removeWallet`. */
@@ -255,6 +262,8 @@ export class RemoveWalletModel extends Model {
     private readonly api: RemoveApi,
     readonly walletId: string,
     private readonly loaded = true,
+    /** The wallet's further accounts, which go with it: the closed ones are opened first, as the engine asks. */
+    private readonly accounts: readonly Pick<WalletRow, "walletId" | "loaded">[] = [],
   ) {
     super();
     this.lock = new LockModel(api);
@@ -325,7 +334,8 @@ export class RemoveWalletModel extends Model {
       this.changed();
       let awaiting = false;
       try {
-        awaiting = (await this.api.balance(this.walletId))?.heldAwaiting ?? false;
+        for (const a of this.accounts) if (!a.loaded) await this.api.loadWallet(a.walletId);
+        for (const id of [this.walletId, ...this.accounts.map((a) => a.walletId)]) awaiting ||= (await this.api.balance(id))?.heldAwaiting ?? false;
       } catch (e) {
         this.#checking = false;
         void this.api.revokeGrant(grant).catch(() => {});
@@ -356,7 +366,7 @@ export class RemoveWalletModel extends Model {
     this.changed();
     try {
       await this.api.removeWallet(this.walletId, grant);
-      forgetWalletLocalState(this.walletId);
+      for (const id of [this.walletId, ...this.accounts.map((a) => a.walletId)]) forgetWalletLocalState(id);
       this.step = "done";
     } catch (e) {
       this.api.revokeGrant(grant).catch(() => {});
@@ -368,6 +378,36 @@ export class RemoveWalletModel extends Model {
         this.step = "confirm";
       }
     }
+    this.changed();
+  }
+}
+
+/** Add account: the wallet it is added to, and an optional name. */
+export class AddAccountModel extends Model {
+  error: string | null = null;
+  working = false;
+  added: string | null = null;
+
+  constructor(private readonly api: Pick<Backend, "addAccount">) {
+    super();
+  }
+
+  async add(walletId: string, name: string) {
+    if (this.working) return;
+    const given = optionalName(name);
+    if (given === undefined) {
+      this.error = nameRuleBroken(name);
+      return this.changed();
+    }
+    this.working = true;
+    this.error = null;
+    this.changed();
+    try {
+      this.added = await this.api.addAccount(walletId, given);
+    } catch (e) {
+      this.error = hasCode(e, "empty_accounts") ? t("accounts.add.empty") : hasCode(e, "account_limit") ? t("accounts.add.limit") : failureText(e);
+    }
+    this.working = false;
     this.changed();
   }
 }

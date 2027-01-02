@@ -480,6 +480,7 @@ export interface Backend {
   unloadWallet(walletId: string): Promise<null>;
   setLoadOnStartup(walletId: string, loadOnStartup: boolean): Promise<null>;
   renameWallet(walletId: string, name: string): Promise<null>;
+  addAccount(walletId: string, name: string | null): Promise<string>;
   /** Deletes a wallet and its data with a `wipe` grant (IOS-110). */
   removeWallet(walletId: string, grantId: string): Promise<null>;
   importWatchOnly(xpub: string, options: WatchOnlyOptions): Promise<string>;

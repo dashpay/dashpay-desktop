@@ -6000,12 +6000,8 @@ fn an_unwritten_phrase_goes_by_what_holds_once_the_phones_lock_answered() {
 }
 
 fn add_account(demo: &Demo, wallet: &str) -> String {
-    let state = demo.handle().state::<AppState>();
-    tauri::async_runtime::block_on(async {
-        let session = state.session().await.unwrap();
-        let id = session.add_account(wallet.parse().unwrap(), None).await;
-        id.unwrap().to_string()
-    })
+    let added = demo.ok("add_account", json!({ "walletId": wallet, "name": null }));
+    added.as_str().unwrap().to_owned()
 }
 
 fn backup_states(demo: &Demo) -> Vec<(String, String)> {
@@ -6025,6 +6021,18 @@ fn an_account_is_backed_up_when_its_wallet_is() {
     let (demo, wallet, mnemonic) = pin_wallet_backed_up(&store, &clock, false);
     unlock_pin(&demo, PIN).unwrap();
     let account = add_account(&demo, &wallet);
+    let listed = demo.ok("list_wallets", json!({}));
+    assert_eq!(listed[1]["walletId"], json!(account));
+    assert_eq!(listed[0]["restored"], json!(false), "made here");
+    assert_eq!(
+        listed[1]["account"],
+        json!({ "walletId": wallet, "index": 1, "walletName": "Wallet 1" })
+    );
+    demo.err(
+        "add_account",
+        json!({ "walletId": account, "name": null }),
+        "no_accounts",
+    );
     let record = |wallet: &str, fact| {
         let state = demo.handle().state::<AppState>();
         let limit = tauri::async_runtime::block_on(state.device.pin_limit());
@@ -6077,7 +6085,10 @@ fn a_removed_wallets_accounts_leave_no_backup_record() {
     );
     assert_eq!(demo.ok("list_wallets", json!({})), json!([]));
     assert!(
-        (crate::phrase_backup::read(&session_dir(&demo)).unwrap().wallets).is_empty(),
+        (crate::phrase_backup::read(&session_dir(&demo))
+            .unwrap()
+            .wallets)
+            .is_empty(),
         "no record stays"
     );
 }

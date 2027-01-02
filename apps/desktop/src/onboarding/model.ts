@@ -46,6 +46,8 @@ export const listed = (items: readonly (string | number)[]) => {
 export interface WalletChoice {
   walletId: string;
   name: string;
+  /** The wallet's own name when it has further accounts, which its phrase restores too; `null` without. */
+  accounts?: string | null;
 }
 
 /** dash-qt `AskPassphraseDialog`. */

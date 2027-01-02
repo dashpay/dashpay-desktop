@@ -220,7 +220,7 @@ describe("fixture backend", () => {
       const network = (scenario.startsWith("fiat") && !scenario.startsWith("fiat-testnet")) || scenario === "no-wallet-mainnet" || scenario.endsWith("-mainnet") ? "mainnet" : scenario === "network-pinned" ? "regtest" : "testnet";
       expect((await b.openNetwork()).network.dirName, scenario).toBe(network);
       const wallets = await b.listWallets();
-      const count = scenario.startsWith("no-wallet") || scenario === "fiat-first-run" ? 0 : scenario.endsWith("two-wallets") ? 2 : 1;
+      const count = scenario.startsWith("no-wallet") || scenario === "fiat-first-run" ? 0 : scenario.endsWith("two-wallets") ? 2 : scenario.startsWith("accounts") ? 4 : 1;
       expect(wallets.length, scenario).toBe(count);
       await b.syncStatus();
       clearMocks();

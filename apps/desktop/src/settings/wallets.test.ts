@@ -14,7 +14,7 @@ import { TRANSLATED } from "../i18n/testing";
 import { failureText, WRONG_PASSPHRASE } from "../onboarding/model";
 import { appError } from "../onboarding/testWorld";
 import { needsItsKeys } from "../app/needsItsKeys";
-import { RemoveWalletModel, removeFundedKey, removeQuestionKey, walletName, WalletsModel, WalletsText, WatchOnlyModel } from "./wallets";
+import { AddAccountModel, canHaveAccounts, RemoveWalletModel, removeFundedKey, removeQuestionKey, walletName, WalletsModel, WalletsText, WatchOnlyModel } from "./wallets";
 
 let fixture: FixtureHandle;
 let b: IpcBackend;
@@ -410,6 +410,70 @@ describe("remove wallet", () => {
     expect(JSON.parse(store.get("dashwallet.backup-reminders") ?? "{}")).toEqual({ [A]: { fundedAt: 2000 } });
     expect(store.has(`dashpay.coinjoin.explainer.seen:${B}`)).toBe(false);
     expect(store.has("dashpay.last-wallet:testnet")).toBe(false);
+  });
+});
+
+describe("accounts", () => {
+  beforeEach(() => install("accounts"));
+  const nested = async () => {
+    const model = new WalletsModel(b);
+    await model.load();
+    const wallet = model.rows.find((r) => model.rows.some((a) => a.account?.walletId === r.walletId))!;
+    return { model, wallet, accounts: model.rows.filter((r) => r.account?.walletId === wallet.walletId) };
+  };
+
+  it("only a wallet with its recovery phrase here, and no account, can have accounts", async () => {
+    const { wallet, accounts } = await nested();
+    expect(canHaveAccounts(wallet)).toBe(true);
+    for (const a of accounts) expect(canHaveAccounts(a)).toBe(false);
+    expect(canHaveAccounts({ ...wallet, hasMnemonic: false })).toBe(false);
+    expect(canHaveAccounts({ ...wallet, watchOnly: true })).toBe(false);
+  });
+
+  it("adds the next one and says in words when the last ones are still empty", async () => {
+    const { wallet, accounts } = await nested();
+    const before = accounts.length;
+    const model = new AddAccountModel(b);
+    await model.add(wallet.walletId, " Trips ");
+    expect(model.error).toBeNull();
+    const after = (await nested()).accounts;
+    expect(after).toHaveLength(before + 1);
+    expect(after.find((a) => a.walletId === model.added)?.customName).toBe("Trips");
+    for (let i = 0; i < 5; i++) await model.add(wallet.walletId, "");
+    expect(model.error).toBe(t("accounts.add.empty"));
+  });
+
+  it("a wallet is removed with its accounts, closed ones too, and its own account alone", async () => {
+    const { model, wallet, accounts } = await nested();
+    await model.close(accounts[0].walletId);
+    const rows = (await nested()).accounts;
+    const opened = vi.spyOn(b, "loadWallet");
+    const remove = new RemoveWalletModel(b, wallet.walletId, true, rows);
+    await remove.load();
+    await remove.remove(PASS);
+    expect(opened).toHaveBeenCalledWith(accounts[0].walletId);
+    expect(remove.step).toBe("done");
+    const left = new WalletsModel(b);
+    await left.load();
+    expect(left.rows.filter((r) => r.walletId === wallet.walletId || r.account?.walletId === wallet.walletId)).toEqual([]);
+
+    install("accounts");
+    const one = await nested();
+    const alone = new RemoveWalletModel(b, one.accounts[0].walletId);
+    await alone.load();
+    await alone.remove(PASS);
+    expect(alone.step).toBe("done");
+    expect((await nested()).accounts).toHaveLength(one.accounts.length - 1);
+  });
+
+  it("counts a wallet's accounts as gone with it when asking what stays open", async () => {
+    const { model, wallet, accounts } = await nested();
+    const others = model.rows.filter((r) => r !== wallet && !accounts.includes(r));
+    for (const o of others) await model.close(o.walletId);
+    const row = (id: string) => model.rows.find((r) => r.walletId === id)!;
+    expect(others.length).toBeGreaterThan(0);
+    expect(model.canRemove(row(wallet.walletId))).toBe(false);
+    expect(model.canRemove(row(accounts[0].walletId))).toBe(true);
   });
 });
 

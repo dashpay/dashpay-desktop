@@ -10,7 +10,7 @@ import { onShellToastGone, shellToastUp, showToast } from "../../components/toas
 import { useDisplay, type Display } from "../../format/display";
 import { detailDate, rowWhen } from "../../format/tx";
 import { exposedNow, useExposed } from "../../components/exposed";
-import { walletDisplayName } from "../../format/walletName";
+import { shownName } from "../../format/accounts";
 import { t, useT } from "../../i18n";
 import { markReceivedRead, onReceived, saidOnScreen, useReceived, type ReceivedPayment } from "../../payments/received";
 import { isDead, isSettled, useSettled } from "../../payments/settled";
@@ -49,7 +49,7 @@ export function ReceivedToaster({ network, walletId, wallets }: { network: Netwo
   const shown = useDisplay(network);
   const locked = useWalletGateClosed();
   const b = useBackend();
-  const names = useMemo(() => new Map((wallets ?? []).map((w) => [w.walletId, walletDisplayName(w)])), [wallets]);
+  const names = useMemo(() => new Map((wallets ?? []).map((w) => [w.walletId, shownName(w, wallets ?? [])])), [wallets]);
   const say = useRef((batch: readonly ReceivedPayment[]) => receivedToast(batch, walletId, names, shown));
   say.current = (batch) => receivedToast(batch, walletId, names, shown);
   useEffect(() => {

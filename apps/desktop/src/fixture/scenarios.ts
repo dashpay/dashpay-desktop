@@ -395,6 +395,8 @@ function wallet(variant: HistoryVariant, plainWords: boolean): FixtureWallet {
       dpnsUsername: null,
       watchOnly: false, trezor: false,
       hasMnemonic: true,
+      account: null,
+      restored: false,
       legacyIssued: false,
       raisedLookahead: false,
       hd: true,
@@ -824,6 +826,25 @@ function twoWallets(w: World): World {
   w.phrases[SECOND_WALLET_ID] = SECOND_PHRASE;
   return w;
 }
+
+/** A wallet with two more accounts, one of them named and funded, beside a wallet with none. */
+function withAccounts(w: World): World {
+  const main = w.wallets[0];
+  main.summary = { ...main.summary, name: "Wallet 1", customName: null };
+  const account = (index: number, name: string, customName: string | null): FixtureWallet => {
+    const made = index === 1 ? wallet("default", false) : emptyWallet("", "");
+    return { ...made, summary: { ...made.summary, walletId: accountIdOf(FIXTURE_WALLET_ID, index), name, customName, account: { walletId: FIXTURE_WALLET_ID, index, walletName: "Wallet 1" } } };
+  };
+  const work = account(1, "Work", "Work");
+  work.summary.balances = { ...FUNDED_BALANCES, confirmed: 420_000_000, unconfirmed: 0, immature: 0, locked: 0, coinjoin: 0, total: 420_000_000 };
+  w.wallets.push(work, account(2, "Account 3", null), emptyWallet(SECOND_WALLET_ID, "Savings", "Savings"));
+  w.lock = unlocked(w.wallets.map((x) => x.summary.walletId));
+  w.phrases[SECOND_WALLET_ID] = SECOND_PHRASE;
+  return w;
+}
+
+/** The fixture's id of account `index` of a wallet. */
+export const accountIdOf = (walletId: string, index: number): string => `${index.toString(16).padStart(2, "0")}ac${walletId.slice(4)}`;
 
 /** Three mixed coins (100.001, 10.0001 and 1.00001 DASH denominations), counted in the balances. */
 function withCoinJoinCoins(w: World): World {
@@ -2480,6 +2501,8 @@ const SCENARIOS = {
   "locked-disabled": (t) => lockedAfter(base(t), 8),
   /** Two wallets: the toolbar's wallet picker. */
   "two-wallets": (t) => twoWallets(withEmptyPools(base(t))),
+  /** "Wallet 1" with the accounts Work and Account 3, and the wallet Savings with one account. */
+  accounts: (t) => withAccounts(withEmptyPools(base(t))),
   /** Two wallets behind the lock screen: Forgot passphrase asks which one (IOS-014). */
   "locked-two-wallets": (t) => lockedAfter(twoWallets(base(t)), 0),
   /** 10,003 transactions: paging and render cost. */

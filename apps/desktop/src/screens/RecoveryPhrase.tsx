@@ -12,7 +12,7 @@ import { PhraseCopy, PhraseGrid, ProtectionPending, VerifyWords, WalletChoiceLis
 import { showToast } from "../components/toast";
 import { device } from "../app/device";
 import { Sheet } from "../components/sheet";
-import { WalletName } from "../components/walletName";
+import { WalletName, walletNamePart } from "../components/walletName";
 import { useModel } from "../onboarding/model";
 import { useT } from "../i18n";
 import { RecoveryPhraseModel, RecoveryText } from "../onboarding/recovery";
@@ -86,7 +86,9 @@ export function RecoveryPhraseSheet({ walletId, backup = false, named = false, o
   }, [model, walletId, newPinDue]);
   // The whole sheet: nothing shows until the window is kept out of screen captures (D15, D27).
   const protection = useSecretScreen();
-  const name = model.wallets.find((w) => w.walletId === model.walletId)?.name;
+  const chosen = model.wallets.find((w) => w.walletId === model.walletId);
+  const name = chosen?.name;
+  const ofAccounts = chosen?.accounts;
   const keepsKeys = useWallets().data?.some((w) => w.walletId === model.walletId && needsItsKeys(w)) === true;
   const verified = model.step === "verified";
   const compact = useCompact();
@@ -123,6 +125,11 @@ export function RecoveryPhraseSheet({ walletId, backup = false, named = false, o
           {model.step === "confirm" && (
             <StepHeight ghost={compact ? <WordsGhost backup={model.backup} name={named ? name : undefined} keepsKeys={keepsKeys} /> : null}>
               {name && (named || model.wallets.length > 1) && <OfWallet name={name} />}
+              {ofAccounts && (
+                <p className="sheet-text" data-testid="recovery-accounts">
+                  {t.rich("accounts.phrase", { wallet: walletNamePart(ofAccounts) })}
+                </p>
+              )}
               <p className="sheet-warning" role="note">
                 {RecoveryText.warning}
               </p>

@@ -5,31 +5,31 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import type { NetworkInfo } from "../../api/generated/types";
-import { keys, settledBalance, useBackend, useBalance, useIncomingTransfers, usePoolBalances, useQrMatrix, useRestored, useStayingBackups, useWallets } from "../../api/queries";
+import { keys, useBackend, useQrMatrix, useRestored, useStayingBackups, useWallets } from "../../api/queries";
 import { downloadFailureText, importAfterQuestion } from "../../app/downloadAnswer";
 import { phraseNotBackedUp, usePhraseBackups } from "../../app/phraseBackup";
-import { ui, useUi } from "../../app/ui";
+import { switchWallet, ui, useUi } from "../../app/ui";
 import { usePhraseOnly } from "../../app/useDeviceUnlock";
 import { useEmptied } from "../../app/emptiedField";
 import { ActionOnPhone, CompactOnly, RegularOnly, SwitchRow } from "../../components/adaptive";
-import { AmountText, Chip, DashButton } from "../../components/basics";
+import { Chip, DashButton } from "../../components/basics";
 import { CopyValue, DetailRow } from "../../components/detail";
 import { PassphrasePrompt } from "../../components/passphrase";
 import { QrCode } from "../../components/qr";
 import { Sheet } from "../../components/sheet";
 import { WalletName, walletNamePart } from "../../components/walletName";
-import { useDisplay } from "../../format/display";
-import { homeBalance } from "../../format/homeBalance";
+import { useWalletTotal, WalletTotal } from "../../components/walletTotal";
+import { accountName, groupName, shownName, walletGroups } from "../../format/accounts";
 import { walletDisplayName, withoutRefusedNameCharacters } from "../../format/walletName";
 import { useT } from "../../i18n";
 import { UnfinishedSwaps, useUnfinishedSwaps } from "../../dex/unfinished";
 import { failureText, useModel } from "../../onboarding/model";
 import { accountOf } from "../../onboarding/trezorPath";
-import { RemoveWalletModel, removeFundedKey, removeQuestionKey, WalletsModel, WalletsText, WatchOnlyModel, type WalletRow } from "../../settings/wallets";
+import { AddAccountModel, canHaveAccounts, RemoveWalletModel, removeFundedKey, removeQuestionKey, WalletsModel, WalletsText, WatchOnlyModel, type WalletRow } from "../../settings/wallets";
 import { useLockTimer } from "../LockScreen";
 import { Done, Hint, Problem, SettingsCard, useBackupsStay } from "./parts";
 
-type WalletSheet = { kind: "rename" | "remove" | "xpub"; row: WalletRow } | { kind: "watchOnly" } | null;
+type WalletSheet = { kind: "rename" | "remove" | "xpub"; row: WalletRow } | { kind: "watchOnly" | "account" } | null;
 
 export function WalletsTab({ network }: { network: NetworkInfo }) {
   const t = useT();
@@ -52,6 +52,23 @@ export function WalletsTab({ network }: { network: NetworkInfo }) {
   };
   // Read before a Remove sheet opens, so the sheet has its line from the start.
   useUnfinishedSwaps(wallets.data ?? [], network);
+  const withAccounts = model.rows.filter(canHaveAccounts);
+  const groups = walletGroups(model.rows);
+  const item = (row: WalletRow, name: string, part: WalletPart = "all") => (
+    <WalletItem
+      key={`${row.walletId} ${part}`}
+      part={part}
+      row={row}
+      network={network}
+      displayName={name}
+      model={model}
+      onSheet={(kind) => setSheet({ kind, row })}
+      onChanged={(message) => {
+        setNotice(message ?? null);
+        refresh();
+      }}
+    />
+  );
   return (
     <>
       <SettingsCard title={t("settings.wallets.title")} testId="settings-wallet">
@@ -59,6 +76,11 @@ export function WalletsTab({ network }: { network: NetworkInfo }) {
           <ActionOnPhone icon="plus" variant="filledBlue" data-testid="settings-add-wallet" onClick={() => ui.set({ onboarding: true })}>
             {t("settings.wallets.addWallet")}
           </ActionOnPhone>
+          {!restoreOnly && withAccounts.length > 0 && (
+            <ActionOnPhone icon="person" variant="tintedBlue" data-testid="settings-add-account" onClick={() => setSheet({ kind: "account" })}>
+              {t("accounts.add.title")}
+            </ActionOnPhone>
+          )}
           {!restoreOnly && (
             <ActionOnPhone icon="eye" tone="gray" variant="tintedBlue" data-testid="settings-add-watch-only" onClick={() => setSheet({ kind: "watchOnly" })}>
               {t("settings.wallets.addWatchOnly")}
@@ -82,32 +104,36 @@ export function WalletsTab({ network }: { network: NetworkInfo }) {
           </p>
         ) : (
           <ul className="settings-wallet-list" data-testid="settings-wallet-list">
-            {model.rows.map((row) => (
-              <WalletItem
-                key={row.walletId}
-                row={row}
-                network={network}
-                displayName={walletDisplayName(row)}
-                model={model}
-                onSheet={(kind) => setSheet({ kind, row })}
-                onChanged={(message) => {
-                  setNotice(message ?? null);
-                  refresh();
-                }}
-              />
-            ))}
+            {groups.map(({ wallet, accounts }) =>
+              accounts.length === 1 ? (
+                item(wallet, walletDisplayName(wallet))
+              ) : (
+                <li key={wallet.walletId} className="settings-wallet-group" data-testid={`settings-wallet-group-${wallet.walletId.slice(0, 8)}`}>
+                  <ul className="settings-wallet-accounts">
+                    {item(wallet, groupName(wallet), "wallet")}
+                    {accounts.map((row) => item(row, accountName(row), "account"))}
+                  </ul>
+                </li>
+              ),
+            )}
           </ul>
         )}
       </SettingsCard>
       {sheet?.kind === "rename" && <RenameSheet row={sheet.row} model={model} onClose={closeSheet} />}
-      {sheet?.kind === "remove" && <RemoveSheet row={sheet.row} displayName={walletDisplayName(sheet.row)} network={network} keepsBackups={backups ? backups.some((b) => b.walletId === sheet.row.walletId) : null} onClose={closeSheet} />}
-      {sheet?.kind === "xpub" && <XpubSheet row={sheet.row} displayName={walletDisplayName(sheet.row)} onClose={() => setSheet(null)} />}
+      {sheet?.kind === "remove" && <RemoveSheet row={sheet.row} accounts={groups.find((g) => g.wallet.walletId === sheet.row.walletId)?.accounts.slice(1)} displayName={groups.some((g) => g.wallet === sheet.row && g.accounts.length > 1) ? groupName(sheet.row) : walletDisplayName(sheet.row)} network={network} keepsBackups={backups ? backups.some((b) => b.walletId === sheet.row.walletId) : null} onClose={closeSheet} />}
+      {sheet?.kind === "xpub" && <XpubSheet row={sheet.row} displayName={shownName(sheet.row, model.rows)} onClose={() => setSheet(null)} />}
       {sheet?.kind === "watchOnly" && !restoreOnly && <WatchOnlySheet onClose={closeSheet} />}
+      {sheet?.kind === "account" && !restoreOnly && <AddAccountSheet wallets={withAccounts} onClose={closeSheet} />}
     </>
   );
 }
 
+/** What a row stands for: a wallet with one account, or, of a wallet with several, the wallet (its phrase, its
+ * name, its removal with all of them) or one of its accounts. */
+type WalletPart = "all" | "wallet" | "account";
+
 function WalletItem({
+  part,
   row,
   network,
   displayName,
@@ -115,6 +141,7 @@ function WalletItem({
   onSheet,
   onChanged,
 }: {
+  part: WalletPart;
   row: WalletRow;
   network: NetworkInfo;
   displayName: string;
@@ -124,7 +151,10 @@ function WalletItem({
 }) {
   const t = useT();
   const id = useId();
-  const testId = `settings-wallet-${row.walletId.slice(0, 8)}`;
+  const testId = `settings-${part === "wallet" ? "group" : "wallet"}-${row.walletId.slice(0, 8)}`;
+  const ofAccount = part !== "wallet";
+  // The first account is the wallet itself: it has no name and no removal of its own.
+  const own = part !== "account" || row.account !== null;
   const busy = model.busy !== null;
   const account = row.trezorPath === null ? null : accountOf(network.kind, row.trezorPath);
   const closeWallet = async () => {
@@ -148,17 +178,17 @@ function WalletItem({
           : null;
   const remove = (
     <ActionOnPhone variant="plainRed" size="small" data-testid={`${testId}-remove`} disabled={busy || !removable} onClick={() => onSheet("remove")}>
-      {t("settings.wallets.remove")}
+      {t(row.account ? "accounts.remove.title" : "settings.wallets.remove")}
     </ActionOnPhone>
   );
   return (
-    <li className="settings-wallet" data-testid={testId} aria-labelledby={`${id}-name`}>
+    <li className={`settings-wallet ${part === "account" ? "is-account" : ""}`} data-testid={testId} aria-labelledby={`${id}-name`}>
       <div className="settings-wallet-head">
         <span id={`${id}-name`} className="settings-wallet-name">
           <WalletName name={displayName} />
         </span>
         {/* A phone has no open and closed wallets to tell apart, only one that is not open yet. */}
-        {row.loaded ? (
+        {part === "wallet" ? null : row.loaded ? (
           <RegularOnly>
             <span className="field-hint" data-testid={`${testId}-state`}>
               {t("settings.wallets.open")}
@@ -176,10 +206,18 @@ function WalletItem({
           </span>
         )}
       </div>
-      <RegularOnly>
-        <span className="mono field-hint">{row.walletId}</span>
-      </RegularOnly>
-      {!model.fallback && (
+      {ofAccount && row.loaded && <WalletTotal walletId={row.walletId} network={network} className="settings-wallet-balance" testId={`${testId}-balance`} />}
+      {ofAccount && (
+        <RegularOnly>
+          <span className="mono field-hint">{row.walletId}</span>
+        </RegularOnly>
+      )}
+      {part === "all" && row.restored && canHaveAccounts(row) && (
+        <span className="field-hint" data-testid={`${testId}-restored`}>
+          {t("accounts.add.back")}
+        </span>
+      )}
+      {ofAccount && !model.fallback && (
         <RegularOnly>
           <SwitchRow
             data-testid={`${testId}-startup`}
@@ -199,7 +237,8 @@ function WalletItem({
       )}
       {/* The group names the wallet the buttons act on ("Remove…" of which wallet). */}
       <div className="settings-wallet-actions" role="group" aria-labelledby={`${id}-name`}>
-        {!model.fallback &&
+        {ofAccount &&
+          !model.fallback &&
           (row.loaded ? (
             <RegularOnly>
               <DashButton
@@ -218,10 +257,12 @@ function WalletItem({
               {t("settings.wallets.openWallet")}
             </ActionOnPhone>
           ))}
-        <ActionOnPhone icon="pencil" variant="tintedGray" size="small" data-testid={`${testId}-rename`} disabled={busy || !row.loaded} onClick={() => onSheet("rename")}>
-          {t("settings.wallets.rename")}
-        </ActionOnPhone>
-        {row.loaded && row.hasMnemonic && (
+        {own && (
+          <ActionOnPhone icon="pencil" variant="tintedGray" size="small" data-testid={`${testId}-rename`} disabled={busy || !row.loaded} onClick={() => onSheet("rename")}>
+            {t("settings.wallets.rename")}
+          </ActionOnPhone>
+        )}
+        {part !== "account" && row.loaded && row.hasMnemonic && (
           <ActionOnPhone
             icon="key"
             variant="tintedGray"
@@ -233,10 +274,12 @@ function WalletItem({
             {t("settings.wallets.phrase")}
           </ActionOnPhone>
         )}
-        <ActionOnPhone icon="code" tone="gray" variant="tintedGray" size="small" data-testid={`${testId}-xpub`} disabled={busy || !row.loaded} onClick={() => onSheet("xpub")}>
-          {t("settings.wallets.xpub")}
-        </ActionOnPhone>
-        <RegularOnly>{remove}</RegularOnly>
+        {ofAccount && (
+          <ActionOnPhone icon="code" tone="gray" variant="tintedGray" size="small" data-testid={`${testId}-xpub`} disabled={busy || !row.loaded} onClick={() => onSheet("xpub")}>
+            {t("settings.wallets.xpub")}
+          </ActionOnPhone>
+        )}
+        {own && <RegularOnly>{remove}</RegularOnly>}
       </div>
       {hint && (
         <RegularOnly>
@@ -244,12 +287,14 @@ function WalletItem({
         </RegularOnly>
       )}
       {/* A phone's destructive row is a group of its own, under the wallet's. */}
-      <CompactOnly>
-        <div className="settings-wallet-danger">
-          {remove}
-          {row.loaded && !removable && <span className="field-hint">{WalletsText.openAnotherToRemove}</span>}
-        </div>
-      </CompactOnly>
+      {own && (
+        <CompactOnly>
+          <div className="settings-wallet-danger">
+            {remove}
+            {row.loaded && !removable && <span className="field-hint">{WalletsText.openAnotherToRemove}</span>}
+          </div>
+        </CompactOnly>
+      )}
     </li>
   );
 }
@@ -281,10 +326,12 @@ function RenameSheet({ row, model, onClose }: { row: WalletRow; model: WalletsMo
   );
 }
 
-export function RemoveSheet({ row, displayName, network, keepsBackups = false, onClose }: { row: WalletRow; displayName: string; network: NetworkInfo; keepsBackups?: boolean | null; onClose: (message?: string) => void }) {
+const NO_ACCOUNTS: WalletRow[] = [];
+
+export function RemoveSheet({ row, accounts = NO_ACCOUNTS, displayName, network, keepsBackups = false, onClose }: { row: WalletRow; accounts?: WalletRow[]; displayName: string; network: NetworkInfo; keepsBackups?: boolean | null; onClose: (message?: string) => void }) {
   const t = useT();
   const backend = useBackend();
-  const [model] = useState(() => new RemoveWalletModel(backend, row.walletId, row.loaded));
+  const [model] = useState(() => new RemoveWalletModel(backend, row.walletId, row.loaded, accounts));
   const keeps = useBackupsStay(keepsBackups);
   useModel(model);
   useLockTimer(model.lock);
@@ -294,10 +341,11 @@ export function RemoveSheet({ row, displayName, network, keepsBackups = false, o
   }, [model]);
   useEffect(() => {
     if (model.step === "done") {
-      if (ui.get().walletId === row.walletId) ui.set({ walletId: null });
+      const shown = ui.get().walletId;
+      if (shown === row.walletId || accounts.some((a) => a.walletId === shown)) ui.set({ walletId: null });
       onClose(WalletsText.removed(displayName));
     }
-  }, [model.step, onClose, row, displayName]);
+  }, [model.step, onClose, row, accounts, displayName]);
   if (model.step === "awaiting")
     return (
       <Sheet title={WalletsText.removeAwaitingTitle} width="medium" testId="settings-remove-sheet" focusKey="awaiting" closable={!model.busy} onClose={() => onClose()}>
@@ -325,9 +373,11 @@ export function RemoveSheet({ row, displayName, network, keepsBackups = false, o
         </DashButton>
       </Sheet>
     );
+  const title = t(row.account ? "accounts.remove.title" : "settings.wallets.removeTitle");
   return (
-    <Sheet title={t("settings.wallets.removeTitle")} width="medium" testId="settings-remove-sheet" focusKey={String(model.encrypted)} closable={!model.busy} onClose={() => onClose()}>
-      <RemoveWarning row={row} displayName={displayName} network={network} keepsBackups={keeps} />
+    <Sheet title={title} width="medium" testId="settings-remove-sheet" focusKey={String(model.encrypted)} closable={!model.busy} onClose={() => onClose()}>
+      <RemoveWarning row={row} accounts={accounts} displayName={displayName} network={network} keepsBackups={keeps} />
+      <AccountsGoToo row={row} accounts={accounts} network={network} />
       <PhraseFirst row={row} onClose={onClose} />
       {model.encrypted ? (
         <PassphrasePrompt
@@ -336,7 +386,7 @@ export function RemoveSheet({ row, displayName, network, keepsBackups = false, o
           error={model.message}
           busy={model.busy}
           disabled={model.lock.blocked}
-          submitLabel={t("settings.wallets.removeConfirm")}
+          submitLabel={t(row.account ? "accounts.remove.title" : "settings.wallets.removeConfirm")}
           onSubmit={(p) => model.remove(p)}
         />
       ) : (
@@ -344,7 +394,7 @@ export function RemoveSheet({ row, displayName, network, keepsBackups = false, o
           <Problem text={model.error} testId="settings-remove-error" />
           {/* No autofocus: Enter on opening must not remove the wallet (D35). */}
           <DashButton variant="filledBlue" size="large" fill data-testid="settings-remove-confirm" disabled={model.busy} onClick={() => void model.remove("")}>
-            {t("settings.wallets.removeConfirm")}
+            {t(row.account ? "accounts.remove.title" : "settings.wallets.removeConfirm")}
           </DashButton>
         </>
       )}
@@ -352,11 +402,40 @@ export function RemoveSheet({ row, displayName, network, keepsBackups = false, o
   );
 }
 
+/** What goes with a wallet of several accounts: each of them and what it holds. */
+function AccountsGoToo({ row, accounts, network }: { row: WalletRow; accounts: WalletRow[]; network: NetworkInfo }) {
+  const t = useT();
+  return (
+    <>
+      {accounts.length > 0 && (
+        <div className="settings-remove-accounts" data-testid="settings-remove-accounts">
+          <p className="sheet-text">{t("accounts.remove.all")}</p>
+          <ul>
+            {[row, ...accounts].map((a) => (
+              <li key={a.walletId}>
+                <WalletName name={accountName(a)} />
+                <AccountHolds row={a} network={network} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** A closed account's balance isn't read, and an unread one is never shown as zero. */
+function AccountHolds({ row, network }: { row: WalletRow; network: NetworkInfo }) {
+  const t = useT();
+  const unknown = <span className="field-hint">{t("accounts.remove.unknown")}</span>;
+  return row.loaded ? <WalletTotal walletId={row.walletId} network={network} otherwise={unknown} /> : unknown;
+}
+
 /** A wallet only its phrase brings back, whose phrase was never checked: the phrase first. */
 function PhraseFirst({ row, onClose }: { row: WalletRow; onClose: () => void }) {
   const t = useT();
   const phraseOnly = usePhraseOnly();
-  const unchecked = phraseNotBackedUp(usePhraseBackups(), useWallets().data?.find((w) => w.walletId === row.walletId));
+  const unchecked = phraseNotBackedUp(usePhraseBackups(), useWallets().data?.find((w) => w.walletId === row.walletId)) && row.account === null;
   if (phraseOnly === false || !unchecked) return null;
   return (
     <>
@@ -382,18 +461,21 @@ function PhraseFirst({ row, onClose }: { row: WalletRow; onClose: () => void }) 
 
 /** One warning (audit C-23): what an open wallet holds, when it holds something; otherwise the question.
  * A closed wallet's balance and swaps are not read. */
-function RemoveWarning({ row, displayName, network, keepsBackups }: { row: WalletRow; displayName: string; network: NetworkInfo; keepsBackups: boolean | null }) {
+function RemoveWarning({ row, accounts, displayName, network, keepsBackups }: { row: WalletRow; accounts: WalletRow[]; displayName: string; network: NetworkInfo; keepsBackups: boolean | null }) {
   const t = useT();
   const phraseOnly = usePhraseOnly() !== false;
-  const unfinished = useUnfinishedSwaps(row.loaded ? [row] : [], network);
+  const unfinished = useUnfinishedSwaps([row, ...accounts].filter((w) => w.loaded), network);
   const question = (
     <p className="sheet-warning" role="note">
-      {t.rich(removeQuestionKey(row, phraseOnly), { name: walletNamePart(displayName) })}
+      {row.account
+        ? t.rich("accounts.remove.question", { name: walletNamePart(displayName), wallet: walletNamePart(row.account.walletName) })
+        : t.rich(removeQuestionKey(row, phraseOnly), { name: walletNamePart(displayName) })}
     </p>
   );
   return (
     <>
-      {row.loaded ? <FundedWarning row={row} displayName={displayName} network={network} question={question} /> : question}
+      {/* Each account's balance is in the list below. */}
+      {row.loaded && accounts.length === 0 ? <FundedWarning row={row} displayName={displayName} network={network} question={question} /> : question}
       <TrezorPathWarning row={row} network={network} />
       {keepsBackups !== false && (
         <p className="field-hint" data-testid="settings-remove-keeps">
@@ -429,24 +511,17 @@ function FundedWarning({ row, displayName, network, question }: { row: WalletRow
   if (!funded) return question;
   return (
     <p className="sheet-warning" role="note" data-testid="settings-remove-funded">
-      {t.rich(removeFundedKey(row, phraseOnly), { name: walletNamePart(displayName), amount: funded })}
+      {row.account
+        ? t.rich("accounts.remove.funded", { name: walletNamePart(displayName), amount: funded, wallet: walletNamePart(row.account.walletName) })
+        : t.rich(removeFundedKey(row, phraseOnly), { name: walletNamePart(displayName), amount: funded })}
     </p>
   );
 }
 
-/** What the wallet holds, as Home's total counts it; null while that is zero, or while a part
- * of it is still being read or could not be read (a partial total is not what it holds). */
+/** What the wallet holds, as Home's total counts it; null while that is zero or not known. */
 function useFundedAmount(row: WalletRow, network: NetworkInfo) {
-  const balance = settledBalance(useBalance(row.walletId).data ?? null);
-  const { shieldedDisplay: shielded, platform } = usePoolBalances(row.walletId);
-  const shown = useDisplay(network);
-  const discreet = useUi((s) => s.discreet);
-  const partial = [shielded, platform].some((r) => r === "loading" || r === "failed");
-  // As Home counts it: what the engine reports on its way from Platform or Shielded included.
-  const incoming = (useIncomingTransfers(row.walletId).data ?? []).reduce((sum, t) => sum + t.duffs, 0);
-  const total = balance && !partial ? homeBalance(balance, shielded, platform, undefined, undefined, incoming).total : 0;
-  if (total <= 0) return null;
-  return <AmountText text={discreet ? shown.masked() : shown.brief(total)} unitName={shown.name} glyph={false} />;
+  const total = useWalletTotal(row.walletId);
+  return total === null || total <= 0 ? null : <WalletTotal walletId={row.walletId} network={network} />;
 }
 
 function XpubSheet({ row, displayName, onClose }: { row: WalletRow; displayName: string; onClose: () => void }) {
@@ -475,6 +550,65 @@ function XpubSheet({ row, displayName, onClose }: { row: WalletRow; displayName:
           </dl>
         </>
       )}
+    </Sheet>
+  );
+}
+
+function AddAccountSheet({ wallets, onClose }: { wallets: WalletRow[]; onClose: (message?: string) => void }) {
+  const t = useT();
+  const backend = useBackend();
+  const [model] = useState(() => new AddAccountModel(backend));
+  useModel(model);
+  const shown = useUi((s) => s.walletId);
+  const current = useWallets().data?.find((w) => w.walletId === shown);
+  const [walletId, setWalletId] = useState(() => wallets.find((w) => w.walletId === (current?.account?.walletId ?? shown))?.walletId ?? wallets[0].walletId);
+  const [name, setName] = useState("");
+  const id = useId();
+  const summaries = useWallets();
+  const { refetch } = summaries;
+  const { added } = model;
+  useEffect(() => {
+    if (added !== null) void refetch();
+  }, [added, refetch]);
+  const account = summaries.data?.find((w) => w.walletId === added);
+  useEffect(() => {
+    if (!account) return;
+    switchWallet(account.walletId);
+    onClose(t("accounts.add.added", { name: accountName(account) }));
+  }, [account, onClose, t]);
+  return (
+    <Sheet title={t("accounts.add.title")} width="medium" testId="settings-account-sheet" closable={!model.working} onClose={() => onClose()}>
+      <form
+        className="secret-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void model.add(walletId, name);
+        }}
+      >
+        <p className="sheet-text">{t("accounts.add.body")}</p>
+        <p className="field-hint">{t("accounts.add.back")}</p>
+        {wallets.length > 1 && (
+          <div className="form-field">
+            <label htmlFor={`${id}-wallet`}>{t("accounts.add.wallet")}</label>
+            <select id={`${id}-wallet`} data-testid="settings-account-wallet" value={walletId} onChange={(e) => setWalletId(e.target.value)}>
+              {wallets.map((w) => (
+                <option key={w.walletId} value={w.walletId}>
+                  {walletDisplayName(w)}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+        <div className="form-field">
+          <label htmlFor={`${id}-name`}>{t("accounts.add.name")}</label>
+          <input id={`${id}-name`} className="verbatim" data-testid="settings-account-name" data-autofocus autoComplete="off" maxLength={64} value={name} onChange={(e) => setName(e.target.value)} />
+        </div>
+        <p className="field-hint">{t("accounts.add.otherApps")}</p>
+        <Problem text={model.error} testId="settings-account-error" />
+        <DashButton type="submit" variant="filledBlue" size="large" fill data-testid="settings-account-add" disabled={model.working || added !== null}>
+          {t("accounts.add.submit")}
+        </DashButton>
+      </form>
     </Sheet>
   );
 }

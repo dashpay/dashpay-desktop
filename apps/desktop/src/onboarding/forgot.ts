@@ -48,9 +48,10 @@ export const opensWithTyped = (unlock: Pick<DeviceUnlockStatus, "pin" | "protect
  * reorder the names after it. */
 const listedNames = (names: string[]) => listed(names.map((n) => show(n, { locale: undefined, isolate: t.language.dir === "rtl" })));
 
-/** `listWallets`: the wallets' ids and names, all a locked window may read of them. */
+/** `listWallets`: the wallets' ids and names, all a locked window may read of them, and the accounts whose keys a
+ * wallet's phrase keeps too. */
 type Api = Pick<Backend, "lockStatus" | "checkMnemonic" | "recoverWithMnemonic"> &
-  Partial<Pick<Backend, "setPinBiometric">> & { listWallets(): Promise<{ walletId: string; name: string }[]> };
+  Partial<Pick<Backend, "setPinBiometric">> & { listWallets(): Promise<{ walletId: string; name: string; accounts?: string[] }[]> };
 
 /** A wallet's name, or its id's first digits when the window has no summary for it. */
 const nameOf = (walletId: string, names: Map<string, string>) => names.get(walletId) ?? t("onboarding.forgot.unnamedWallet", { id: walletId.slice(0, 8) });
@@ -84,7 +85,9 @@ export class ForgotPassphraseModel extends Model {
       this.#names = new Map(summaries.map((s) => [s.walletId, s.name]));
       const order = summaries.map((s) => s.walletId);
       const rank = (id: string) => (order.includes(id) ? order.indexOf(id) : order.length);
+      const kept = new Set(summaries.flatMap((s) => s.accounts ?? []));
       this.wallets = status.walletsWithSecrets
+        .filter((id) => !kept.has(id))
         .toSorted((a, b) => rank(a) - rank(b))
         .map((walletId) => ({ walletId, name: nameOf(walletId, this.#names) }));
     } catch (e) {

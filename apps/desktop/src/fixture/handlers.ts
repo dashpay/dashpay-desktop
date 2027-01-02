@@ -1508,7 +1508,7 @@ export const HANDLERS: Handlers = {
     world.wallets
       .filter((x) => !isClosed(world, x.summary.walletId))
       .map((x) => walletSummaryOf(world, x))
-      .map(({ walletId, name, customName, dpnsUsername }) => ({ walletId, name, customName, dpnsUsername })),
+      .map(({ walletId, name, customName, dpnsUsername, account }) => ({ walletId, name, customName, dpnsUsername, account })),
   wallet_info: ({ walletId }, { world }) => walletSummaryOf(world, wallet(world, walletId)),
   balance: ({ walletId }, { world }) => wallet(world, walletId).summary.balances,
   wallet_scan_height: ({ walletId }, { world }) => {

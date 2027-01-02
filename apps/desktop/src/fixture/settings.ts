@@ -15,7 +15,7 @@ import { deviceUnlockStatus, refuseWithoutWayBack } from "./phone";
 import { limitDust } from "./send";
 import { fixtureTrezorAddress, type FixtureTrezor } from "./trezor";
 import type { Ctx, Handlers } from "./handlers";
-import { emptyWallet, type FixtureGrant, type FixtureWallet, type World } from "./scenarios";
+import { accountIdOf, emptyWallet, type FixtureGrant, type FixtureWallet, type World } from "./scenarios";
 import { walletIdOf } from "./vault";
 import { BASE58, FIXTURE_NOW, secs } from "./wallet";
 
@@ -386,6 +386,7 @@ export function settingsHandlers({ wallet, grant, useGrant, dpnsOf }: SettingsDe
           watchOnly: s.watchOnly,
           trezor: s.trezor,
           trezorPath: s.trezor ? (s.walletId in (world.settings.trezorPaths ?? {}) ? world.settings.trezorPaths![s.walletId] : FIRST_TREZOR_PATH) : null,
+          account: s.account,
         };
       }),
     load_wallet: ({ walletId }, ctx) => {
@@ -425,9 +426,30 @@ export function settingsHandlers({ wallet, grant, useGrant, dpnsOf }: SettingsDe
       w.summary = { ...w.summary, name: valid, customName: valid };
       return null;
     },
+    add_account: ({ walletId, name }, ctx) => {
+      const { world } = ctx;
+      const of = wallet(world, walletId).summary;
+      needKey(world);
+      if (of.account || !of.hasMnemonic || of.watchOnly) throw fail("no_accounts", "this wallet cannot have accounts");
+      const custom = name === null ? null : checkName(name);
+      const numbers = new Map(world.wallets.filter((w) => w.summary.account?.walletId === walletId).map((w) => [w.summary.account!.index, w]));
+      let index = 1;
+      while (numbers.has(index)) index++;
+      const used = [...numbers].filter(([, w]) => w.rows.length > 0).map(([i]) => i);
+      if (index > Math.max(0, ...used) + 3) throw fail("empty_accounts", "the wallet's last accounts are still empty");
+      const added = emptyWallet(accountIdOf(walletId, index), custom ?? `Account ${index + 1}`, custom);
+      added.summary = { ...added.summary, account: { walletId, index, walletName: of.customName ?? of.name } };
+      world.wallets.push(added);
+      world.lock = { ...world.lock, walletsWithSecrets: [...world.lock.walletsWithSecrets, added.summary.walletId].sort() };
+      ctx.emit({ kind: "walletCreated", network: network(world), walletId: added.summary.walletId });
+      return added.summary.walletId;
+    },
     remove_wallet: ({ walletId, grantId }, ctx) => {
       const { world } = ctx;
       wallet(world, walletId);
+      const accounts = world.wallets.map((x) => x.summary).filter((s) => s.account?.walletId === walletId);
+      const closed = accounts.find((s) => world.settings.closed.includes(s.walletId));
+      if (closed) throw fail("account_closed", `account ${closed.walletId} is closed`);
       if (!grant(world, grantId, walletId, ["wipe"])) throw fail("vault.grant_invalid", "grant invalid");
       const held = world.settings.removeRefusal;
       if (held === "keysRemoved") {
@@ -438,10 +460,11 @@ export function settingsHandlers({ wallet, grant, useGrant, dpnsOf }: SettingsDe
       }
       if (held) throw fail("shielded_spend_unresolved", "a shielded payment from this wallet may still be going through", { kind: "shieldedHold", reason: held });
       useGrant(world, grantId);
-      world.wallets = world.wallets.filter((x) => x.summary.walletId !== walletId);
+      const gone = new Set([walletId, ...accounts.map((s) => s.walletId)]);
+      world.wallets = world.wallets.filter((x) => !gone.has(x.summary.walletId));
       delete world.phrases[walletId];
       if (world.phraseBackups) delete world.phraseBackups[walletId];
-      world.lock = { ...world.lock, walletsWithSecrets: world.lock.walletsWithSecrets.filter((id) => id !== walletId) };
+      world.lock = { ...world.lock, walletsWithSecrets: world.lock.walletsWithSecrets.filter((id) => !gone.has(id)) };
       world.settings.closed = world.settings.closed.filter((id) => id !== walletId);
       world.settings.notAtStartup = world.settings.notAtStartup.filter((id) => id !== walletId);
       // As the engine: the only wallet on the startup list hands it to the first open one.

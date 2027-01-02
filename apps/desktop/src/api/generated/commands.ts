@@ -1331,6 +1331,11 @@ export function removeWallet(walletId: string, grantId: string): Promise<null> {
   return invoke<null>("remove_wallet", { walletId, grantId });
 }
 
+/** Adds a wallet's next account. Returns its wallet id. */
+export function addAccount(walletId: string, name: string | null): Promise<string> {
+  return invoke<string>("add_account", { walletId, name });
+}
+
 /**
  * Sets the display name (1-64 characters after trimming), or clears the
  * user-set name when empty/whitespace so the fallback applies.
@@ -6077,6 +6082,7 @@ export type CommandArgs = {
   trezor_sign_message: { walletId: string; address: string; message: string; grantId: string; operationId: string };
   import_watch_only: { xpub: string; options: WatchOnlyOptions };
   remove_wallet: { walletId: string; grantId: string };
+  add_account: { walletId: string; name: string | null };
   rename_wallet: { walletId: string; name: string };
   wallet_load_states: {  };
   load_wallet: { walletId: string };
@@ -6746,6 +6752,7 @@ export type CommandResults = {
   trezor_sign_message: string;
   import_watch_only: string;
   remove_wallet: null;
+  add_account: string;
   rename_wallet: null;
   wallet_load_states: Array<WalletLoadStatus>;
   load_wallet: null;
@@ -7417,6 +7424,7 @@ export const COMMANDS: Record<CommandName, string> = {
   trezor_sign_message: "wallets",
   import_watch_only: "wallets",
   remove_wallet: "wallets",
+  add_account: "wallets",
   rename_wallet: "wallets",
   wallet_load_states: "wallets",
   load_wallet: "wallets",

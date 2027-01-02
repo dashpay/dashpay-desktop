@@ -58,6 +58,11 @@ pub struct WalletInfo {
     pub has_mnemonic: bool,
     /// The wallet this one is a further account of (`accounts.rs`).
     pub account: Option<AccountOf>,
+    /// That wallet's name.
+    pub account_wallet_name: Option<String>,
+    /// Its recovery phrase was not made on this device, so it may have had
+    /// accounts that aren't here.
+    pub restored: bool,
     /// The wallet was imported from a Dash Core wallet that had gone further
     /// than a restore of the recovery phrase scans. A failed read counts as
     /// `true`.
@@ -187,26 +192,35 @@ impl NetworkSession {
         })
     }
 
+    /// What wallet `id` is called, its default name while it has no other.
+    pub(crate) fn wallet_name(&self, id: &WalletId) -> String {
+        (self.hub.name_of(id)).map_or_else(|| default_name_for(id), |n| n.name)
+    }
+
     fn info_of(&self, id: WalletId) -> WalletInfo {
         let name = self.hub.name_of(&id);
         let state = self.hub.wallet_state(&id);
         let has_secret = self.vault.has_wallet_secret(&id.0);
         let live = self.live();
         let scope = id.to_string();
+        let account = (live.as_ref().ok())
+            .and_then(|live| crate::accounts::account_of(&live.appdb, id).ok().flatten());
         WalletInfo {
             wallet_id: id,
-            name: name
-                .as_ref()
-                .map(|n| n.name.clone())
-                .unwrap_or_else(|| default_name_for(&id)),
+            name: self.wallet_name(&id),
             custom_name: name.as_ref().and_then(|n| n.custom_name.clone()),
             dpns_username: self.verified_dpns_username(&id),
             watch_only: !has_secret,
             trezor: !has_secret && self.paired_trezor(id),
             // A wallet imported from a raw seed has keys but no phrase.
             has_mnemonic: self.vault.has_wallet_mnemonic(&id.0),
-            account: (live.as_ref().ok())
-                .and_then(|live| crate::accounts::account_of(&live.appdb, id).ok().flatten()),
+            account,
+            account_wallet_name: account.map(|of| self.wallet_name(&of.wallet_id)),
+            restored: account.is_none()
+                && self.vault.has_wallet_mnemonic(&id.0)
+                && !live.as_ref().is_ok_and(|live| {
+                    crate::platform::phrase_made_here(&live.appdb, id).unwrap_or(false)
+                }),
             legacy_issued: live.as_ref().map_or(true, |live| {
                 live.appdb
                     .setting(&scope, crate::compat::ISSUED_SETTING)

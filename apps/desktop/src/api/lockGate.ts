@@ -27,6 +27,7 @@
 import { useSyncExternalStore } from "react";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { holdWalletToasts } from "../components/toast";
+import { groupName, walletGroups } from "../format/accounts";
 import { walletDisplayName } from "../format/walletName";
 import type { Backend } from "./backend";
 import type { AppError, LockStatus } from "./generated/types";
@@ -425,9 +426,11 @@ export async function walletIdsPastLock(backend: Pick<Backend, "walletNames">): 
   return (await backend.walletNames()).map((w) => w.walletId);
 }
 
-/** The wallets Forgot passphrase can name while locked: their ids and names, nothing else. */
-export async function walletNamesForRecovery(backend: Pick<Backend, "walletNames">): Promise<{ walletId: string; name: string }[]> {
-  return (await backend.walletNames()).map((w) => ({ walletId: w.walletId, name: walletDisplayName(w) }));
+/** The wallets Forgot passphrase can name while locked: their ids and names, nothing else. An account is not
+ * among them while its wallet is: the wallet's phrase opens both, and keeps the account's keys. */
+export async function walletNamesForRecovery(backend: Pick<Backend, "walletNames">): Promise<{ walletId: string; name: string; accounts: string[] }[]> {
+  const names = await backend.walletNames();
+  return walletGroups(names).map(({ wallet, accounts }) => ({ walletId: wallet.walletId, name: accounts.length > 1 ? groupName(wallet) : walletDisplayName(wallet), accounts: accounts.slice(1).map((a) => a.walletId) }));
 }
 
 /** Tests: the gate as at start, or open (`closedNow` false). */

@@ -1164,6 +1164,30 @@
   border-top: 0;
 }
 
+/* Each account is a group of rows like its wallet's, whose name it follows: no line ties them, as the cards would
+   cover it. */
+[data-layout="compact"] .page-settings .settings-wallet-accounts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-xl);
+}
+
+[data-layout="compact"] .page-settings .settings-wallet.is-account {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+[data-layout="compact"] .page-settings .settings-wallet > :is(.settings-wallet-balance, .field-hint) {
+  margin-bottom: var(--dw-space-xs);
+  padding-inline: var(--dw-space-l);
+}
+
+[data-layout="compact"] .page-settings .settings-wallet-balance {
+  font-size: var(--ph-body-size);
+  font-weight: var(--ph-weight-semibold);
+}
+
 [data-layout="compact"] .page-settings .settings-wallet-head {
   gap: var(--dw-space-xs);
   min-width: 0;

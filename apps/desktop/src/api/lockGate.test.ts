@@ -596,12 +596,16 @@ describe("the lock gate", () => {
 
   it("answers the wallets' names while locked, and nothing else of them", async () => {
     const client = new QueryClient();
-    const names = [{ walletId: "w", name: "Main", customName: null, dpnsUsername: null }];
+    const account = { walletId: "w", index: 1, walletName: "Main" };
+    const names = [
+      { walletId: "w", name: "Main", customName: null, dpnsUsername: null, account: null },
+      { walletId: "a", name: "Account 2", customName: null, dpnsUsername: null, account },
+    ];
     const backend = guardWhileLocked({ listWallets: async () => names, walletNames: async () => names } as unknown as Backend);
     closeWalletGate(client);
     await expect(backend.listWallets()).rejects.toMatchObject({ code: "vault.locked" });
-    expect(await walletNamesForRecovery(backend)).toEqual([{ walletId: "w", name: "Main" }]);
-    expect(await walletIdsPastLock(backend)).toEqual(["w"]);
+    expect(await walletNamesForRecovery(backend)).toEqual([{ walletId: "w", name: "Main", accounts: ["a"] }]);
+    expect(await walletIdsPastLock(backend)).toEqual(["w", "a"]);
   });
 
   it("takes dw-app's refusal for its own: neither command ran", () => {

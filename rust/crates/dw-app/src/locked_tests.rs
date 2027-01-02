@@ -113,7 +113,7 @@ fn the_lock_screens_own_reads_are_answered_and_an_unlock_gives_the_rest_back() {
         .collect();
     assert_eq!(
         keys,
-        BTreeSet::from(["walletId", "name", "customName", "dpnsUsername"])
+        BTreeSet::from(["walletId", "name", "customName", "dpnsUsername", "account"])
     );
     assert_eq!(names[0]["walletId"], id.as_str());
     assert_eq!(names[0]["customName"], "Savings");

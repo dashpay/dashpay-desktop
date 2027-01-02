@@ -7388,7 +7388,11 @@ loadOnStartup: boolean, watchOnly: boolean, trezor: boolean,
 /**
  * Where the Trezor keeps the account, such as `m/44'/5'/0'`.
  */
-trezorPath: string | null, };
+trezorPath: string | null,
+/**
+ * The wallet this one is a further account of.
+ */
+account: WalletAccount | null, };
 
 /**
  * What a wallet is called, and nothing else of it.
@@ -7401,7 +7405,11 @@ customName: string | null,
 /**
  * As in `WalletSummary`.
  */
-dpnsUsername: string | null, };
+dpnsUsername: string | null,
+/**
+ * As in `WalletSummary`.
+ */
+account: WalletAccount | null, };
 
 export type WalletSummary = { walletId: string, name: string,
 /**
@@ -7420,6 +7428,14 @@ watchOnly: boolean, trezor: boolean,
  * The vault holds the wallet's recovery phrase.
  */
 hasMnemonic: boolean,
+/**
+ * The wallet this one is a further account of.
+ */
+account: WalletAccount | null,
+/**
+ * Its recovery phrase was not made on this device, so it may have had accounts that aren't here.
+ */
+restored: boolean,
 /**
  * Imported from a Dash Core wallet that had gone further than a restore
  * of the recovery phrase scans.
@@ -7544,3 +7560,9 @@ createdAt: number | null, updatedAt: number | null, };
 export type WithdrawalStatusName = "queued" | "pooled" | "broadcasted" | "complete" | "expired" | "failed" | "unknown";
 
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null;
+
+/**
+ * The wallet an account belongs to, its number (1 is the first after the wallet itself) and the wallet's own name.
+ */
+export type WalletAccount = { walletId: string, index: number, walletName: string, };
+

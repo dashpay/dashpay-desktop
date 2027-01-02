@@ -4,7 +4,8 @@ import { VectorIcon } from "../../components/icons/vector";
 import { WalletName } from "../../components/walletName";
 import { IDENTITIES_COPY } from "../../dashpay/identities";
 import { shortId } from "../../contacts/model";
-import { walletAvatarLetter, walletDisplayName } from "../../format/walletName";
+import { shownName } from "../../format/accounts";
+import { walletAvatarLetter } from "../../format/walletName";
 import { useT } from "../../i18n";
 import { Avatar } from "../contacts/Avatar";
 
@@ -29,7 +30,7 @@ export function WalletRecipients({ owner, finding, onPick }: { owner: string; fi
     const read = reads[index];
     if (!read.isSuccess) return [];
     const main = read.data.find((i) => i.isMain);
-    const name = walletDisplayName(wallet, main?.unverified ? null : main?.mainName);
+    const name = shownName(wallet, wallets, main?.unverified ? null : main?.mainName);
     return read.data.filter((i) => i.identity !== owner).map(({ identity, index, mainName, unverified }) => (
       <button
         key={wallet.walletId + identity}

@@ -390,8 +390,10 @@ select.verbatim,
   top: calc(100% + var(--dw-space-xs));
   inset-inline-start: 0;
   z-index: var(--z-menu);
-  min-width: 220px;
-  max-width: 300px;
+  min-width: 260px;
+  max-width: 340px;
+  max-height: calc(100vh - 120px);
+  overflow-y: auto;
   padding: var(--dw-space-xxs);
   border: var(--dw-border-floating);
   border-radius: var(--dw-radius-standard);
@@ -450,6 +452,63 @@ select.verbatim,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.wallet-menu-wallets,
+.wallet-menu-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wallet-menu-group + *,
+.wallet-menu-item + .wallet-menu-group {
+  margin-top: var(--dw-space-xs);
+}
+
+/* The wallet's name over its accounts, which a line down their start edge ties together. */
+.wallet-menu-group-name {
+  padding: var(--dw-space-xxs) var(--dw-space-s);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-caption1-size);
+  line-height: var(--dw-type-caption1-line);
+}
+
+.wallet-menu-group > .wallet-menu-item {
+  position: relative;
+  width: calc(100% - var(--dw-space-m));
+  margin-inline-start: var(--dw-space-m);
+}
+
+.wallet-menu-group > .wallet-menu-item::before {
+  content: "";
+  position: absolute;
+  inset-block: -1px;
+  inset-inline-start: calc(-1 * var(--dw-space-xxs));
+  width: 1px;
+  background: var(--dw-role-separator);
+}
+
+/* The name over the balance: a long name never pushes the number out of the row. */
+.wallet-menu-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.wallet-menu-text .wallet-menu-name {
+  flex: none;
+}
+
+.wallet-menu-balance {
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-caption1-size);
+  font-weight: var(--dw-type-caption1-weight);
+  line-height: var(--dw-type-caption1-line);
 }
 
 .wallet-menu-check {
@@ -7668,6 +7727,45 @@ select.verbatim,
 .settings-wallet .mono,
 .settings-backup .mono {
   overflow-wrap: anywhere;
+}
+
+/* A wallet with several accounts: its own row, then each account tied to it by a line. */
+.settings-wallet-accounts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-wallet.is-account {
+  margin-inline-start: var(--dw-space-xs);
+  padding-inline-start: var(--dw-space-m);
+  border-inline-start: 1px solid var(--dw-role-separator);
+}
+
+.settings-wallet.is-account + .settings-wallet.is-account,
+.settings-wallet + .settings-wallet.is-account {
+  border-top: 0;
+}
+
+.settings-wallet-group + *,
+.settings-wallet + .settings-wallet-group {
+  border-top: 1px solid var(--dw-role-separator);
+}
+
+.settings-remove-accounts ul {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space-xs);
+  margin: var(--dw-space-xs) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-remove-accounts li {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--dw-space-m);
+  min-width: 0;
 }
 
 .settings-wallet-head {
