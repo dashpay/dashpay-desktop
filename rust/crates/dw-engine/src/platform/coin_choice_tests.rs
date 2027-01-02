@@ -649,7 +649,8 @@ fn a_payment_short_of_the_coins_an_earlier_one_holds_names_that_one() {
 /// takes.
 #[test]
 fn a_payment_of_too_many_coins_names_the_earlier_one_first() {
-    let small = vec![AMOUNT / 50; 60];
+    // Enough for the fee of a lock with as many inputs as one takes.
+    let small = vec![AMOUNT / 50; 120];
     let fragments = |fx: &Fixture| {
         let lib = Arc::new(FakeShielded {
             real_rows: true,
