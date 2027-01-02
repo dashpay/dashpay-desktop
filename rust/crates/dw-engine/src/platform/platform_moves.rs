@@ -3691,8 +3691,8 @@ impl Store {
         })
     }
 
-    /// Keeps that `fund`, if done, was recorded so since the last read, and
-    /// whether its apply was `proved`.
+    /// Keeps that `fund`, if done, was recorded so in this session, and whether its
+    /// apply was `proved`, until a read compares its address.
     fn applied_here(&self, fund: &FundRecord, proved: bool) {
         if fund.state == PlatformActivityState::Done {
             let mut here = self.applied.lock().unwrap_or_else(PoisonError::into_inner);
@@ -4274,7 +4274,8 @@ async fn observe(
     let mut rows = 0;
     let mut seeded = false;
     // A proof older than the baseline's (a node behind) decides nothing.
-    if baseline.as_ref().is_none_or(|b| seen.height >= b.height) {
+    let compared = baseline.as_ref().is_none_or(|b| seen.height >= b.height);
+    if compared {
         // An earlier build may have read a move this one had settled.
         if baseline.as_ref().is_some_and(|b| !b.falls_read) {
             let settled = moves.iter_mut().zip(&before).filter(|(_, m)| m.unread());
@@ -4332,18 +4333,18 @@ async fn observe(
             }
         }
         // Nor does a proof show all of an address's applied funds that shows it
-        // risen by less, also beside the fall of a move of over a day ago. No rise
+        // risen by less, also beside a move's fall the wait above leaves. No rise
         // tells of funds no larger than their estimates may be off by: as the wait
         // starts again with the app, a day after the last one it is over.
-        let moved = |moves: &[MoveRecord], a: &str| {
-            (moves.iter().flat_map(|m| &m.inputs)).any(|i| i.address == a && i.unseen > 0)
-        };
         for address in funds.iter().filter(|f| f.unseen > 0).map(|f| &f.address) {
             let fell = match falls.get(address) {
                 Some(fall) if recent(fall.at) => continue,
                 Some(fall) => fall.least,
-                None if moved(moves, address) => continue,
-                None => 0,
+                None => (moves.iter().filter(|m| m.reached(seen)))
+                    .flat_map(|m| &m.inputs)
+                    .filter(|i| i.address == *address)
+                    .map(|i| i.unseen)
+                    .sum(),
             };
             let was = listed(baseline.as_ref(), address).unwrap_or(0);
             let is = credits_at(address).saturating_add(fell);
@@ -4567,9 +4568,11 @@ async fn observe(
         }
     }
     store.commit(writes).await?;
-    let mut here = (store.applied.lock()).unwrap_or_else(PoisonError::into_inner);
-    for fund in funds.iter().filter(|f| f.unseen == 0) {
-        here.remove(&fund.txid);
+    if compared {
+        let mut here = (store.applied.lock()).unwrap_or_else(PoisonError::into_inner);
+        for fund in funds.iter().filter(|f| f.unseen == 0) {
+            here.remove(&fund.txid);
+        }
     }
     Ok(changed)
 }

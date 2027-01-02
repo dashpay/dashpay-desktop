@@ -124,8 +124,9 @@ struct Wallet {
     /// What 1.0.3 listed beyond what arrived, which stays listed; what it recorded
     /// or read a fund to have added less than it did; and a fund it spent on a read
     /// from before it landed. Also what a fund whose outcome was lost added above
-    /// its estimate, all of which was read while it was open, or a payment of
-    /// its size a node behind it showed. Nothing shows these later.
+    /// its estimate, all of which was read while it was open; and one no larger
+    /// than its fee, over a day old, a payment a node behind it showed was taken
+    /// for. Nothing shows these later.
     beyond: BTreeMap<String, u64>,
     /// Falls it spent that its read did not show, which are then listed as gone.
     lost: BTreeMap<String, u64>,
