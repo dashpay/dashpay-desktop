@@ -548,6 +548,9 @@ pub enum ErrorData {
     /// `platform.broadcast_unknown`, `platform.will_be_sent`: what to ask
     /// `dispatch_status` about.
     Artifact { artifact: String },
+    /// `shielded.earlier_step`: the earlier step a payment is refused for. It
+    /// may have been sent, or (`sending`) is still to be.
+    EarlierStep { artifact: String, sending: bool },
     /// `app.browser_open` from `open_project_link`: the page that did not
     /// open, for the user to copy.
     Link { url: String },

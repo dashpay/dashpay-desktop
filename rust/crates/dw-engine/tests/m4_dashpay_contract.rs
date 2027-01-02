@@ -1369,6 +1369,10 @@ fn error_codes_match_the_contract() {
                 reason: MaxHeldReason::UserLocked,
             },
             ShieldedError::ShieldPending { txid: s() },
+            ShieldedError::EarlierStep {
+                artifact: s(),
+                sending: false,
+            },
             ShieldedError::TooManyInputs { inputs: 0, max: 0 },
             ShieldedError::TooManyNotes {
                 notes: 0,
