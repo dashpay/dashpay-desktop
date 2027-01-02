@@ -509,9 +509,11 @@ pub enum IdentityCmd {
         /// Print the quote only.
         #[arg(long)]
         quote_only: bool,
-        /// Go on past what an earlier run said of an earlier withdrawal
+        /// Go on past an earlier withdrawal that an earlier run ended with
         /// (`credits.withdrawal_landed`, `credits.earlier_withdrawal_unknown`,
-        /// `credits.earlier_unknown`): once for each that was read.
+        /// `credits.earlier_unknown`). Check it first (`identity withdrawals`, the
+        /// balance): it may have paid already. Once for each that was checked; the
+        /// answer lists what it passed.
         #[arg(long, action = clap::ArgAction::Count)]
         earlier_read: u8,
     },
@@ -2159,6 +2161,52 @@ fn register(
     Ok(result)
 }
 
+/// What `withdraw` ends with, past as many as `read` of the earlier withdrawals it
+/// tells of, and those. It is asked again in the same session, which tells each once
+/// and sends nothing then. What is stored of them goes with the next one stored, so
+/// until then every run tells them.
+fn past_earlier<T>(
+    read: u8,
+    mut withdraw: impl FnMut() -> Result<T, CreditsError>,
+) -> (Vec<Value>, Result<T, CliError>) {
+    let told = |e: &CreditsError| {
+        matches!(
+            e,
+            CreditsError::WithdrawalLanded { .. }
+                | CreditsError::EarlierWithdrawalUnknown
+                | CreditsError::EarlierUnknown
+        )
+    };
+    let mut earlier = Vec::new();
+    let mut outcome = withdraw();
+    while earlier.len() < usize::from(read)
+        && let Err(e) = &outcome
+        && told(e)
+    {
+        eprintln!("{e}");
+        let next = withdraw();
+        if matches!(
+            next,
+            Err(CreditsError::Platform(PlatformError::GrantInvalid))
+        ) {
+            // This one was sent and the earlier one ran in its place, which no run
+            // said before.
+            break;
+        }
+        earlier.push(json!({"code": e.code(), "message": e.to_string()}));
+        outcome = next;
+    }
+    let outcome = outcome.map_err(|e| {
+        let told = told(&e);
+        let mut e = CliError::from(e);
+        if told {
+            e.message += ". Check it, then run this again with --earlier-read to go on";
+        }
+        e
+    });
+    (earlier, outcome)
+}
+
 fn identity_cmd(ctx: &Ctx, cmd: IdentityCmd) -> Result<Value, CliError> {
     let dp = ctx.dashpay()?;
     match cmd {
@@ -2308,31 +2356,9 @@ fn identity_cmd(ctx: &Ctx, cmd: IdentityCmd) -> Result<Value, CliError> {
             let to = to.expect("clap requires --to without --quote-only");
             let grant = ctx.platform_op(&dp, quote.grant)?;
             let amount = quoted_amount(amount, quote.credits, quote.grant);
-            let withdraw =
-                || ctx.block_on(dp.withdraw(identity.clone(), to.clone(), amount, grant.clone()));
-            let mut outcome = withdraw();
-            let mut earlier = Vec::new();
-            for _ in 0..earlier_read {
-                let told = match &outcome {
-                    Err(
-                        e @ (CreditsError::WithdrawalLanded { .. }
-                        | CreditsError::EarlierWithdrawalUnknown
-                        | CreditsError::EarlierUnknown),
-                    ) => json!({"code": e.code(), "message": e.to_string()}),
-                    _ => break,
-                };
-                let next = withdraw();
-                if matches!(
-                    next,
-                    Err(CreditsError::Platform(PlatformError::GrantInvalid))
-                ) {
-                    // This one was sent, and the earlier one ran in its place: no run
-                    // said so before.
-                    break;
-                }
-                earlier.push(told);
-                outcome = next;
-            }
+            let (earlier, outcome) = past_earlier(earlier_read, || {
+                ctx.block_on(dp.withdraw(identity.clone(), to.clone(), amount, grant.clone()))
+            });
             Ok(json!({"quote": quote, "earlier": earlier, "outcome": outcome?}))
         }
         IdentityCmd::Withdrawals { who } => {
@@ -2870,6 +2896,70 @@ mod tests {
 
     use super::*;
     use crate::{Cli, Command};
+
+    /// Of the earlier withdrawals a run tells of, `--earlier-read` passes as many as it
+    /// is given and lists them; the next one ends the run, naming the flag. Mutant: pass
+    /// all of them.
+    #[test]
+    fn a_run_goes_past_as_many_earlier_ones_as_were_read() {
+        let all = || {
+            let landed = CreditsError::WithdrawalLanded {
+                artifact: "a".into(),
+            };
+            vec![Err(landed), Err(CreditsError::EarlierUnknown), Ok(7)].into_iter()
+        };
+        for read in 0..4 {
+            let mut answers = all();
+            let (earlier, outcome) = past_earlier(read, || answers.next().unwrap());
+            let codes: Vec<_> = earlier.iter().map(|e| e["code"].clone()).collect();
+            let passed = usize::from(read.min(2));
+            let both = ["credits.withdrawal_landed", "credits.earlier_unknown"];
+            assert_eq!(codes, both[..passed]);
+            match outcome {
+                Ok(n) => assert_eq!((n, passed), (7, 2)),
+                Err(e) => {
+                    assert_eq!(e.code, both[passed]);
+                    assert!(e.message.contains("--earlier-read"), "{}", e.message);
+                }
+            }
+        }
+    }
+
+    /// The flag passes nothing else: one that may still run, or a withdrawal of this
+    /// run whose outcome isn't known, ends it at once.
+    #[test]
+    fn a_run_goes_past_nothing_that_may_still_run() {
+        let artifact = String::from("a");
+        for e in [
+            CreditsError::MovePending { id: "a".into() },
+            PlatformError::BroadcastUnknown { artifact }.into(),
+            PlatformError::Unavailable.into(),
+        ] {
+            let (code, mut asked) = (e.code(), 0);
+            let (earlier, outcome) = past_earlier::<()>(3, || {
+                asked += 1;
+                Err(e.clone())
+            });
+            assert!(earlier.is_empty());
+            let e = outcome.unwrap_err();
+            assert_eq!((e.code, asked), (code, 1));
+            assert!(!e.message.contains("--earlier-read"));
+        }
+    }
+
+    /// This run's withdrawal was sent and the earlier one ran in its place: said, as no
+    /// run did before, and nothing is sent again.
+    #[test]
+    fn a_run_that_was_sent_says_so_before_it_goes_on() {
+        let landed = CreditsError::WithdrawalLanded {
+            artifact: "a".into(),
+        };
+        let spent = CreditsError::Platform(PlatformError::GrantInvalid);
+        let mut answers = [landed, spent].into_iter();
+        let (earlier, outcome) = past_earlier::<()>(3, || Err(answers.next().unwrap()));
+        assert!(earlier.is_empty());
+        assert_eq!(outcome.unwrap_err().code, "credits.withdrawal_landed");
+    }
 
     #[test]
     fn held_four_input_move_uses_the_quoted_principal() {
