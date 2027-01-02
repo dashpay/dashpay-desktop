@@ -6291,7 +6291,12 @@ state: DispatchStateName,
  * Its lock's txid while the top-up that signed it runs: a pending
  * top-up with nothing to repair.
  */
-workedOn: string | null, };
+workedOn: string | null,
+/**
+ * The top-up still runs, or writes down that it sent nothing: while
+ * `workedOn` is null too, `state` says nothing of its outcome.
+ */
+running: boolean, };
 
 /**
  * Why a proposal whose fee confirmed is not submitted (yet).

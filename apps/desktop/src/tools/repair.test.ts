@@ -615,7 +615,7 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
   it("DP110_D16: lists a stuck top-up by its identity's name, asks with the top-up's copy and resolves its step", async () => {
     const { model, api, calls } = setup({ encrypted: false });
     const step = "topup/0-1/funding";
-    api.creditsStuckTopUpFundings.mockResolvedValue([{ step, identityIndex: 0, identity: "alice-id", state: "maybeSent", workedOn: null }]);
+    api.creditsStuckTopUpFundings.mockResolvedValue([{ step, identityIndex: 0, identity: "alice-id", state: "maybeSent", workedOn: null, running: false }]);
     await model.refresh();
     expect(model.stuckTopUps.map((t) => [t.funding.step, RepairText.topUp(t.name)])).toEqual([[step, "A top-up of @alice's DashPay balance"]]);
     ui.set({ prefs: { ...DEFAULT_PREFS, language: "ar-XB" } });
@@ -631,6 +631,17 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
     expect(calls).toEqual([`resolve a1 ${step} grant-1`]);
     expect(model.state).toEqual({ kind: "done", text: RepairText.resolvedTopUp("ab".repeat(32)) });
     expect(model.stuckTopUps).toEqual([]);
+  });
+
+  it("a top-up that is still being prepared is none to repair", async () => {
+    const { model, api } = setup();
+    const step = { step: "topup/0-1/funding", identityIndex: 0, identity: "alice-id", state: "maybeSent" as const, workedOn: null, running: true };
+    api.creditsStuckTopUpFundings.mockResolvedValue([step]);
+    await model.refresh();
+    expect(model.stuckTopUps).toEqual([]);
+    api.creditsStuckTopUpFundings.mockResolvedValue([{ ...step, running: false }]);
+    await model.refresh();
+    expect(model.stuckTopUps.map((t) => t.funding.step)).toEqual([step.step]);
   });
 
   it("DP110_D16: a failed stuck top-up read lists none, says so, and leaves the registrations", async () => {
@@ -717,7 +728,7 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
     expect(model.state).not.toMatchObject({ text: expect.stringContaining("Finish transfers") });
     // Refused so where no stop was asked, it is a refusal as before.
     api.resolveStuckFunding.mockRejectedValueOnce(refused("lockAbandoned"));
-    await model.resolveStuck({ step: "topup/0-0/funding", identityIndex: 0, identity: null, state: "maybeSent", workedOn: null });
+    await model.resolveStuck({ step: "topup/0-0/funding", identityIndex: 0, identity: null, state: "maybeSent", workedOn: null, running: false });
     expect(model.state.kind).toBe("failed");
 
     api.resolveStuckFunding.mockRejectedValueOnce(refused("spendUnsettled"));

@@ -211,6 +211,9 @@ pub struct StuckTopUpFunding {
     /// Its lock (hex, display order), while the top-up that signed it runs: a
     /// [`PendingTopUp`] with nothing to repair.
     pub worked_on: Option<String>,
+    /// The top-up still runs, or writes down that it sent nothing. Without a lock to work
+    /// on, its `state` says nothing of its outcome then.
+    pub running: bool,
 }
 
 /// How much a withdrawal takes (DP6-02).

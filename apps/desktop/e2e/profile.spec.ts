@@ -434,6 +434,16 @@ test("T8 / D17: the quote's refusal shows before Confirm; a refusal at pay route
   await expect(page.getByTestId("topup-pay")).toBeDisabled();
 });
 
+test("C7: a top-up that still runs is not called unknown, here or in Repair, and holds the next one", async ({ page }) => {
+  await openProfile(page, "dashpay-top-up-running");
+  await expect(page.getByTestId("profile-top-up-reason")).toHaveText("Topping up…");
+  await expect(page.getByTestId("profile-top-up")).toBeDisabled();
+  await expect(page.getByTestId("profile-stuck")).toHaveCount(0);
+  await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "tools", tab: "repair" }));
+  await expect(page.getByTestId("repair-finish")).toBeVisible();
+  await expect(page.getByTestId("repair-stuck-top-ups")).toHaveCount(0);
+});
+
 test("T8 / D16 / D22: a funding left unknown at pay routes to Repair, which lists its step", async ({ page }) => {
   await openProfile(page, "dashpay-top-up-lost");
   await page.getByTestId("profile-top-up").click();

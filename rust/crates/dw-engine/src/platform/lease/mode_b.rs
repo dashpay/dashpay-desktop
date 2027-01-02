@@ -453,6 +453,18 @@ pub(crate) trait TrackedLocks: Send + Sync + 'static {
     }
 }
 
+/// A top-up's funding step that is held as possibly sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StuckTopUp {
+    pub(crate) step: String,
+    /// `MaybeSent` or `WillBeSent`.
+    pub(crate) state: DispatchState,
+    /// Its tracked lock, while the call that signed it runs.
+    pub(crate) worked_on: Option<Txid>,
+    /// Its call runs, or writes down that it sent nothing.
+    pub(crate) running: bool,
+}
+
 /// What the derivation knows of one wallet, read outside J.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Snapshot {
@@ -858,6 +870,44 @@ fn proving_key(i: &Inner, wallet: WalletId, step: &str) -> Option<FundingKey> {
         .into_iter()
         .find(|r| r.status.proved() && (r.trusted || own_row(i, wallet, step, r)))
         .map(|r| r.key)
+}
+
+/// The steps of `prefix` that the funding gate holds as possibly sent, in `order`.
+fn stuck_steps(
+    i: &Inner,
+    wallet: WalletId,
+    prefix: &str,
+    order: fn(&str) -> (u32, u32),
+    stuck: fn(&Inner, WalletId, &str) -> bool,
+) -> Result<Vec<(String, DispatchState)>, FundingStepsUnavailable> {
+    if i.fence.journal != JournalState::Ready
+        || (i.fence.unreadable_funding.iter()).any(|(w, s)| *w == wallet && s.starts_with(prefix))
+    {
+        return Err(FundingStepsUnavailable);
+    }
+    let mut out: Vec<(String, DispatchState)> = (i.fence.funding_steps_of(&wallet))
+        .into_iter()
+        .filter(|s| s.starts_with(prefix))
+        .filter_map(|s| match funding_gate(i, wallet, &s) {
+            Some(FundingBlock::Step(Some(
+                state @ (DispatchState::MaybeSent | DispatchState::WillBeSent),
+            ))) if stuck(i, wallet, &s) => Some((s, state)),
+            _ => None,
+        })
+        .collect();
+    out.sort_by(|(a, _), (b, _)| (order(a), a).cmp(&(order(b), b)));
+    Ok(out)
+}
+
+/// The tracked lock of funding `step` while the call that signed it runs.
+/// `None` once it ended, however it did, and where the step's lock isn't
+/// known.
+fn lock_worked_on(i: &Inner, wallet: WalletId, step: &str) -> Option<Txid> {
+    let [lock] = i.fence.signed_locks(&wallet, step) else {
+        return None;
+    };
+    let tracked = (i.mode_b.snapshots.get(&wallet)?.rows.iter()).any(|r| r.txid == lock.txid);
+    (tracked && funding_call_of(i, wallet, step)).then_some(lock.txid)
 }
 
 /// The tracked rows of `wallet` that match funding `step` (J): by the
@@ -2192,6 +2242,7 @@ impl LeaseTable {
     /// `Err` while the dispatch journal is not read, or while a top-up
     /// step's marker cannot be read: the gate still refuses for it, so a
     /// list without it would hide why (as `registration_funding_steps`).
+    #[cfg(test)]
     pub(crate) fn stuck_top_up_steps(
         &self,
         wallet: WalletId,
@@ -2199,18 +2250,27 @@ impl LeaseTable {
         self.stuck_steps(wallet, "topup/", top_up_step_order, |_, _, _| true)
     }
 
-    /// The tracked lock of funding `step` while the call that signed it runs.
-    /// `None` once it ended, however it did, and where the step's lock isn't
-    /// known.
-    pub(crate) fn lock_worked_on(&self, wallet: WalletId, step: &str) -> Option<Txid> {
+    /// [`Self::stuck_top_up_steps`], each with what its own call does, read at one moment.
+    pub(crate) fn stuck_top_ups(
+        &self,
+        wallet: WalletId,
+    ) -> Result<Vec<StuckTopUp>, FundingStepsUnavailable> {
         self.with_j(|i, _| {
-            let [lock] = i.fence.signed_locks(&wallet, step) else {
-                return None;
-            };
-            let tracked =
-                (i.mode_b.snapshots.get(&wallet)?.rows.iter()).any(|r| r.txid == lock.txid);
-            (tracked && funding_call_of(i, wallet, step)).then_some(lock.txid)
+            let steps = stuck_steps(i, wallet, "topup/", top_up_step_order, |_, _, _| true)?;
+            Ok((steps.into_iter())
+                .map(|(step, state)| StuckTopUp {
+                    worked_on: lock_worked_on(i, wallet, &step),
+                    running: i.fence.call_busy(&(wallet, step.clone())),
+                    step,
+                    state,
+                })
+                .collect())
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lock_worked_on(&self, wallet: WalletId, step: &str) -> Option<Txid> {
+        self.with_j(|i, _| lock_worked_on(i, wallet, step))
     }
 
     /// `wallet`'s shield funding steps (`shield/<k>/funding`, a shield's or
@@ -2249,26 +2309,7 @@ impl LeaseTable {
         order: fn(&str) -> (u32, u32),
         stuck: fn(&Inner, WalletId, &str) -> bool,
     ) -> Result<Vec<(String, DispatchState)>, FundingStepsUnavailable> {
-        self.with_j(|i, _| {
-            if i.fence.journal != JournalState::Ready
-                || (i.fence.unreadable_funding.iter())
-                    .any(|(w, s)| *w == wallet && s.starts_with(prefix))
-            {
-                return Err(FundingStepsUnavailable);
-            }
-            let mut out: Vec<(String, DispatchState)> = (i.fence.funding_steps_of(&wallet))
-                .into_iter()
-                .filter(|s| s.starts_with(prefix))
-                .filter_map(|s| match funding_gate(i, wallet, &s) {
-                    Some(FundingBlock::Step(Some(
-                        state @ (DispatchState::MaybeSent | DispatchState::WillBeSent),
-                    ))) if stuck(i, wallet, &s) => Some((s, state)),
-                    _ => None,
-                })
-                .collect();
-            out.sort_by(|(a, _), (b, _)| (order(a), a).cmp(&(order(b), b)));
-            Ok(out)
-        })
+        self.with_j(|i, _| stuck_steps(i, wallet, prefix, order, stuck))
     }
 
     /// Every registration funding step of `wallet` (`registration/<draft>/

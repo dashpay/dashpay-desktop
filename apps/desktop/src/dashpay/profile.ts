@@ -244,7 +244,10 @@ export function creditBalance(credits: string, costs: CostTable | undefined, dis
 
 /** The stuck top-ups as they were read. After a read that failed, none counts as still running. */
 export const stuckAsRead = ({ data = [], isError }: { data?: StuckTopUpFunding[]; isError: boolean }) =>
-  isError ? data.map((s) => ({ ...s, workedOn: null })) : data;
+  isError ? data.map((s) => ({ ...s, workedOn: null, running: false })) : data;
+
+/** Its top-up still runs and has no lock yet: nobody can say what becomes of it, and there is nothing to repair. */
+export const isPreparing = (s: StuckTopUpFunding) => s.running && s.workedOn === null;
 
 /** The credits block (C1–C8). */
 export function creditsModel(main: IdentitySummary, i: CreditsInputs): CreditsModel {
@@ -269,14 +272,16 @@ export function creditsModel(main: IdentitySummary, i: CreditsInputs): CreditsMo
         arrived: unknown,
       };
     });
-  const stuck = i.stuck
-    .filter(ofIdentity(main))
+  const own = i.stuck.filter(ofIdentity(main));
+  const preparing = own.some(isPreparing);
+  const stuck = own
+    .filter((s) => !isPreparing(s))
     .map((s): StuckRow => ({ step: s.step, title: s.state === "willBeSent" ? PROFILE_COPY.stuck.willBeSent : PROFILE_COPY.stuck.maybeSent, text: PROFILE_COPY.stuck.text }));
   // One whose own lock waits above, and whose top-up still runs, has nothing to repair.
   const waits = new Set(i.pending.filter(ofIdentity(main)).flatMap((p) => (p.proved ? [] : [p.txid])));
   const underWay = new Set(i.stuck.flatMap((s) => (s.workedOn !== null && waits.has(s.workedOn) ? [s.step] : [])));
   // A stuck funding or a pending lock refuses the next top-up (m4 §2.8): say so before Confirm.
-  const reason = i.keyless ? t("home.keysFirst") : stuck.length > 0 ? stuck[0].title : pending.length > 0 ? PROFILE_COPY.credits.pendingFirst : i.toppingUp ? PROFILE_COPY.credits.toppingUp : null;
+  const reason = i.keyless ? t("home.keysFirst") : stuck.length > 0 ? stuck[0].title : pending.length > 0 ? PROFILE_COPY.credits.pendingFirst : i.toppingUp || preparing ? PROFILE_COPY.credits.toppingUp : null;
   return {
     level,
     figure,

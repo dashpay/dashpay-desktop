@@ -267,6 +267,9 @@ pub struct StuckTopUpFunding {
     /// Its lock's txid while the top-up that signed it runs: a pending
     /// top-up with nothing to repair.
     pub worked_on: Option<String>,
+    /// The top-up still runs, or writes down that it sent nothing: while
+    /// `workedOn` is null too, `state` says nothing of its outcome.
+    pub running: bool,
 }
 
 impl From<engine::StuckTopUpFunding> for StuckTopUpFunding {
@@ -277,6 +280,7 @@ impl From<engine::StuckTopUpFunding> for StuckTopUpFunding {
             identity,
             state,
             worked_on,
+            running,
         } = s;
         StuckTopUpFunding {
             step,
@@ -284,6 +288,7 @@ impl From<engine::StuckTopUpFunding> for StuckTopUpFunding {
             identity,
             state: state.into(),
             worked_on,
+            running,
         }
     }
 }

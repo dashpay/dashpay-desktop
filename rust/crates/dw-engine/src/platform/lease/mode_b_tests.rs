@@ -1964,8 +1964,15 @@ async fn a_lease_changes_once_its_ended_top_up_is_no_longer_worked_on() {
         let p = (l.call_permit_step("funding", quote(10, 0), funding(TOPUP, 9)))
             .await
             .unwrap();
+        let listed = || match &t.stuck_top_ups(W).unwrap()[..] {
+            [] => None,
+            [s] => Some((s.worked_on, s.running)),
+            more => panic!("{more:?}"),
+        };
+        assert_eq!(listed(), Some((None, true)), "{end}: no lock yet");
         let lock = row(3, 9, R::Broadcast);
         sign_lock(&t, &p, W, &lock);
+        assert_eq!(listed(), Some((None, true)), "{end}: not tracked yet");
         src.set_rows(W, vec![lock.clone()]);
         assert!(t.refresh_funding(W).await);
         assert_eq!(t.lock_worked_on(W, TOPUP), Some(lock.txid), "{end}");
@@ -1980,6 +1987,37 @@ async fn a_lease_changes_once_its_ended_top_up_is_no_longer_worked_on() {
             !seen.is_empty() && seen.iter().all(Option::is_none),
             "{end}: {seen:?}"
         );
+        assert!(listed().is_none_or(|(_, running)| !running), "{end}");
+    }
+}
+
+/// The app is killed while a top-up runs: no start takes it for one that runs. Signed, it is
+/// listed as possibly sent; with nothing signed it sent nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_top_up_killed_while_it_ran_does_not_run_at_the_next_start() {
+    for signed in [false, true] {
+        let (t, _, j, src) = setup().await;
+        let l = begin(&t, W, 10_000, 0, 0).await.unwrap();
+        let p = (l.call_permit_step("funding", quote(10, 0), funding(TOPUP, 9)))
+            .await
+            .unwrap();
+        if signed {
+            sign_lock(&t, &p, W, &row(3, 9, R::Built));
+        }
+        assert!(t.stuck_top_ups(W).unwrap()[0].running);
+        let (t2, _) = reload(&j, &src).await;
+        let listed: Vec<_> = (t2.stuck_top_ups(W).unwrap().into_iter())
+            .map(|s| (s.state, s.worked_on, s.running))
+            .collect();
+        assert_eq!(
+            listed,
+            if signed {
+                vec![(MaybeSent, None, false)]
+            } else {
+                vec![]
+            }
+        );
+        drop((p, l));
     }
 }
 
