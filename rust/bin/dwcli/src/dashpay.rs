@@ -45,7 +45,8 @@ use dw_engine::platform::{
     MovePurpose, MoveToCoreQuote, NameError, PlatformError, PlatformPayment, PrivateDetails,
     ProfileBaseline, ProfileEdit, ProfileError, RegistrationError, RegistrationFunding,
     RegistrationRequest, RegistrationWait, ReviewedMove, ScannedCode, ShieldedError,
-    ShieldedMoveTo, ShieldedSpendKind, ShieldedStatus, WithdrawAmount, check_username,
+    ShieldedMoveTo, ShieldedSpendKind, ShieldedStatus, WithdrawAmount, WithdrawOutcome,
+    WithdrawQuote, check_username,
 };
 use dw_engine::{
     ContactRecipient, Engine, EngineError, NetworkSession, PreparedSummary, PreparedTx,
@@ -1320,7 +1321,7 @@ impl Ctx<'_> {
             return Ok(WithdrawQuote {
                 credits: 1_000_000_000,
                 fee_credits: 1,
-                expected_duffs: None,
+                expected_duffs: 999_810,
                 grant: GrantRequest {
                     max_duffs: 0,
                     max_credits: 1_000_000_001,
