@@ -3098,6 +3098,9 @@ const SCENARIOS = {
   /** The next withdrawal goes unanswered and unlisted, then executes before the one after it,
    * which is refused naming it (D24). */
   "dashpay-withdraw-lost-landed": (t) => withCredits(base(t), { nextWithdraw: "lostLanded" }),
+  /** Nobody can tell what became of an earlier withdrawal, or of an earlier transfer. */
+  "dashpay-withdraw-earlier-unknown": (t) => withCredits(base(t), { nextWithdraw: "earlierWithdrawal" }),
+  "dashpay-withdraw-earlier-move-unknown": (t) => withCredits(base(t), { nextWithdraw: "earlierMove" }),
   /** Votes on "alice", "wonder" and "hatter" (its end not read), the primary username picked over an earlier vote's temporary one. */
   "dashpay-contests": (t) => {
     const w = severalContests(base(t));

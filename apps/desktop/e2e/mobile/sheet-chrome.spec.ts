@@ -417,7 +417,13 @@ test("a focused control that goes disabled leaves focus on its own sheet, never 
   await button.focus();
   await expect(button).toBeFocused();
   await button.evaluate((el) => ((el as HTMLButtonElement).disabled = true));
-  await expect.poll(() => page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.testid ?? document.activeElement?.tagName)).toBe("tx-detail-technical-sheet");
+  // WebKit takes focus off a disabled control only when it draws, which nothing on this still page makes it do.
+  const focused = () =>
+    page.evaluate(async () => {
+      await new Promise(requestAnimationFrame);
+      return (document.activeElement as HTMLElement | null)?.dataset.testid ?? document.activeElement?.tagName;
+    });
+  await expect.poll(focused).toBe("tx-detail-technical-sheet");
   // A hardware keyboard's Escape closes the sheet on top, and only it.
   await page.keyboard.press("Escape");
   await expect(top).toHaveCount(0);

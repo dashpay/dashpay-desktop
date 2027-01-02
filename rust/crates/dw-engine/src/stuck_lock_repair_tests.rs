@@ -310,9 +310,18 @@ fn peers(session: &Arc<NetworkSession>, after: Duration) -> Peers {
             let Some(session) = weak.upgrade() else {
                 return;
             };
-            let none = session.hub.tracker().snapshot().connected_peers == 0;
-            if none && session.manager().is_ok_and(|m| m.spv().is_started()) {
-                tokio::time::sleep(after).await;
+            // The run of a client that has none.
+            let without = || {
+                let none = session.hub.tracker().snapshot().connected_peers == 0;
+                let manager = session.manager().ok()?;
+                let spv = manager.spv();
+                (none && spv.is_started()).then(|| spv.run_session())
+            };
+            let Some(run) = without() else {
+                continue;
+            };
+            tokio::time::sleep(after).await;
+            if without() == Some(run) {
                 let peer = "127.0.0.1:9".parse().unwrap();
                 (session.hub.tracker())
                     .on_network_event(&dash_spv::network::NetworkEvent::PeerConnected(peer));
@@ -339,6 +348,36 @@ fn a_stopped_lock_has_the_client_replaced_once() {
         waits(&engine, &session, id, &step).unwrap();
         assert_eq!(run(), before + 2);
     }
+}
+
+/// The steps don't read as Repair begins, and would right after: it prepares nothing and has
+/// no client replaced. The next press does both.
+#[test]
+fn a_failed_first_read_prepares_nothing() {
+    let (_dir, engine, session, id, step, lock, _a, paid) = recorded_stuck_lock();
+    let run = || session.manager().unwrap().spv().run_session();
+    let _peers = peers(&session, Duration::ZERO);
+    phase_one(&engine, &session, id, &step, lock.txid());
+    rescan_back(&engine, &session, id, &paid);
+    let before = run();
+    (session.leases.test_rows_unread).store(true, std::sync::atomic::Ordering::SeqCst);
+    let grant = String::new();
+    let refused = engine.block_on(session.resolve_stuck_funding(id, step.clone(), grant));
+    assert!(
+        matches!(
+            refused,
+            Err(EngineError::StuckFunding(StuckFundingRefusal::RowsUnknown))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(run(), before);
+    waits(&engine, &session, id, &step).unwrap();
+    assert_eq!(run(), before + 1);
+    let back = resolve(&engine, &session, id, &step).unwrap();
+    let spends = |tx: &Transaction| -> BTreeSet<OutPoint> {
+        tx.input.iter().map(|i| i.previous_output).collect()
+    };
+    assert!(!spends(&back).is_disjoint(&spends(&lock)));
 }
 
 /// A step with two stopped locks, an older one and one the client got since: it is

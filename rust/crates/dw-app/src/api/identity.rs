@@ -720,7 +720,16 @@ commands! {
         grant: String,
     ) -> WithdrawOutcome {
         let dashpay = state.dashpay(&wallet_id).await?;
-        Ok(dashpay.withdraw(identity, to, amount.into(), grant).await?.into())
+        let out = dashpay.withdraw(identity, to, amount.into(), grant).await?;
+        Ok(out.with_receipt().into())
+    }
+
+    /// The page has the answer with `receipt`: a withdrawal, or a transfer to an own
+    /// Platform address, that went through. Until then the next start tells it once.
+    #[facade("DashPay::withdrawal_delivered")]
+    fn credits_withdrawal_received(state, wallet_id: String, receipt: String) -> () {
+        let dashpay = state.dashpay(&wallet_id).await?;
+        Ok(dashpay.withdrawal_delivered(receipt).await?)
     }
 
     /// What moving credits to the wallet's own Platform address takes.
@@ -753,7 +762,7 @@ commands! {
         let out = dashpay
             .withdraw_to_platform(identity, to, amount.into(), grant)
             .await?;
-        Ok(out.into())
+        Ok(out.with_receipt().into())
     }
 
     /// What topping the identity up with `amount` of the Platform
