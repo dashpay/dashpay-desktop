@@ -128,17 +128,17 @@ export function installKeyboardInset(win: Window = window) {
     const typing = raisesKeyboard(win.document.activeElement);
     if (turned) {
       // Turned: what was saved fits another layout; start over in this one.
-      keyboardUp = false;
+      setKeyboardUp(false);
       saved = null;
       restoring = null;
     }
     if (!typing || height > (full.get(width) ?? 0)) full.set(width, height);
     if (!typing || height >= full.get(width)! - 1) {
       if (!turned) win.requestAnimationFrame(restoreScrollers);
-      else keyboardUp = false;
+      else setKeyboardUp(false);
     } else {
       if (!keyboardUp) handScrolled = false;
-      keyboardUp = true;
+      setKeyboardUp(true);
       revealSettling(win);
     }
   });
@@ -208,11 +208,23 @@ function revealSettling(win: Window) {
 /** Whether the system keyboard is up (the window shrank with a field to type in focused). */
 let keyboardUp = false;
 
+/** `data-typing` on <html>: unlike `data-keyboard`, on both phones. */
+function setKeyboardUp(up: boolean) {
+  keyboardUp = up;
+  if (typeof document !== "undefined") document.documentElement.toggleAttribute("data-typing", up);
+}
+
 /** The focused field, and its scrollers and where they were last with no keyboard up. */
 let saved: { field: Element; at: { el: Element; top: number }[] } | null = null;
 let handScrolled = false;
 /** The scrollers being put back, while it lasts. */
 let restoring: { el: Element; top: number }[] | null = null;
+
+/** A screen moved its own scroller for good while the keyboard was up: nothing goes back when it leaves. */
+export function keepScrollers() {
+  saved = null;
+  restoring = null;
+}
 
 function boxesAround(el: Element): Element[] {
   const out: Element[] = [];
@@ -230,7 +242,7 @@ function scrollersOf(el: Element): Element[] {
  * short for its old place yet clamps it: each is set again on every frame for 0.4 s. */
 function restoreScrollers() {
   const back = keyboardUp && saved && !handScrolled && saved.field.isConnected ? saved.at.filter(({ el }) => el.isConnected) : [];
-  keyboardUp = false;
+  setKeyboardUp(false);
   if (!back.length || typeof window === "undefined") return;
   restoring = back;
   const until = performance.now() + 400;

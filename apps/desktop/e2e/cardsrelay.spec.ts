@@ -67,7 +67,7 @@ for (const theme of THEMES) {
   test(`a CardsRelay card is bought on testnet and shows its number, PIN and barcode (${theme})`, async ({ page }) => {
     await openCardsRelay(page, theme);
     await openGift(page, "fixture barcode");
-    await expect(page.getByTestId("gift-purchase-pane").getByTestId("gift-provider-cardsrelay")).toContainText("CardsRelay");
+    await expect(page.getByTestId("gift-merchant-providers").getByTestId("gift-provider-cardsrelay")).toContainText("CardsRelay");
     await page.getByTestId("gift-amount-2500").click();
     await expect(page.getByTestId("gift-summary-provider")).toHaveAttribute("data-provider", "cardsrelay");
     await expect(page.getByTestId("gift-summary")).toContainText("$24.83");

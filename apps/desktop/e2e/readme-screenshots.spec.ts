@@ -86,7 +86,7 @@ test("capture the README product tour", async ({ page }) => {
   await page.getByTestId("gift-mode-fixed").click();
   await page.getByTestId("gift-amount-2500").click();
   await expect(page.getByTestId("gift-summary")).toBeVisible();
-  await page.getByRole("button", { name: "Continue to payment" }).evaluate((button) => {
+  await page.getByRole("button", { name: "Buy", exact: true }).evaluate((button) => {
     button.style.scrollMarginBottom = "8px";
     button.scrollIntoView({ block: "end" });
   });
