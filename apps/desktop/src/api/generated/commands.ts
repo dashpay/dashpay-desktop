@@ -8347,6 +8347,7 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "shielded.below_minimum",
   "shielded.coins_locked",
   "shielded.shield_pending",
+  "shielded.earlier_step",
   "shielded.pool_too_small",
   "shielded.too_many_inputs",
   "shielded.too_many_notes",
