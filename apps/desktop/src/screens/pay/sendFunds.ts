@@ -11,6 +11,7 @@
 import { useEffect, useState } from "react";
 
 import { isAppError, type Backend } from "../../api/backend";
+import type { OutPoint } from "../../api/generated/types";
 import { creditsToDuffs, creditsToDuffsUp, SHIELDED_CODES } from "../../api/pending";
 import { useShieldedStatus, useWalletScanned } from "../../api/queries";
 import { spendsUnread } from "../../dashpay/tips";
@@ -80,11 +81,11 @@ export function mostOf(e: unknown, asked: number): number | null {
 }
 
 /** The most the Dash wallet, which can spend `own`, pays to the Shielded address `to`: its quote's refusal says what the
- * fees lack. */
-export async function shieldPaymentMax(api: Pick<Backend, "shieldPaymentQuote">, walletId: string, to: string, own: number): Promise<number> {
+ * fees lack. `coins`: of these alone. */
+export async function shieldPaymentMax(api: Pick<Backend, "shieldPaymentQuote">, walletId: string, to: string, own: number, coins: OutPoint[] | null = null): Promise<number> {
   for (let amount = own, round = 1; ; round++) {
     try {
-      const { totalDuffs } = await api.shieldPaymentQuote(walletId, to, amount, null);
+      const { totalDuffs } = await api.shieldPaymentQuote(walletId, to, amount, coins);
       const excess = Math.max(0, totalDuffs - own);
       if (excess === 0 || round >= MAX_ROUNDS) return Math.max(0, amount - excess);
       amount -= excess;
