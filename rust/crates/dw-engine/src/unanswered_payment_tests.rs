@@ -28,20 +28,13 @@ impl Wallet {
         asks.map(|a| a.0).collect()
     }
 
-    /// What it asks about. What the app stores as it follows the chain can take a moment.
+    /// What it asks about now.
     fn assert_lists(&self, n: usize, of: &[&Transaction], when: &str) {
         let mut want: Vec<String> = of.iter().map(|tx| tx.txid().to_string()).collect();
         want.sort();
-        let asks = || {
-            let mut asks = self.asks(n);
-            asks.sort();
-            asks
-        };
-        let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while asks() != want && std::time::Instant::now() < limit {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        assert_eq!(asks(), want, "{when}");
+        let mut asks = self.asks(n);
+        asks.sort();
+        assert_eq!(asks, want, "{when}");
     }
 
     fn assert_asks(&self, n: usize, of: &[&Transaction], when: &str) {
@@ -67,6 +60,26 @@ impl Wallet {
             let kept = self.setting(&answered_key(tx.txid()));
             kept.is_some_and(|kept| kept.starts_with('1'))
         });
+    }
+
+    /// The app has followed the chain: it has `tx` in a block or in none, and keeps an
+    /// answer about it or none.
+    fn stands(&self, tx: &Transaction, in_a_block: bool, answered: bool, when: &str) {
+        let what = format!("{when}: in a block {in_a_block}, answered {answered}");
+        eventually(&what, || {
+            let entry = self.session().hub.history.get(&self.id, &tx.txid());
+            let kept = self.setting(&answered_key(tx.txid()));
+            entry.is_some_and(|e| e.context.block_info().is_some()) == in_a_block
+                && kept.is_some_and(|kept| kept.starts_with('1')) == answered
+        });
+    }
+
+    /// The same once the store has let go of what `tx` spent in the block that was replaced.
+    fn taken_back(&self, tx: &Transaction, answered: bool, when: &str) {
+        eventually("its spends are gone", || {
+            !self.spenders().contains(&tx.txid())
+        });
+        self.stands(tx, false, answered, when);
     }
 
     /// The app ends and starts, and reads no block.
@@ -263,12 +276,15 @@ fn a_replaced_block_ends_an_answer_with_change_and_without() {
         let wallet = Wallet::new();
         let first = wallet.mined_after_a_start(change);
         wallet.replaces_the_last_block();
+        wallet.taken_back(&first, false, &when);
         wallet.assert_asks(1, &[&first], &format!("{when}: replaced"));
         wallet.start();
+        wallet.stands(&first, false, false, &when);
         wallet.assert_asks(1, &[&first], &format!("{when}: after a start"));
         wallet.answers(&first);
         wallet.assert_asks(1, &[], &format!("{when}: answered again"));
         wallet.start();
+        wallet.stands(&first, false, true, &when);
         wallet.assert_asks(1, &[], &format!("{when}: answered, after a start"));
     }
 }
@@ -321,6 +337,7 @@ fn an_answer_counts_once_it_follows_the_replaced_block() {
             if how == Follows::Started {
                 wallet.start();
             }
+            wallet.stands(&first, false, false, &when);
             wallet.assert_lists(1, &[&first], &format!("{when}: replaced"));
             let mark = format!("{}{}", crate::fork_marks::FORK_MARK_PREFIX, first.txid());
             assert_eq!(
@@ -332,7 +349,7 @@ fn an_answer_counts_once_it_follows_the_replaced_block() {
             wallet.assert_lists(1, &[], &format!("{when}: answered since"));
             for _ in 0..2 {
                 wallet.start();
-                eventually("taken back", || !wallet.spenders().contains(&first.txid()));
+                wallet.taken_back(&first, true, &when);
                 wallet.assert_lists(1, &[], &format!("{when}: after a start"));
             }
         }
@@ -348,17 +365,47 @@ fn an_answer_before_the_sync_follows_asks_at_most_once_more() {
         let wallet = Wallet::new();
         let first = wallet.mined_after_a_start(change);
         wallet.headers_replace_the_last_block();
+        wallet.stands(&first, false, false, &when);
         wallet.assert_lists(1, &[&first], &format!("{when}: the headers show it"));
         wallet.answers(&first);
         wallet.assert_lists(1, &[], &format!("{when}: answered"));
         wallet.replaces_the_last_block();
-        wallet.session().hub.settle_rereads();
+        wallet.taken_back(&first, change, &when);
         let asks: &[&Transaction] = if change { &[] } else { &[&first] };
         wallet.assert_lists(1, asks, &format!("{when}: the sync follows"));
         wallet.answers(&first);
         wallet.assert_lists(1, &[], &format!("{when}: answered since"));
         wallet.start();
+        wallet.stands(&first, false, true, &when);
         wallet.assert_lists(1, &[], &format!("{when}: after a start"));
+    }
+}
+
+/// The headers show it, and then the sync follows and finds the payment in another block:
+/// nothing is asked any more, with no answer and nothing done, also after a start.
+#[test]
+fn a_payment_found_in_another_block_ends_the_question_by_itself() {
+    for change in [true, false] {
+        for headers in [true, false] {
+            let when = format!("change {change}, the headers first {headers}");
+            let wallet = Wallet::new();
+            let first = wallet.mined_after_a_start(change);
+            if headers {
+                wallet.headers_replace_the_last_block();
+                wallet.stands(&first, false, false, &when);
+                wallet.assert_lists(1, &[&first], &format!("{when}: the headers show it"));
+            }
+            wallet.replaces_the_last_block();
+            wallet.taken_back(&first, false, &when);
+            wallet.assert_lists(1, &[&first], &format!("{when}: in no block"));
+            wallet.in_the_next_block(&first);
+            wallet.scan();
+            wallet.stands(&first, true, false, &when);
+            wallet.assert_lists(1, &[], &format!("{when}: in another block"));
+            wallet.start();
+            wallet.stands(&first, true, false, &when);
+            wallet.assert_lists(1, &[], &format!("{when}: after a start"));
+        }
     }
 }
 
@@ -378,6 +425,7 @@ fn a_block_that_an_older_version_saw_replaced_ends_the_answer() {
         wallet.scan();
         wait_stored(&wallet.session(), wallet.id, &[first.txid()]);
         wallet.replaces_the_last_block();
+        wallet.stands(&first, false, false, &when);
         wallet.assert_asks(1, &[&first], &format!("{when}: replaced"));
         let mark = format!("{}{}", crate::fork_marks::FORK_MARK_PREFIX, first.txid());
         let block = wallet.setting(&mark).expect("it has a mark");
@@ -387,6 +435,7 @@ fn a_block_that_an_older_version_saw_replaced_ends_the_answer() {
             if started {
                 wallet.start();
             }
+            wallet.stands(&first, false, true, &when);
             wallet.assert_asks(1, &[&first], &format!("{when}: started {started}"));
         }
         wallet.answers(&first);
@@ -397,6 +446,7 @@ fn a_block_that_an_older_version_saw_replaced_ends_the_answer() {
             if started {
                 wallet.start();
             }
+            wallet.stands(&first, false, true, &when);
             wallet.assert_asks(1, &[], &format!("{when}: answered, started {started}"));
         }
     }
@@ -680,8 +730,10 @@ fn an_answer_from_a_backup_is_asked_about_until_the_payment_is_found() {
             let when = format!("{when}: time {time}");
             removes_and_restores(&wallet, file.clone());
             wallet.scans_anew(&first, &when);
+            wallet.stands(&first, found, false, &when);
             wallet.assert_asks(1, asks, &format!("{when}: scanned"));
             wallet.start();
+            wallet.stands(&first, found, false, &when);
             wallet.assert_asks(1, asks, &format!("{when}: after a start"));
         }
         if goes_past {
@@ -870,8 +922,10 @@ fn a_payment_out_of_its_block_is_asked_about() {
                 .setting(&note)
                 .is_some_and(|kept| kept.starts_with("0:"))
         });
+        wallet.stands(&first, false, false, &when);
         wallet.assert_asks(1, &[&first], &format!("{when}: out of it"));
         wallet.start();
+        wallet.stands(&first, false, false, &when);
         wallet.assert_asks(1, &[&first], &format!("{when}: out of it, after a start"));
         wallet.answers(&first);
         wallet.assert_asks(1, &[], &format!("{when}: answered again"));
