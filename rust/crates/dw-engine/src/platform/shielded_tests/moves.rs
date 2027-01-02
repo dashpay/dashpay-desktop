@@ -12,7 +12,6 @@ use dpp::shielded::compute_shielded_withdrawal_fee;
 
 use platform_wallet::key_wallet_manager::WalletManager;
 
-use super::super::PaymentSync;
 use super::super::incoming::PurchaseIntent;
 use super::super::shielded::ShieldedSpendQuote;
 use super::super::shielded_move::plan_tests::{
@@ -23,6 +22,7 @@ use super::super::shielded_move::{
     self as moves, MoveRecord, MoveStep, RECORD_V, ShieldedMoveState as State,
     ShieldedMoveTo as To, StepNote,
 };
+use super::super::{PaymentSync, ReviewedMove};
 use super::*;
 
 const DASH: u64 = 100_000_000_000;
@@ -60,7 +60,7 @@ fn start(
     let (wallet, grant) = (fx.wallet, grant.to_owned());
     run(fx, lib, move |s, lib| async move {
         let own = (false, crate::platform::MovePurpose::Own);
-        moves::start(&s, wallet, &*lib, (to, None), credits, &grant, own).await
+        moves::start(&s, wallet, &*lib, (to, None), (credits, None), &grant, own).await
     })
 }
 
@@ -3948,7 +3948,7 @@ fn start_for(
     let to = (to, purchase.map(Into::into));
     let payment = (false, crate::platform::MovePurpose::Payment);
     run(fx, lib, move |s, lib| async move {
-        moves::start(&s, wallet, &*lib, to, credits, &grant, payment).await
+        moves::start(&s, wallet, &*lib, to, (credits, None), &grant, payment).await
     })
 }
 
@@ -4079,7 +4079,12 @@ fn a_purchases_move_is_a_payments() {
         "platform.sync_not_ready"
     );
     assert_eq!(code(MoveFor::Payment), "platform.sync_not_ready");
-    assert_ne!(code(MoveFor::Own), "platform.sync_not_ready");
+    let reviewed = ReviewedMove {
+        total_credits: 0,
+        expected_duffs: None,
+        transitions: 1,
+    };
+    assert_ne!(code(MoveFor::Own(reviewed)), "platform.sync_not_ready");
 }
 
 /// A start looks through the stored blocks, and so does a restart, which holds
@@ -4310,7 +4315,8 @@ fn the_sync_cannot_stop_while_a_payments_grant_is_redeemed() {
             .redeeming_in_tests(async move {
                 let ask = (false, crate::platform::MovePurpose::Payment);
                 let to = (To::Core, None);
-                (moves::start(&paying, wallet, &*lib, to, DASH / 2, &grant, ask).await).map(drop)
+                (moves::start(&paying, wallet, &*lib, to, (DASH / 2, None), &grant, ask).await)
+                    .map(drop)
             })
             .await;
         assert!(!task.is_finished(), "the lock holds the redeeming");
@@ -4371,7 +4377,8 @@ fn a_rescan_that_begins_while_a_payments_grant_is_redeemed_refuses_its_move() {
                     let to = (To::Core, None);
                     match credits {
                         Some(credits) => {
-                            (moves::start(&paying, wallet, &*lib, to, credits, &grant, ask).await)
+                            (moves::start(&paying, wallet, &*lib, to, (credits, None), &grant, ask)
+                                .await)
                                 .map(drop)
                         }
                         None => (pool::unshield(&paying, wallet, &*lib, DASH, None, &grant, ask)
@@ -4565,7 +4572,7 @@ fn every_transition_of_a_move_for_a_purchase_names_it() {
             sync_is(&fx, crate::SpvState::Running);
             run(&fx, &lib, move |s, lib| async move {
                 let payment = (false, crate::platform::MovePurpose::Payment);
-                moves::start(&s, wallet, &*lib, to, credits, &grant, payment).await
+                moves::start(&s, wallet, &*lib, to, (credits, None), &grant, payment).await
             })
             .unwrap();
             assert_eq!(*lib.probed.lock().unwrap(), vec![named; transitions]);
@@ -4704,4 +4711,411 @@ fn a_move_is_refused_for_a_purchase_it_could_not_be_found_by() {
         !asked(To::Core, of("piggy", "7", 1)),
         "refused for its grant"
     );
+}
+
+// MARK: the check between the approval and the signature
+
+/// A move of `credits` to the Dash wallet as the facade runs it, its progress
+/// named 7.
+fn moving(
+    fx: &Fixture,
+    lib: &Arc<FakeShielded>,
+    credits: u64,
+    grant: &str,
+) -> tokio::task::JoinHandle<Result<moves::ShieldedMoveOutcome, ShieldedError>> {
+    use super::super::shielded::move_progress;
+    let (s, lib, wallet) = (Arc::clone(&fx.s), Arc::clone(lib), fx.wallet);
+    let grant = grant.to_owned();
+    fx.s.rt.spawn(async move {
+        let own = (false, crate::platform::MovePurpose::Own);
+        let credits = (credits, None);
+        let call = moves::start(&s, wallet, &*lib, (To::Core, None), credits, &grant, own);
+        let call = move_progress::limited(&s, call);
+        move_progress::report_move(&s, wallet, Some(7), call, move_progress::move_outcome).await
+    })
+}
+
+fn cancel_check(fx: &Fixture) -> bool {
+    fx.s.dashpay(fx.wallet).cancel_move_check(7).unwrap()
+}
+
+fn until_it_waits(fx: &Fixture) {
+    let s = Arc::clone(&fx.s);
+    fx.engine.block_on(async move {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while pool::spends_waiting(&s) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the move waits for the pass");
+    });
+}
+
+/// A pass that does not end holds an approved move in its check. The user's
+/// cancel, or the check's own limit, ends the move with nothing signed, its
+/// grant unused; the pass's end later sends nothing of it, and the same move
+/// goes once nothing holds it.
+#[test]
+fn a_move_that_ends_in_its_check_signs_nothing() {
+    for cancelled in [true, false] {
+        let fx = Fixture::new(0);
+        let lib = wallet_of(nine());
+        if !cancelled {
+            *fx.s.platform.move_checks.limit.lock().unwrap() = Some(Duration::from_millis(300));
+        }
+        let all = 7 * DASH + DASH / 2 - wfee(6) - wfee(3);
+        let grant = fx.grant(7 * DASH + DASH / 2);
+        let s = Arc::clone(&fx.s);
+        let pass = fx
+            .engine
+            .block_on(async { s.platform.shielded_spends.read().await });
+        let call = moving(&fx, &lib, all, &grant);
+        until_it_waits(&fx);
+        if cancelled {
+            assert!(cancel_check(&fx));
+        }
+        let ended = fx
+            .engine
+            .block_on(async { tokio::time::timeout(Duration::from_secs(30), call).await })
+            .expect("the move ended while the pass still ran")
+            .unwrap();
+        assert_eq!(ended.unwrap_err().code(), "platform.cancelled");
+        assert!(!cancel_check(&fx), "no move runs any more");
+        drop(pass);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(lib.spent().is_empty());
+        assert!(records(&fx).is_empty());
+        assert!(fx.unused(&grant));
+        *fx.s.platform.move_checks.limit.lock().unwrap() = None;
+        let got = start(&fx, &lib, To::Core, all, &grant).unwrap();
+        assert_eq!(got.view.state, State::Done);
+        assert_eq!(lib.spent().len(), 2);
+    }
+}
+
+/// The app stood still in a move's check, past the check's limit. Whatever is
+/// ready first once it runs again, nothing is signed and the grant is unused.
+#[test]
+fn a_move_whose_app_stood_still_in_its_check_signs_nothing() {
+    let fx = Fixture::new(0);
+    let lib = wallet_of(nine());
+    let all = 7 * DASH + DASH / 2 - wfee(6) - wfee(3);
+    let grant = fx.grant(7 * DASH + DASH / 2);
+    let s = Arc::clone(&fx.s);
+    let pass = fx
+        .engine
+        .block_on(async { s.platform.shielded_spends.read().await });
+    let call = moving(&fx, &lib, all, &grant);
+    until_it_waits(&fx);
+    let gap = Duration::from_secs(65);
+    fx.s.platform.move_checks.stood_still(fx.wallet, 7, gap);
+    drop(pass);
+    let ended = fx.engine.block_on(call).unwrap();
+    assert_eq!(ended.unwrap_err().code(), "platform.cancelled");
+    assert!(lib.spent().is_empty());
+    assert!(records(&fx).is_empty());
+    assert!(fx.unused(&grant));
+}
+
+/// The number of a move that runs names no second one: a cancel would end the
+/// wrong one of them.
+#[test]
+fn two_moves_that_run_never_share_a_number() {
+    use super::super::shielded::move_progress;
+    let fx = Fixture::new(0);
+    let (s, wallet) = (Arc::clone(&fx.s), fx.wallet);
+    let named = |id| {
+        let (s, (listed, runs)) = (Arc::clone(&s), tokio::sync::oneshot::channel());
+        let call = s.clone().rt.spawn(async move {
+            let stands = async {
+                let _ = listed.send(());
+                std::future::pending::<Result<(), ShieldedError>>().await
+            };
+            move_progress::report_move(&s, wallet, Some(id), stands, |()| None).await
+        });
+        (call, runs)
+    };
+    let (first, runs) = named(7);
+    fx.engine.block_on(runs).unwrap();
+    let (second, _) = named(7);
+    let refused = fx.engine.block_on(second).unwrap();
+    assert_eq!(refused.unwrap_err().code(), "invalid_argument");
+    let (other, runs) = named(8);
+    fx.engine.block_on(runs).unwrap();
+    assert!(cancel_check(&fx), "the first is still the one it names");
+    let ended = fx.engine.block_on(first).unwrap();
+    assert_eq!(ended.unwrap_err().code(), "platform.cancelled");
+    assert!(!other.is_finished());
+    let (again, runs) = named(7);
+    fx.engine.block_on(runs).unwrap();
+    assert!(cancel_check(&fx), "the number is free again");
+    let ended = fx.engine.block_on(again).unwrap();
+    assert_eq!(ended.unwrap_err().code(), "platform.cancelled");
+}
+
+/// A note that arrives after the approval makes the move cheaper, in one
+/// transition or in fewer: it takes and brings something else than its review
+/// showed, so it is refused although the grant covers it. As reviewed it goes.
+#[test]
+fn a_move_that_got_cheaper_since_its_review_signs_nothing() {
+    let several = 7 * DASH + DASH / 2 - wfee(6) - wfee(3);
+    for (to, credits, arrives) in [
+        (To::Core, several, 20 * DASH),
+        (To::Core, 2 * DASH + DASH / 4, 20 * DASH),
+        (To::Platform, 2 * DASH + DASH / 4, 20 * DASH),
+    ] {
+        let fx = Fixture::new(0);
+        let lib = wallet_of(nine());
+        let quoted = quote(&fx, &lib, to, credits).unwrap();
+        let reviewed = ReviewedMove {
+            total_credits: quoted.total_credits,
+            expected_duffs: quoted.expected_duffs,
+            transitions: quoted.transitions,
+        };
+        let grant = fx.grant(quoted.total_credits);
+        let go = || {
+            let (wallet, grant) = (fx.wallet, grant.clone());
+            run(&fx, &lib, move |s, lib| async move {
+                let own = (false, crate::platform::MovePurpose::Own);
+                let credits = (credits, Some(reviewed));
+                moves::start(&s, wallet, &*lib, (to, None), credits, &grant, own).await
+            })
+        };
+        let notes = lib.notes_now.lock().unwrap().clone().unwrap();
+        let mut more = notes.clone();
+        more.push(note(40, arrives));
+        *lib.notes_now.lock().unwrap() = Some(more);
+        let now = quote(&fx, &lib, to, credits).unwrap();
+        assert!(now.total_credits < quoted.total_credits, "{to:?} {credits}");
+        assert_eq!(go().unwrap_err().code(), "shielded.coins_changed");
+        assert!(lib.spent().is_empty());
+        assert!(records(&fx).is_empty());
+        assert!(fx.unused(&grant));
+        *lib.notes_now.lock().unwrap() = Some(notes);
+        assert_eq!(go().unwrap().view.state, State::Done, "{to:?} {credits}");
+    }
+}
+
+/// Once the grant is spent a cancel says so and stops nothing: the move goes
+/// on to its end.
+#[test]
+fn a_cancel_after_the_check_stops_nothing() {
+    let fx = Fixture::new(0);
+    let lib = wallet_of(nine());
+    let all = 7 * DASH + DASH / 2 - wfee(6) - wfee(3);
+    let grant = fx.grant(7 * DASH + DASH / 2);
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let (dashpay, answers) = (fx.s.dashpay(fx.wallet), Arc::clone(&said));
+    *lib.after_spend.lock().unwrap() = Some(Box::new(move |_, _: &FakeShielded| {
+        let answer = dashpay.cancel_move_check(7).unwrap();
+        answers.lock().unwrap().push(answer);
+    }));
+    let call = moving(&fx, &lib, all, &grant);
+    let got = fx.engine.block_on(call).unwrap().unwrap();
+    assert_eq!(got.view.state, State::Done);
+    assert_eq!(lib.spent().len(), 2);
+    assert_eq!(*said.lock().unwrap(), [false, false]);
+}
+
+/// The balance fell after the approval, as when another device spent: the move
+/// is refused on the notes there are now, whether it was one transition or
+/// several, with nothing signed and the grant unused.
+#[test]
+fn a_balance_that_fell_after_the_approval_signs_nothing() {
+    let several = 7 * DASH + DASH / 2 - wfee(6) - wfee(3);
+    let one = 5 * DASH;
+    for credits in [several, one] {
+        let fx = Fixture::new(0);
+        let lib = wallet_of(nine());
+        let quoted = quote(&fx, &lib, To::Core, credits).unwrap();
+        let grant = fx.grant(quoted.total_credits);
+        *lib.notes_now.lock().unwrap() = Some(vec![note(10, DASH), note(11, DASH)]);
+        let refused = fx
+            .engine
+            .block_on(moving(&fx, &lib, credits, &grant))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(refused.code(), "shielded.insufficient_funds");
+        assert!(lib.spent().is_empty());
+        assert!(records(&fx).is_empty());
+        assert!(fx.unused(&grant));
+    }
+}
+
+/// What ends a cancelled move for good is asked where every flow's grant is
+/// spent: a call that goes on in its own task after the cancel gets no lease,
+/// whichever balance it moves, and its grant stays unused.
+#[test]
+fn a_cancelled_move_gets_no_lease_from_any_flow() {
+    use super::super::shielded::move_progress;
+    for flow in [
+        FlowKind::ShieldedSpend,
+        FlowKind::Shield,
+        FlowKind::PlatformAddressFund,
+        FlowKind::PlatformAddressMove,
+    ] {
+        let fx = Fixture::new(0);
+        let (s, wallet) = (Arc::clone(&fx.s), fx.wallet);
+        let grant = fx.grant(DASH);
+        let (go, gone) = tokio::sync::oneshot::channel::<()>();
+        let (said, lease) = tokio::sync::oneshot::channel();
+        let asks = grant.clone();
+        let call = fx.s.rt.spawn(async move {
+            let task = async {
+                let on = Arc::clone(&s);
+                let goes_on = move_progress::inherit(async move {
+                    let _ = gone.await;
+                    let _ = said.send(on.begin_lease(wallet, flow, &[asks]).await.map(drop));
+                });
+                s.rt.spawn(goes_on).await.unwrap();
+                Ok::<(), ShieldedError>(())
+            };
+            move_progress::report_move(&s, wallet, Some(7), task, |()| None).await
+        });
+        fx.engine.block_on(async {
+            while !fx.s.dashpay(wallet).cancel_move_check(7).unwrap() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        let ended = fx.engine.block_on(call).unwrap();
+        assert_eq!(ended.unwrap_err().code(), "platform.cancelled");
+        go.send(()).unwrap();
+        let lease = fx.engine.block_on(lease).unwrap();
+        assert!(
+            matches!(lease, Err(crate::platform::lease::LeaseError::Locked)),
+            "{flow:?}"
+        );
+        assert!(fx.unused(&grant), "{flow:?}");
+    }
+}
+
+/// Nor may it go on under a lease that another step of its flow began.
+#[test]
+fn a_cancelled_move_gets_no_lease_begun_before() {
+    use super::super::shielded::move_progress;
+    let fx = Fixture::new(0);
+    let (s, wallet) = (Arc::clone(&fx.s), fx.wallet);
+    let grants = [fx.grant(DASH)];
+    let begun = s.begin_lease(wallet, FlowKind::PlatformAddressMove, &grants);
+    let begun = fx.engine.block_on(begun).unwrap();
+    let id = begun.id_string();
+    assert!(matches!(s.lease_for(&wallet, &id), Some(Ok(_))));
+    let call = async {
+        assert!(s.dashpay(wallet).cancel_move_check(7).unwrap());
+        Ok::<_, ShieldedError>(())
+    };
+    let asked = async {
+        call.await?;
+        let lease = s.lease_for(&wallet, &id);
+        assert!(matches!(
+            lease,
+            Some(Err(crate::platform::lease::LeaseError::Locked))
+        ));
+        Ok(())
+    };
+    let ended = move_progress::report_move(&s, wallet, Some(7), asked, |()| None);
+    fx.engine.block_on(ended).unwrap();
+}
+
+/// The time this device takes for a proof is not the check's: a move that
+/// proves for longer than the limit goes on, and one that waits as long for an
+/// answer does not.
+#[test]
+fn a_proof_takes_none_of_the_checks_time() {
+    use super::super::shielded::move_progress;
+    let fx = Fixture::new(0);
+    let (s, wallet) = (&fx.s, fx.wallet);
+    *s.platform.move_checks.limit.lock().unwrap() = Some(Duration::from_secs(6));
+    for proves in [true, false] {
+        let call = async {
+            let long = tokio::time::sleep(Duration::from_secs(7));
+            match proves {
+                true => move_progress::proving(long).await,
+                false => long.await,
+            }
+            Ok::<_, ShieldedError>(move_progress::passes_check()())
+        };
+        let call = move_progress::limited(s, call);
+        let ended =
+            (fx.engine).block_on(move_progress::report_move(s, wallet, Some(7), call, |_| {
+                None
+            }));
+        match proves {
+            true => assert!(ended.unwrap(), "the check still runs"),
+            false => assert_eq!(ended.unwrap_err().code(), "platform.cancelled"),
+        }
+    }
+}
+
+/// A Cancel in the very moment the approval is spent: one of the two wins.
+/// Either the move gets its lease and the cancel says that it came too late,
+/// or the cancel holds, nothing is signed and the approval stays unused. Each
+/// order is forced once; then the two meet as they come.
+#[test]
+fn a_cancel_as_the_approval_is_spent_has_one_winner() {
+    use super::super::shielded::move_progress;
+    use tokio::sync::oneshot::channel;
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum First {
+        Cancel,
+        Lease,
+        Either(u64),
+    }
+    let fx = Fixture::new(0);
+    let orders = [First::Cancel, First::Lease];
+    for first in orders.into_iter().chain((0..60).map(First::Either)) {
+        let (s, wallet) = (Arc::clone(&fx.s), fx.wallet);
+        let grant = fx.grant(DASH);
+        let (ready, at_the_line) = channel::<()>();
+        let (go, gone) = channel::<()>();
+        let asks = grant.clone();
+        let call = fx.s.rt.spawn(async move {
+            let on = Arc::clone(&s);
+            let lease = async move {
+                let asks = [asks];
+                let lease = on.begin_lease(wallet, FlowKind::ShieldedSpend, &asks);
+                lease.await.map(|lease| lease.end()).is_ok()
+            };
+            let task = async move {
+                let went = match first {
+                    First::Lease => {
+                        let went = lease.await;
+                        let _ = ready.send(());
+                        let _ = gone.await;
+                        went
+                    }
+                    First::Cancel => {
+                        let _ = ready.send(());
+                        let _ = gone.await;
+                        lease.await
+                    }
+                    First::Either(round) => {
+                        let _ = ready.send(());
+                        tokio::time::sleep(Duration::from_micros(round * 7 % 200)).await;
+                        lease.await
+                    }
+                };
+                Ok::<_, ShieldedError>(went)
+            };
+            move_progress::report_move(&s, wallet, Some(7), task, |_| None).await
+        });
+        let cancelled = fx.engine.block_on(async {
+            at_the_line.await.unwrap();
+            if let First::Either(round) = first {
+                tokio::time::sleep(Duration::from_micros(round * 13 % 200)).await;
+            }
+            let cancelled = fx.s.dashpay(wallet).cancel_move_check(7).unwrap();
+            let _ = go.send(());
+            cancelled
+        });
+        let went = matches!(fx.engine.block_on(call).unwrap(), Ok(true));
+        assert_ne!(cancelled, went, "{first:?}");
+        assert_eq!(fx.unused(&grant), cancelled, "{first:?}");
+        match first {
+            First::Cancel => assert!(cancelled),
+            First::Lease => assert!(went),
+            First::Either(_) => {}
+        }
+    }
 }

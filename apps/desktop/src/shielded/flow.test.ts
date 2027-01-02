@@ -71,11 +71,11 @@ describe("the shielded flow", () => {
     await vi.waitFor(() => expect(api.shieldFromCore).toHaveBeenCalled());
     const progressId = api.shieldFromCore.mock.calls[0][3]!;
     expect(flow.moveSteps).toEqual([]);
-    flow.recordProgress({ progressId: progressId + 1, stage: "shieldedProof", status: { kind: "running" } });
+    flow.recordProgress({ progressId: progressId + 1, stage: "shieldedProof", status: { kind: "running" }, canCancel: false });
     expect(flow.moveSteps).toEqual([]);
-    flow.recordProgress({ progressId, stage: "coreAssetLock", status: { kind: "running" } });
+    flow.recordProgress({ progressId, stage: "coreAssetLock", status: { kind: "running" }, canCancel: false });
     expect(flow.moveSteps.map((row) => row.state)).toEqual(["done", "current", "upcoming", "upcoming"]);
-    flow.recordProgress({ progressId, stage: "shieldedProof", status: { kind: "failed", code: "platform.unavailable" } });
+    flow.recordProgress({ progressId, stage: "shieldedProof", status: { kind: "failed", code: "platform.unavailable" }, canCancel: false });
     refuse(appError("platform.unavailable"));
     await going;
     expect(flow.moveSteps.map((row) => row.state)).toEqual(["done", "done", "failed", "upcoming"]);
@@ -100,11 +100,11 @@ describe("the shielded flow", () => {
     flow.next({ kind: "add", duffs: 100_000 });
     await flow.run({ maxDuffs: 101_000, maxCredits: "0" });
     const progressId = api.shieldFromCore.mock.calls[0][3]!;
-    flow.recordProgress({ progressId, stage: "platformSubmission", status: { kind: "running" } });
+    flow.recordProgress({ progressId, stage: "platformSubmission", status: { kind: "running" }, canCancel: false });
     expect(flow.displayStep).toBe("running");
     flow.moveEventsOverflowed();
     expect(flow.displayStep).toBe("checkActivity");
-    flow.recordProgress({ progressId, stage: "platformSubmission", status: { kind: "done" } });
+    flow.recordProgress({ progressId, stage: "platformSubmission", status: { kind: "done" }, canCancel: false });
     expect(flow.displayStep).toBe("done");
     expect(flow.moveSteps.every((row) => row.state === "done")).toBe(true);
   });
@@ -127,7 +127,7 @@ describe("the shielded flow", () => {
       const move = flow.run({ maxDuffs: 101_000, maxCredits: "0" });
       await vi.waitFor(() => expect(api.shieldFromCore).toHaveBeenCalled());
       const progressId = api.shieldFromCore.mock.calls[0][3]!;
-      emit({ kind: "moveProgress", network: "testnet", walletId: WALLET_A, progressId, stage: "platformSubmission", status: { kind: "running" } });
+      emit({ kind: "moveProgress", network: "testnet", walletId: WALLET_A, progressId, stage: "platformSubmission", status: { kind: "running" }, canCancel: false });
       emit({ kind: "vaultLockState", network: "testnet", state: "locked" });
       finish(APPLIED);
       await move;
@@ -147,12 +147,12 @@ describe("the shielded flow", () => {
     flow.next({ kind: "add", duffs: 100_000 });
     await flow.run({ maxDuffs: 101_000, maxCredits: "0" });
     const progressId = api.shieldFromCore.mock.calls[0][3]!;
-    flow.recordProgress({ progressId, stage: "platformSubmission", status: { kind: "running" } });
+    flow.recordProgress({ progressId, stage: "platformSubmission", status: { kind: "running" }, canCancel: false });
     flow.close();
     flow.begin("add");
     expect(flow.displayStep).toBe("running");
     flow.close();
-    flow.recordProgress({ progressId, stage: "platformSubmission", status: { kind: "done" } });
+    flow.recordProgress({ progressId, stage: "platformSubmission", status: { kind: "done" }, canCancel: false });
     expect(flow.unseen).toBe(true);
     flow.begin("add");
     expect(flow.displayStep).toBe("done");
@@ -330,6 +330,12 @@ describe("the shielded flow", () => {
     flow.begin("out");
     flow.next({ kind: "out", credits: "10000000000" });
     await flow.run(GRANT);
+    // The balance fell after the approval: nothing was signed, and the form says so with what was typed.
+    expect([flow.step, flow.notice, flow.error]).toEqual(["form", "changed", null]);
+    api.unshieldToCore.mockRejectedValueOnce(appError("shielded.below_minimum" as never));
+    flow.next({ kind: "out", credits: "10000000000" });
+    expect(flow.notice).toBeNull();
+    await flow.run(GRANT);
     expect([flow.step, shieldedCanChange(flow.error)]).toEqual(["refused", true]);
     flow.back();
     expect([flow.step, flow.error]).toEqual(["form", null]);
@@ -337,6 +343,150 @@ describe("the shielded flow", () => {
     api.unshieldToCore.mockRejectedValueOnce(appError("platform.broadcast_unknown", { kind: "artifact", artifact: "x" }));
     await flow.run(GRANT);
     expect([flow.step, shieldedCanChange(flow.error)]).toEqual(["refused", false]);
+  });
+
+  describe("the check between the approval and the signature", () => {
+    const cancelled = appError("platform.cancelled" as never);
+    const checking = async (stop: (id: number) => Promise<boolean>) => {
+      const { flow, api } = setup();
+      let end!: (e: unknown) => void;
+      let id = 0;
+      (api as unknown as Record<string, unknown>).cancelMoveCheck = (_: string, progressId: number) => stop(progressId);
+      // The flow takes the command when it is made.
+      const checked = new ShieldedFlow(api as never, WALLET_A);
+      api.shieldedMove.mockImplementationOnce((...a: unknown[]) => {
+        id = a[5] as number;
+        return new Promise((_, fail) => (end = fail));
+      });
+      checked.begin("out");
+      checked.setText("5");
+      checked.next({ kind: "out", credits: "10000000000" });
+      const going = checked.run(GRANT);
+      await vi.waitFor(() => expect(checked.step).toBe("running"));
+      return { flow: checked, going, end, id: () => id, api, other: flow };
+    };
+    const at = (flow: ShieldedFlow, id: number, stage: "checkTransfer" | "shieldedProof", canCancel = stage === "checkTransfer") => flow.recordProgress({ progressId: id, stage, status: { kind: "running" }, canCancel });
+
+    it("can be cancelled: back on the review, nothing said, the approval revoked", async () => {
+      const asked: number[] = [];
+      const c = await checking(async (id) => (asked.push(id), true));
+      at(c.flow, c.id(), "checkTransfer");
+      expect(c.flow.canCancel).toBe(true);
+      c.flow.cancelCheck();
+      await vi.waitFor(() => expect(asked).toEqual([c.id()]));
+      c.end(cancelled);
+      await c.going;
+      expect([c.flow.step, c.flow.notice, c.flow.running, c.flow.text, c.flow.canCancel]).toEqual(["confirm", null, false, "5", false]);
+      expect(c.api.revokeGrant).toHaveBeenCalledTimes(1);
+    });
+
+    it("that got no answer in time says that nothing was sent, on the review", async () => {
+      const c = await checking(async () => true);
+      c.end(cancelled);
+      await c.going;
+      expect([c.flow.step, c.flow.notice, c.flow.error]).toEqual(["confirm", "late", null]);
+      c.flow.back();
+      expect(c.flow.notice).toBeNull();
+    });
+
+    it("offers no Cancel once the approval is spent, whatever the stage and the order its events come in", async () => {
+      const c = await checking(async () => false);
+      at(c.flow, c.id(), "checkTransfer");
+      at(c.flow, c.id() + 1, "checkTransfer", false);
+      expect(c.flow.canCancel).toBe(true);
+      at(c.flow, c.id(), "checkTransfer", false);
+      expect([c.flow.canCancel, c.flow.cancelTooLate]).toEqual([false, false]);
+      at(c.flow, c.id(), "checkTransfer", true);
+      expect(c.flow.canCancel).toBe(false);
+      c.end(appError("platform.unavailable" as never));
+      await c.going;
+    });
+
+    it("keeps Cancel when nobody answers it, and the next one counts", async () => {
+      const answers = [() => Promise.reject(new Error("no answer")), async () => true];
+      const c = await checking(async () => answers.shift()!());
+      at(c.flow, c.id(), "checkTransfer");
+      c.flow.cancelCheck();
+      await vi.waitFor(() => expect(answers).toHaveLength(1));
+      await new Promise((r) => setTimeout(r));
+      expect([c.flow.canCancel, c.flow.cancelTooLate]).toEqual([true, false]);
+      c.flow.cancelCheck();
+      await vi.waitFor(() => expect(answers).toHaveLength(0));
+      c.end(cancelled);
+      await c.going;
+      expect([c.flow.step, c.flow.notice]).toEqual(["confirm", null]);
+    });
+
+    /** Cancel pressed before the engine knows the move: its first answer is `false`. */
+    const early = async () => {
+      const answers: ((stopped: boolean) => void)[] = [];
+      const c = await checking(() => new Promise((r) => void answers.push(r)));
+      c.flow.cancelCheck();
+      const turn = () => new Promise((r) => setTimeout(r));
+      const ends = async () => (c.end(appError("platform.unavailable" as never)), await c.going);
+      return { c, answers, turn, ends, shows: () => [c.flow.canCancel, c.flow.cancelTooLate] };
+    };
+
+    it.each(["answer", "event"])("asks again for a Cancel pressed before the engine knew the move, the %s first", async (first) => {
+      const { c, answers, turn, shows } = await early();
+      if (first === "answer") {
+        answers[0](false);
+        await turn();
+        expect([answers.length, ...shows()]).toEqual([1, true, false]);
+        at(c.flow, c.id(), "checkTransfer");
+      } else {
+        at(c.flow, c.id(), "checkTransfer");
+        answers[0](false);
+        await turn();
+      }
+      expect([answers.length, ...shows()]).toEqual([2, true, false]);
+      answers[1](true);
+      await turn();
+      c.end(cancelled);
+      await c.going;
+      expect([c.flow.step, c.flow.notice]).toEqual(["confirm", null]);
+    });
+
+    it.each(["answer", "event"])("says that such a Cancel came too late once the approval is spent, the %s first", async (first) => {
+      const { c, answers, turn, ends, shows } = await early();
+      if (first === "answer") answers[0](false);
+      await turn();
+      at(c.flow, c.id(), "checkTransfer", false);
+      if (first === "event") answers[0](false);
+      await turn();
+      expect([answers.length, ...shows()]).toEqual([1, false, true]);
+      await ends();
+    });
+
+    it("says that a cancel came too late, and changes nothing else", async () => {
+      const c = await checking(async () => false);
+      at(c.flow, c.id(), "checkTransfer");
+      c.flow.cancelCheck();
+      await vi.waitFor(() => expect([c.flow.canCancel, c.flow.cancelTooLate]).toEqual([false, true]));
+      expect(c.flow.step).toBe("running");
+      at(c.flow, c.id(), "shieldedProof");
+      c.end(appError("platform.broadcast_unknown" as never, { kind: "artifact", artifact: "x" }));
+      await c.going;
+      // What may have gone is never offered again.
+      expect([c.flow.step, c.flow.notice]).toEqual(["refused", null]);
+    });
+
+    it("that finds the balance changed goes back to the form, which keeps what was typed", async () => {
+      const c = await checking(async () => true);
+      c.end(appError("shielded.insufficient_funds" as never));
+      await c.going;
+      expect([c.flow.step, c.flow.notice, c.flow.text]).toEqual(["form", "changed", "5"]);
+      c.flow.setText("4");
+      expect(c.flow.notice).toBeNull();
+    });
+
+    it("that ends while the sheet is hidden keeps its result for the user to see", async () => {
+      const c = await checking(async () => true);
+      c.flow.close();
+      c.end(appError("shielded.insufficient_funds" as never));
+      await c.going;
+      expect([c.flow.step, c.flow.unseen]).toEqual(["refused", true]);
+    });
   });
 
   it("a cancelled Finish passphrase closes the sheet instead of leaving an empty form", async () => {
@@ -401,9 +551,9 @@ describe("the shielded flow", () => {
     await flow.run(GRANT);
     const progressId = api.unshieldToCore.mock.calls[0][5]!;
     expect(progressId).toEqual(expect.any(Number));
-    flow.recordProgress({ progressId, stage: "platformSubmission", status: { kind: "running" } });
+    flow.recordProgress({ progressId, stage: "platformSubmission", status: { kind: "running" }, canCancel: false });
     expect([flow.displayStep, flow.moveSteps.map((row) => row.state)]).toEqual(["running", ["done", "done", "current"]]);
-    flow.recordProgress({ progressId, stage: "platformSubmission", status: { kind: "done" } });
+    flow.recordProgress({ progressId, stage: "platformSubmission", status: { kind: "done" }, canCancel: false });
     expect(flow.displayStep).toBe("done");
   });
 
@@ -565,9 +715,9 @@ describe("a move ends on Platform's confirmation; the balance refreshes after it
       const called = kind === "add" ? api.shieldFromCore : kind === "out" ? api.unshieldToCore : api.unshieldToPlatform;
       await vi.waitFor(() => expect(called).toHaveBeenCalled());
       const progressId = called.mock.calls[0].at(-1) as number;
-      flow.recordProgress({ progressId, stage: "platformSubmission", status: { kind: "running" } });
+      flow.recordProgress({ progressId, stage: "platformSubmission", status: { kind: "running" }, canCancel: false });
       expect(flow.moveSteps.map((row) => row.stage)).not.toContain("refreshShielded");
-      flow.recordProgress({ progressId, stage: "platformSubmission", status: { kind: "done" } });
+      flow.recordProgress({ progressId, stage: "platformSubmission", status: { kind: "done" }, canCancel: false });
       answer();
       await going;
       expect(flow.displayStep).toBe("done");
@@ -593,7 +743,7 @@ describe("a move ends on Platform's confirmation; the balance refreshes after it
     await vi.waitFor(() => expect(call.mock.calls.length).toBe(before + 1));
     if (kind === "out") {
       const progressId = call.mock.calls.at(-1)!.at(-1) as number;
-      flow.recordProgress({ progressId, stage: "platformSubmission", status: { kind: "done" } });
+      flow.recordProgress({ progressId, stage: "platformSubmission", status: { kind: "done" }, canCancel: false });
     }
     answer();
     await going;
@@ -1024,8 +1174,9 @@ describe("a move of several transitions", () => {
     const { flow, api } = setup();
     flow.begin("out");
     flow.next({ kind: "out", credits: "10000000000" });
-    await flow.run(GRANT);
-    expect(api.shieldedMove).toHaveBeenCalledWith(WALLET_A, "core", "10000000000", expect.any(String), false, expect.any(Number), undefined, "own");
+    const shown = { totalCredits: "10020000000", expectedDuffs: 9_990_000, transitions: 1 };
+    await flow.run(GRANT, false, undefined, null, shown);
+    expect(api.shieldedMove).toHaveBeenCalledWith(WALLET_A, "core", "10000000000", expect.any(String), false, expect.any(Number), undefined, "own", shown);
     flow.close();
     flow.begin("send");
     flow.next({ kind: "out", credits: "10000000000", to: "yPayee" });

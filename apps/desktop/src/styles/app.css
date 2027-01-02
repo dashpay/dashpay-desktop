@@ -14920,6 +14920,11 @@ html:not([data-layout="compact"]) .compact-only {
   overflow-wrap: anywhere;
 }
 
+/* A balance still being read: its figure is the last one read here, in the tone of what may still change. */
+.transfer-end-balance[data-updating] {
+  color: var(--dw-role-text-secondary);
+}
+
 /* Its words while From is another balance: the room stays, so nothing moves as From changes. */
 .transfer-from-gap.is-held {
   visibility: hidden;

@@ -1284,12 +1284,12 @@ export function Pay({
   );
   // Max of the wallet's own choice, or of Shielded: the most that one balance, or both together, can send.
   const [maxRefusal, setMaxRefusal] = useState<{ of: string; cause: unknown } | { of: string; other: boolean } | { of: string; waits: "start" | "unread" | "back" | "move" } | null>(null);
-  const maxOf = JSON.stringify([choice, revision, amount.text, funds.available, back, coming?.start, moveOpen]);
+  const maxOf = JSON.stringify([choice, revision, amount.text, funds.available, back, coming?.start, moveOpen, routeCoins]);
   // All of what Shielded holds is not there yet.
   const maxWaits = (choice !== "auto" && choice !== "shielded") || !(shared || toShielded) ? null : coming?.start || (moveOpen ? "move" : back > 0 ? comesWait(shieldedRoute) : null);
   const maxWaitsOf = JSON.stringify([choice, revision, amount.text, maxWaits]);
   const maxProblem = maxRefusal === null || maxRefusal.of !== ("waits" in maxRefusal ? maxWaitsOf : maxOf) ? null : "waits" in maxRefusal ? (maxRefusal.waits === "move" ? shielded.why : shieldedWaitWords(maxRefusal.waits)) : "cause" in maxRefusal
-    ? routeErrorText(maxRefusal.cause, "start", { ...routeWords, needed: balanceMask }, "core")
+    ? routeErrorText(maxRefusal.cause, "start", { ...routeWords, needed: balanceMask }, "core", coinsChosen)
     : t(maxRefusal.other ? "pay.error.exceedsBalance" : "common.noSpendable");
   useEarlierStep(walletId, { recipient: address?.address ?? null, duffs: dashOwn ?? null, coins: null }, maxProblem !== null && maxRefusal && "cause" in maxRefusal ? maxRefusal.cause : null, (now, ended) => setMaxRefusal((was) => (ended ? null : was && { of: was.of, cause: now })));
   const fillMax = (most: number) => {
@@ -1339,31 +1339,35 @@ export function Pay({
     why: maxQuoted ? shielded.max.why : null,
   };
   const max = shared ? sharedMax : inMixed !== null ? { ...ownMax, error: inMixed } : ownMax;
-  // Max to a Shielded address, left to the wallet: of the balance that holds more, as one of them pays.
+  // Max to a Shielded address: of the Dash wallet, or the coins chosen from it, where that is picked. Left to the wallet,
+  // of the balance that holds more, as one of them pays.
   const [shieldMaxing, setShieldMaxing] = useState(false);
-  const textNow = useRef(amount.text);
-  textNow.current = amount.text;
-  const ofDash = dashToShielded && !mayStillPay && dashOwn !== undefined && dashOwn > (shieldedHolds ?? 0);
-  const toShieldedMax = toShielded && maxWaits !== null ? { run: () => setMaxRefusal({ of: maxWaitsOf, waits: maxWaits }), disabled: false, busy: false, error: maxProblem } : !ofDash ? null : {
+  const shieldMaxFor = JSON.stringify([choice, address?.address, amount.text, memo.trim(), routeCoins]);
+  const shieldMaxNow = useRef(shieldMaxFor);
+  shieldMaxNow.current = shieldMaxFor;
+  const dashPicked = choice === "core" && routeSource === "core";
+  const shieldedSends = shieldedMostShort(shieldedMost.data, true) ?? shieldedHolds ?? 0;
+  const ofDash = dashPicked || (dashToShielded && !mayStillPay && dashOwn !== undefined && dashOwn > shieldedSends);
+  const toShieldedMax = toShielded && maxWaits !== null ? { run: () => setMaxRefusal({ of: maxWaitsOf, waits: maxWaits }), disabled: false, busy: false, error: maxProblem } : ofDash ? {
     run: () => {
-      const { address: to } = address!;
-      const text = textNow.current;
+      if (dashOwn === undefined) return;
+      if (dashOwn === 0) return setMaxRefusal({ of: maxOf, other: false });
       setShieldMaxing(true);
       setMaxRefusal(null);
-      void shieldPaymentMax(b, walletId, to, dashOwn).then(
+      void shieldPaymentMax(b, walletId, address!.address, dashOwn, routeCoins).then(
         (most) => {
-          if (addressNow.current?.address !== to || textNow.current !== text) return;
-          setAmountFrom("user", fieldAmount(shown, most), true);
+          if (shieldMaxNow.current === shieldMaxFor) setAmountFrom("user", fieldAmount(shown, most), true);
         },
         (e: unknown) => {
-          if (addressNow.current?.address === to && textNow.current === text) setMaxRefusal({ of: maxOf, cause: e });
+          if (shieldMaxNow.current === shieldMaxFor) setMaxRefusal({ of: maxOf, cause: e });
         },
       ).finally(() => setShieldMaxing(false));
     },
-    disabled: shieldMaxing || rescanHeld,
+    disabled: shieldMaxing || rescanHeld || dashOwn === undefined || (dashPicked && routeRowWhy !== null),
     busy: shieldMaxing,
+    why: dashPicked ? routeRowWhy ?? (coinsChosen && availableRead.failed ? t("pay.route.coinsUnusable") : null) : null,
     error: maxProblem,
-  };
+  } : toShielded && !shieldedActive ? { ...shielded.max, error: shielded.maxError } : null;
   // Coins, a fee rate or a change address chosen under Advanced are the Dash wallet's: it pays then.
   const changeAdvanced = (next: Advanced, settled = false) => {
     changes();
