@@ -10400,20 +10400,24 @@ fn trezor_send_draft_with_change_reaches_broadcast_with_the_signed_txid() {
     }
 }
 
-/// A payment signed on the device that an earlier one stops leaves its coin to
-/// the next one from Send. One that may have been sent keeps it, as does one
-/// stopped by something else.
+/// A payment signed on the device that was not sent, whatever stopped it, leaves
+/// its coin to the next one from Send. One that may have been sent keeps it.
 #[test]
 fn trezor_a_stopped_payment_leaves_its_coin_to_the_next_one() {
     use platform_wallet::broadcaster::BroadcastError;
-    struct Accepts;
-    impl super::psbt::PsbtBroadcaster for Accepts {
+    /// Every peer's answer: none for a payment that went.
+    struct Answers(Option<fn(String) -> BroadcastError>);
+    impl super::psbt::PsbtBroadcaster for Answers {
         fn broadcast(
             &self,
             tx: &dashcore::Transaction,
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Txid, BroadcastError>> + Send>>
         {
-            Box::pin(std::future::ready(Ok(tx.txid())))
+            let answer = match self.0 {
+                Some(fails) => Err(fails("refused".into())),
+                None => Ok(tx.txid()),
+            };
+            Box::pin(std::future::ready(answer))
         }
     }
     let mut f = fixture_on(DashNetwork::Testnet, false);
@@ -10486,12 +10490,23 @@ fn trezor_a_stopped_payment_leaves_its_coin_to_the_next_one() {
     drop(sending);
     assert_eq!(held(&payment), 0);
 
-    // Not sent for another reason: the coin stays with it.
+    // Without peers, and refused.
     let (draft, payment) = signed(&[first, second]).unwrap();
     let offline = f.engine.block_on(draft.broadcast_psbt(payment.clone()));
     assert_eq!(psbt_failure(offline), PsbtFailure::NoPeers);
-    assert_eq!(held(&payment), 1);
-    f.session.spends.forget_wallet(&device);
+    assert_eq!(held(&payment), 0);
+    let again = f.engine.block_on(draft.broadcast_psbt(payment));
+    assert_eq!(send_failure(again), SendFailure::Cancelled);
+    let rejected = |reason| BroadcastError::Rejected { reason };
+    *f.session.psbt_broadcaster.lock().unwrap() = Some(Arc::new(Answers(Some(rejected))));
+    let (draft, payment) = signed(&[first, second]).unwrap();
+    let refused = psbt_failure(f.engine.block_on(draft.broadcast_psbt(payment.clone())));
+    assert!(
+        matches!(refused, PsbtFailure::BroadcastRejected { .. }),
+        "{refused:?}"
+    );
+    assert_eq!(held(&payment), 0);
+    f.session.psbt_broadcaster.lock().unwrap().take();
 
     // Whom it is to can't be stored: it is signed anew after another review.
     let (draft, payment) = signed(&[first, second]).unwrap();
@@ -10529,7 +10544,7 @@ fn trezor_a_stopped_payment_leaves_its_coin_to_the_next_one() {
 
     // That it is sent can't be stored: its coin goes back, unless an earlier
     // try was, or what this one stored can't be taken back.
-    *f.session.psbt_broadcaster.lock().unwrap() = Some(Arc::new(Accepts));
+    *f.session.psbt_broadcaster.lock().unwrap() = Some(Arc::new(Answers(None)));
     let db = rusqlite::Connection::open(&path).unwrap();
     let refuse = |change: &str, row: &str, of: WalletId| {
         let when = format!("{row}.scope = '{of}' AND {row}.key LIKE 'sent%'");
@@ -10565,8 +10580,61 @@ fn trezor_a_stopped_payment_leaves_its_coin_to_the_next_one() {
     assert_eq!(unstored(true, false), 1);
     assert_eq!(unstored(false, true), 1);
 
+    // What its coins are can't be read, before it is stored as sent.
+    let unread = |reads: &str, sent_before: bool| {
+        let (draft, payment) = signed(&[first, second, third]).unwrap();
+        if sent_before {
+            mark(&payment, Some("1"));
+        }
+        if reads == "coins" {
+            let (scope, key) = (dw_appdb::GLOBAL_SCOPE, crate::coins::DUST_PROTECTION_KEY);
+            db.execute(
+                "INSERT INTO settings_kv (scope, key, value) VALUES (?1, ?2, 'damaged')",
+                [scope, key],
+            )
+            .unwrap();
+        } else {
+            dw_appdb::fault::arm(
+                &path,
+                "settings.read_senttx:",
+                dw_appdb::fault::Stage::Before,
+            );
+        }
+        let sent = f.engine.block_on(draft.broadcast_psbt(payment.clone()));
+        assert!(
+            matches!(sent, Err(EngineError::Storage(_))),
+            "{reads}: {sent:?}"
+        );
+        let damaged = "DELETE FROM settings_kv WHERE value = 'damaged' OR key LIKE 'sent%'";
+        db.execute_batch(damaged).unwrap();
+        let kept = held(&payment);
+        f.session.spends.forget_wallet(&device);
+        kept
+    };
+    for reads in ["coins", "payments"] {
+        assert_eq!(unread(reads, false), 0, "{reads}");
+        assert_eq!(unread(reads, true), 1, "{reads}");
+    }
+
     let (draft, payment) = signed(&[first, second, third]).unwrap();
     f.engine.block_on(draft.broadcast_psbt(payment)).unwrap();
+
+    // Peers have it and no answer came: the coin stays, and no other payment
+    // gets it.
+    f.remember_previous(f.credit_with_prev(111, COIN));
+    let no_answer = |reason| BroadcastError::MaybeSent { reason };
+    *f.session.psbt_broadcaster.lock().unwrap() = Some(Arc::new(Answers(Some(no_answer))));
+    let (draft, payment) = signed(&[first, second, third]).unwrap();
+    let unknown = psbt_failure(f.engine.block_on(draft.broadcast_psbt(payment.clone())));
+    assert!(
+        matches!(unknown, PsbtFailure::BroadcastUnknown { .. }),
+        "{unknown:?}"
+    );
+    assert_eq!(held(&payment), 1);
+    let again = f.engine.block_on(draft.broadcast_psbt(payment));
+    assert_eq!(send_failure(again), SendFailure::Cancelled);
+    let next = signed(&[first, second, third]).map(|_| ());
+    assert!(matches!(next, Err(EngineError::Send(_))), "{next:?}");
 }
 
 fn signed_trezor_payment(
