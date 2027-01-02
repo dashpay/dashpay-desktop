@@ -155,6 +155,8 @@ pub(crate) struct FakeConnect {
     nonces: Mutex<HashMap<Identifier, u64>>,
     /// Optional lagging nonce state override for split-node retry tests.
     stale_nonce: Mutex<Option<u64>>,
+    /// The next nonce read fails.
+    fail_nonce_once: AtomicBool,
     /// Each disable-only transition signed: `(target_revision, nonce, disable_keys)`.
     signed_disables: Mutex<Vec<(u64, u64, Vec<KeyID>)>>,
     /// Each raw disable-only transition payload broadcast.
@@ -265,6 +267,7 @@ impl FakeConnect {
             disconnect_fee_override: Mutex::default(),
             nonces: Mutex::default(),
             stale_nonce: Mutex::default(),
+            fail_nonce_once: AtomicBool::new(false),
             signed_disables: Mutex::default(),
             broadcast_disables: Mutex::default(),
             identity_height: Mutex::new(100),
@@ -538,6 +541,9 @@ impl ConnectNet for FakeConnect {
 
     async fn identity_nonce(&self, id: Identifier) -> Result<(u64, u64), PlatformError> {
         self.read("identity_nonce");
+        if self.fail_nonce_once.swap(false, Ordering::SeqCst) {
+            return Err(PlatformError::Timeout);
+        }
         let height = *self.nonce_height.lock().unwrap();
         if let Some(stale) = *self.stale_nonce.lock().unwrap() {
             return Ok((stale, height));
@@ -10291,49 +10297,69 @@ fn a_transfer_after_a_connection_is_past_its_nonce_on_a_late_read() {
 }
 
 /// A transfer after an approval whose result isn't known, or whose success no read shows
-/// yet: it waits, its own approval unused, until a read shows that nonce used, and for ten
-/// minutes at most. Mutants: sign at the approval's nonce at once; wait for good.
+/// yet, as the first one failed or was from before: it waits, its own approval unused, until
+/// a read shows that nonce used. After ten minutes it takes the nonce of an unknown one, as
+/// only one of the two can execute, and never that of a confirmed one. Mutants: sign at the
+/// approval's nonce at once; wait for good; forget a confirmed one that no read showed.
 #[test]
 fn a_transfer_waits_for_an_approval_that_may_still_arrive() {
     use crate::platform::errors::CreditsError;
-    for (confirmed, shows) in [(true, true), (false, true), (false, false)] {
-        let f = Fixture::new();
-        let me = b58(&id(ME));
-        let (l, c) = (devnet(request()), Fixture::choice());
-        let g = f.quoted_grant(&l, &c);
-        if confirmed {
-            *f.net.after_update.lock().unwrap() =
-                Some(Box::new(|net| *net.stale_nonce.lock().unwrap() = Some(0)));
-            f.approve(&l, &c, &g).unwrap();
-        } else {
-            f.net.lose_updates.store(true, Ordering::SeqCst);
-            let unknown = f.approve(&l, &c, &g).unwrap_err();
-            f.net.lose_updates.store(false, Ordering::SeqCst);
-            let not_confirmed = ConnectFailure::NotConfirmed;
-            assert_eq!(
-                unknown,
-                ConnectError::Failed {
-                    failure: not_confirmed
-                }
-            );
-        }
-        assert_eq!(*f.net.update_nonces.lock().unwrap(), [1]);
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Approval {
+        Unknown,
+        ReadFails,
+        ReadIsOld,
+    }
+    for approval in [Approval::Unknown, Approval::ReadFails, Approval::ReadIsOld] {
+        for shows in [true, false] {
+            let name = format!("{approval:?} {shows}");
+            let f = Fixture::new();
+            let me = b58(&id(ME));
+            let (l, c) = (devnet(request()), Fixture::choice());
+            let g = f.quoted_grant(&l, &c);
+            if approval == Approval::Unknown {
+                f.net.lose_updates.store(true, Ordering::SeqCst);
+                let failure = ConnectFailure::NotConfirmed;
+                let unknown = f.approve(&l, &c, &g).unwrap_err();
+                assert_eq!(unknown, ConnectError::Failed { failure });
+                f.net.lose_updates.store(false, Ordering::SeqCst);
+            } else {
+                *f.net.after_update.lock().unwrap() = Some(Box::new(move |net| {
+                    *net.stale_nonce.lock().unwrap() = Some(0);
+                    let fails = approval == Approval::ReadFails;
+                    net.fail_nonce_once.store(fails, Ordering::SeqCst);
+                }));
+                f.approve(&l, &c, &g).unwrap();
+            }
+            assert_eq!(*f.net.update_nonces.lock().unwrap(), [1]);
 
-        let amount = 100_000_000;
-        let quote = f.transfer_quote(&me, amount).unwrap();
-        let grant = f.withdraw_grant(amount + quote.fee_credits);
-        let transfer = || f.transfer_to_platform(&me, &quote.to, amount, &grant);
-        f.s.withdrawal_nonces.age_key_changes(10 * 60 - 30);
-        assert!(matches!(transfer(), Err(CreditsError::MovePending { .. })));
-        assert!(f.transfer_nonces().is_empty());
-        if shows {
-            *f.net.stale_nonce.lock().unwrap() = None;
-            f.net.nonces.lock().unwrap().insert(id(ME), 1);
-        } else {
+            let amount = 100_000_000;
+            let quote = f.transfer_quote(&me, amount).unwrap();
+            let grant = f.withdraw_grant(amount + quote.fee_credits);
+            let transfer = || f.transfer_to_platform(&me, &quote.to, amount, &grant);
+            f.s.withdrawal_nonces.age_key_changes(10 * 60 - 30);
+            let waits = transfer();
+            assert!(
+                matches!(waits, Err(CreditsError::MovePending { .. })),
+                "{name}"
+            );
+            assert!(f.transfer_nonces().is_empty());
+            if shows {
+                *f.net.stale_nonce.lock().unwrap() = None;
+                f.net.nonces.lock().unwrap().insert(id(ME), 1);
+                transfer().unwrap();
+                assert_eq!(f.transfer_nonces(), [2], "{name}");
+                continue;
+            }
             f.s.withdrawal_nonces.age_key_changes(30);
+            if approval == Approval::Unknown {
+                transfer().unwrap();
+                assert_eq!(f.transfer_nonces(), [1], "{name}");
+            } else {
+                assert_eq!(transfer().unwrap_err().code(), "platform.unavailable");
+                assert!(f.transfer_nonces().is_empty(), "{name}");
+            }
         }
-        transfer().unwrap();
-        assert_eq!(f.transfer_nonces(), [if shows { 2 } else { 1 }]);
     }
 }
 

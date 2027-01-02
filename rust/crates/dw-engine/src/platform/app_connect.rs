@@ -55,6 +55,7 @@ use super::requests::{UpdateFailed, leased, write_permit};
 use super::signers::VaultIdentitySigner;
 use super::used_nonce;
 use super::withdrawal::{KeyChangeWaits, key_change_nonce, shows_used, takes};
+use crate::events::unix_now;
 use crate::{
     ConnectStep, ConnectStepStatus, DashNetwork, EngineError, EngineEvent, NetworkSession, WalletId,
 };
@@ -2379,10 +2380,16 @@ pub(crate) async fn approve(
         );
         let landed = confirm(net, wallet, id, &plan.add, &disable).await;
         // Also where it was accepted: another device can have added the same keys.
-        if !unsent && let Ok((state, _)) = net.identity_nonce(id).await {
-            used_nonce::learn(session, wallet_id, id, state).await;
-            if written.is_ok() && landed && shows_used(state, nonce, id) {
-                overtaken(session, wallet_id, id, nonce).await;
+        if !unsent {
+            let read = net.identity_nonce(id).await.map(|(state, _)| state);
+            if let Ok(state) = &read {
+                used_nonce::learn(session, wallet_id, id, *state).await;
+            }
+            let shown = read.is_ok_and(|s| shows_used(s, nonce, id));
+            match written.is_ok() && landed {
+                true if shown => overtaken(session, wallet_id, id, nonce).await,
+                true => nonces.pass(id, (nonce, unix_now())),
+                false => {}
             }
         }
         if !landed {
@@ -3765,7 +3772,7 @@ pub(crate) async fn disconnect(
         transition_hex: hex::encode(&transition_bytes),
         transition_hash: transition_hash.clone(),
         balance_before: Some(pre_sign.balance()),
-        signed_at: crate::events::unix_now(),
+        signed_at: unix_now(),
     };
     record.pending_disconnect = Some(pending.clone());
     if let Err(e) = put_record(session, wallet_id, record.clone()).await {

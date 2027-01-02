@@ -157,7 +157,7 @@ pub(crate) struct FakeRequests {
     /// once the wallet's own copy took the newest.
     lagging: Mutex<VecDeque<Identity>>,
     /// The next [`RequestNet::refresh`]es fail once a key upgrade is written.
-    down_once_written: AtomicBool,
+    pub(crate) down_once_written: AtomicBool,
     /// They answer the identity as it was before that write.
     lags_once_written: AtomicBool,
     /// A key upgrade stays in flight until [`FakeRequests::land_late`].

@@ -53,6 +53,8 @@ use super::signers::{VaultContactCrypto, VaultIdentitySigner};
 use super::trust::TrustProvider;
 use super::used_nonce;
 use super::users::send_seam::ScanClaim;
+use super::withdrawal::shows_used;
+use crate::events::unix_now;
 use crate::{NetworkSession, WalletId};
 
 #[path = "requests_net.rs"]
@@ -989,17 +991,25 @@ pub(super) async fn enable_keys(
         return Ok(());
     }
     keep_keys(wallet, &pair, index, current.revision() + 1, keys).await?;
-    match read_together(net, wallet, &pair).await {
+    // The keys are there, which doesn't say that this update used the nonce: the read does,
+    // and what is stored at it is decided by its own. Where it doesn't show it yet, the next
+    // write goes past it, for as long as that read can be from before.
+    let shown = match read_together(net, wallet, &pair).await {
         Ok((after, (state, _))) => {
-            // The keys are there, which doesn't say that this update used the nonce: the
-            // read does, and what is stored at it is decided by its own.
             used_nonce::learn(session, wallet_id, identity, state).await;
             if super::withdrawal::shows_used(state, nonce, identity) {
                 super::app_connect::overtaken(session, wallet_id, identity, nonce).await;
             }
             note_charge(&identity, before, after.balance());
+            shows_used(state, nonce, identity)
         }
-        Err(e) => tracing::info!("keys added; the read after failed: {}", e.code()),
+        Err(e) => {
+            tracing::info!("keys added; the read after failed: {}", e.code());
+            false
+        }
+    };
+    if !shown {
+        nonces.pass(identity, (nonce, unix_now()));
     }
     Ok(())
 }
