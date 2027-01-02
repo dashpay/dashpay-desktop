@@ -375,13 +375,16 @@ export class RepairModel extends Model {
 
   #left = false;
 
-  /** The page shows: it goes on with what runs for its wallet, or says what came of it. Returns what its leaving does. */
-  open(): () => void {
+  /** The page shows: it goes on with what runs for its wallet, or says what came of it meanwhile (`answered`). Returns
+   * what its leaving does. */
+  open(answered?: () => void): () => void {
     this.#left = false;
     const kept = this.#kept.get(this.#key);
     if (kept?.answer) {
       this.#kept.delete(this.#key);
       this.#set(kept.answer);
+      answered?.();
+      void this.refresh();
     } else if (kept) {
       kept.page = this;
       this.#set(kept.working);

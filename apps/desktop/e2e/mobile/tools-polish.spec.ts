@@ -460,6 +460,11 @@ test("Repair: while a stuck payment is settled its button is busy in its place, 
   await fromMore(page, "tools-repair");
   await expect(outcome).toHaveText("Stopping…");
   await expect(button).toHaveAttribute("aria-busy", "true");
+  await button.scrollIntoViewIfNeeded();
+  await fromMore(page, "tools-peers");
+  await page.getByTestId("peers-table").waitFor();
   await release.evaluate((go) => go());
+  await fromMore(page, "tools-repair");
   await expect(outcome).toContainText("Its coins come back once");
+  await expect(outcome).toBeInViewport({ ratio: 1 });
 });

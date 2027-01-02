@@ -260,11 +260,16 @@ test.describe("Repair", () => {
     await expect(outcome).toHaveText("Stopping…");
     await expect(button).toHaveAttribute("aria-busy", "true");
 
-    await tools(page, "peers");
+    // Another page keeps this one as it was, scrolled down.
+    await button.scrollIntoViewIfNeeded();
+    await page.getByTestId("sidebar-activity").click();
+    await page.getByTestId("page-activity").waitFor();
     await release.evaluate((go) => go());
     await expect(page.getByText("Its coins come back once")).toHaveCount(0);
     await tools(page, "repair");
     await expect(outcome).toContainText("Its coins come back once");
+    await expect(outcome).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId("repair-stuck-paddr/0/funding")).toContainText("Its payment was stopped");
     await expect(button).not.toHaveAttribute("aria-busy", "true");
     await tools(page, "peers");
     await tools(page, "repair");

@@ -64,7 +64,15 @@ export function RepairTab({ grants, wallet, network }: { grants: GrantModel; wal
   const keyless = useKeyless(wallet.walletId);
   useModel(model);
   useModel(grants);
-  useEffect(() => model.open(), [model]);
+  const line = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    // The page comes back where it was scrolled: an answer nobody saw is brought into view.
+    const show = () => line.current?.scrollIntoView({ block: "nearest" });
+    return model.open(() => {
+      show();
+      requestAnimationFrame(show);
+    });
+  }, [model]);
   // A phone picks a rescan start and the wallet's start by date (RescanChoices, BirthChoice); a
   // window keeps its block-height fields.
   const compact = useCompact();
@@ -132,7 +140,7 @@ export function RepairTab({ grants, wallet, network }: { grants: GrantModel; wal
   };
   return (
     <div className="tool-stack" data-testid="tools-repair">
-      <Outcome ok={outcome?.ok ?? true} text={outcome?.text ?? working?.text ?? null} testId="repair-outcome" polite reserved running={working !== null} />
+      <Outcome ref={line} ok={outcome?.ok ?? true} text={outcome?.text ?? working?.text ?? null} testId="repair-outcome" polite reserved running={working !== null} />
       <ToolCard title={t("tools.repair.rescanTitle")} testId="repair-rescan">
         {model.rescanning ? (
           <div className="tool-progress" data-testid="repair-progress">
