@@ -118,6 +118,9 @@ pub(crate) async fn register_fund<'w>(
             .mark_platform(wallet_id, [PlatformChange::PlatformAddresses]);
     }
     crate::platform::contact_payout::settled(session, wallet_id, &moves).await;
+    // Beside every move done by now, this pass's included, and before a stored
+    // plan is taken up, whose nonces that read would show free.
+    behind(&moves, &seen)?;
     let plan = match &ask.plan {
         Some(plan) => plan.clone(),
         None => {
@@ -246,10 +249,9 @@ fn signing(lease: Option<&Lease>) -> Result<&Lease, PlatformError> {
     Ok(lease)
 }
 
-/// A new plan for `ask`'s numbers over `seen`: refused while any move may
-/// still execute or the read is behind one already settled, when it no
-/// longer gives the quoted numbers, or when its inputs could not be moved
-/// to Core afterwards.
+/// A new plan for `ask`'s numbers over `seen`, which is not [`behind`]: refused
+/// while any move may still execute, when it no longer gives the quoted numbers,
+/// or when its inputs could not be moved to Core afterwards.
 fn new_plan(
     moves: &[MoveRecord],
     seen: &Seen,
@@ -261,7 +263,6 @@ fn new_plan(
     {
         return Err(CreditsError::MovePending { id: h.id.clone() });
     }
-    behind(moves, seen)?;
     let balances = proved_balances(pool, seen, network);
     let nonces = (pool.keys())
         .filter_map(|a| Some((*a, seen.nonce(&bech32m(a, network))?)))
@@ -304,8 +305,7 @@ async fn identity(
     seen: &Seen,
 ) -> Option<bool> {
     let (read, tally) = trust::scoped(net.identity_exists(id)).await;
-    let gated = session.trust.rule_5() == Rule5::Enforce
-        && session.live().is_ok_and(|l| l.provenance.fallback_used());
+    let gated = gated(session, session.trust.rule_5());
     match read {
         Ok(_) if gated && !tally.verified() => {
             tracing::info!(%id, "a registration's identity read was unverified");
