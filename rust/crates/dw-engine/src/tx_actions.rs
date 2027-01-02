@@ -2178,6 +2178,10 @@ where
             .any(|o| is(&o.txid))
 }
 
+fn inputs_of(tx: &Transaction) -> impl Iterator<Item = OutPoint> + '_ {
+    tx.input.iter().map(|i| i.previous_output)
+}
+
 /// The asset locks every loaded wallet tracks: a payment between two of
 /// them funds the recipient's lock as much as the sender's.
 fn loaded_locks(
@@ -3469,9 +3473,11 @@ impl NetworkSession {
         // A restart would not lift these: the abandon names them first too.
         let named = offer || f.claims_over;
         if named {
+            let taken_back = self.taken_back_locks(manager).await;
             let wm = manager.wallet_manager_arc();
             let wm = wm.read().await;
-            let locks = loaded_locks(&wm);
+            let mut locks = loaded_locks(&wm);
+            locks.retain(|l| !self.is_taken_back(&taken_back, l));
             f.platform_funding = (wm.get_wallet_info(&wallet.0)).is_some_and(|i| {
                 let (descendants, _) = (self.hub.history).read(&wallet, |txs| {
                     unmined_descendants(txs, &i.core_wallet, txid)
@@ -3613,6 +3619,65 @@ impl NetworkSession {
                 .push((txid, marked));
         }
         self.request_rebroadcast_rebuild();
+    }
+
+    /// The tracked asset locks of every loaded wallet that Repair took back for good:
+    /// abandoned, and the network settled another payment of one of their coins
+    /// (`crate::settled`), which is beside each. No other counts, nor does one whose
+    /// marks or evidence don't read.
+    async fn taken_back_locks(&self, manager: &Manager) -> HashMap<Txid, (WalletId, Txid)> {
+        let tracked: Vec<(WalletId, HashMap<Txid, HashSet<OutPoint>>)> = {
+            let wm = manager.wallet_manager_arc();
+            let wm = wm.read().await;
+            (wm.get_all_wallet_infos().iter())
+                .map(|(id, i)| {
+                    let locks = (i.tracked_asset_locks.values())
+                        .map(|l| (l.out_point.txid, inputs_of(&l.transaction).collect()))
+                        .collect();
+                    (WalletId(*id), locks)
+                })
+                .collect()
+        };
+        let mut taken_back = HashMap::new();
+        for (wallet, mut locks) in tracked {
+            if locks.is_empty() {
+                continue;
+            }
+            let marked = self.appdb_op(move |db| abandoned_txids(db, wallet));
+            let marked = marked.await.unwrap_or_default();
+            locks.retain(|lock, _| marked.contains(lock));
+            for (lock, coins) in locks {
+                let others: Vec<Txid> = self.hub.history.read(&wallet, |txs| {
+                    (txs.iter())
+                        .filter(|(t, e)| {
+                            **t != lock && inputs_of(&e.tx).any(|o| coins.contains(&o))
+                        })
+                        .map(|(t, _)| *t)
+                        .collect()
+                });
+                for other in others {
+                    if self.network_settled(wallet, other).await {
+                        taken_back.insert(lock, (wallet, other));
+                        break;
+                    }
+                }
+            }
+        }
+        taken_back
+    }
+
+    /// Whether `taken_back` ([`Self::taken_back_locks`]) has `lock`, and the payment
+    /// beside it still reads as settled.
+    fn is_taken_back(
+        &self,
+        taken_back: &HashMap<Txid, (WalletId, Txid)>,
+        lock: &platform_wallet::TrackedAssetLock,
+    ) -> bool {
+        (taken_back.get(&lock.out_point.txid)).is_some_and(|(wallet, by)| {
+            (self.hub.history).read(wallet, |txs| {
+                txs.get(by).is_some_and(TxEntry::network_settled)
+            })
+        })
     }
 
     /// Whether an Abandon of `txid` committed its mark, which it writes
@@ -3974,6 +4039,7 @@ impl NetworkSession {
         for txid in own {
             funding_gates.push(self.asset_lock_gate(wallet, *txid).write_owned().await);
         }
+        let taken_back = self.taken_back_locks(manager).await;
         let proof = self.root_proof(manager, wallet, root).await;
         // What a dead payment is dropped with can be in no block.
         let (awaited, in_a_block) = match dead_drop {
@@ -4008,6 +4074,7 @@ impl NetworkSession {
             }
             let locks: Vec<platform_wallet::TrackedAssetLock> = (loaded_locks(&wm).into_iter())
                 .filter(|l| !own.contains(&l.out_point.txid))
+                .filter(|l| !self.is_taken_back(&taken_back, l))
                 .cloned()
                 .collect();
             let info = wm

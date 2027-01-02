@@ -28,6 +28,8 @@ use crate::{Engine, EngineError, WalletId};
 mod never_sent;
 #[path = "overtaken_older_coins_tests.rs"]
 mod older_coins;
+#[path = "taken_back_lock_tests.rs"]
+mod taken_back_lock_tests;
 
 /// A registration's funding step whose call signed `lock` and failed: its
 /// marker stands, and the wallet tracks `lock` as `Broadcast` with no
