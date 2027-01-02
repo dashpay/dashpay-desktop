@@ -894,17 +894,21 @@ async fn update_nonce(
 
 /// The identity and its nonce from Platform as of one state: read at the same
 /// height, or with the nonce unchanged on both sides of the identity's read.
-/// The wallet's own copy is at the same revision, so an update is built on the
-/// newest one known. `platform.unavailable` when no read answers so.
+/// The wallet's own copy is at the same revision and no answer here showed a
+/// newer one, so an update is built on the newest one known.
+/// `platform.unavailable` when no read answers so.
 async fn read_together(
     net: &impl RequestNet,
     wallet: &PlatformWallet,
     pair: &Pair,
 ) -> Result<(Identity, (u64, u64)), ContactError> {
     let mut nonce = net.identity_nonce(pair.identity).await?;
+    let mut newest = 0;
     for _ in 0..=super::app_connect::CONSISTENT_READ_RETRIES {
         let (current, at) = net.refresh(wallet, pair.identity).await?;
-        let agreed = Own::of(wallet, pair).await?.identity.revision() == current.revision();
+        let own = Own::of(wallet, pair).await?.identity.revision();
+        newest = newest.max(own).max(current.revision());
+        let agreed = own == newest && current.revision() == newest;
         if agreed && at == nonce.1 {
             return Ok((current, nonce));
         }
