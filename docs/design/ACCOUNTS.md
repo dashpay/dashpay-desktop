@@ -120,7 +120,8 @@ one, in their order, each with its balance and history once it has synced. Names
 phrase. The app says so on the last screen of a restore, in Settings ▸ Wallets under a restored wallet without accounts,
 and where an account is added to a restored wallet, before the press. It never calls an account new.
 "Restored" is what this version restored here (`wallet.restored_here`): a wallet without that mark may have been made by 1.0.3,
-which left none, and shows no hint.
+which left none, and shows no hint. So a wallet that 1.0.3 restored shows none either, which is accepted: "Add account"
+works for it all the same.
 
 The limit of §4 makes that complete: no account was ever added more than three past the last one with permanent evidence
 of use, and a restore finds the same evidence. An empty account in between says nothing about the ones after it.

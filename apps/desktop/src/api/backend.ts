@@ -483,8 +483,8 @@ export interface Backend {
   setLoadOnStartup(walletId: string, loadOnStartup: boolean): Promise<null>;
   renameWallet(walletId: string, name: string): Promise<null>;
   addAccount(walletId: string, name: string | null): Promise<string>;
-  /** Deletes a wallet and its data with a `wipe` grant (IOS-110). */
-  /** `accounts`: the wallet's accounts the user was told go with it; any other set is refused (`accounts_changed`). */
+  /** Deletes a wallet and its data with a `wipe` grant (IOS-110). `accounts`: the wallet's accounts the user was told
+   * go with it; any other set is refused (`accounts_changed`). */
   removeWallet(walletId: string, grantId: string, accounts: string[]): Promise<null>;
   importWatchOnly(xpub: string, options: WatchOnlyOptions): Promise<string>;
   /** Reads the account at `path` (`null`: the first Dash account) and has its first address confirmed. */
