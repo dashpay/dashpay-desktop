@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { asksAgain, EARLIER, earlierStep, LOCKED, lockedStep, SHIELDED_ADDRESS, went, type Earlier } from "./earlierStep";
 import { armed, authorize, fixtureUrl, openPaySection, trackPageErrors } from "./helpers";
+import { RECIPIENTS, stepThenPayment } from "./stepAndPayment";
 
 // A payment from the Dash wallet to a Shielded address is refused while an earlier step into Shielded is open. That is
 // said of the earlier one, never of this payment, of which nothing was sent; and it goes once that step is settled.
@@ -199,3 +200,13 @@ test("Max is refused for the earlier step by name, and the sentence goes once it
   await max.click();
   await expect(page.getByTestId("pay-continue")).toBeEnabled();
 });
+
+for (const to of RECIPIENTS)
+  test(`beside a payment to ${to} without an answer, the earlier step is said first and alone, then Review asks`, async ({ page }) => {
+    const errors = trackPageErrors(page);
+    await page.clock.install();
+    await page.goto(fixtureUrl("dashpay-registered", "light"));
+    await page.getByTestId("hero").waitFor();
+    await stepThenPayment(page, to, (id) => page.getByTestId(id).click(), () => page.getByTestId("pay-route-back").click());
+    expect(errors).toEqual([]);
+  });

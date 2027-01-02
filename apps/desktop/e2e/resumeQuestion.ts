@@ -97,6 +97,16 @@ export const RESUME_QUESTION: Record<string, (page: Page) => Promise<void>> = {
     await authorize(page, page.getByTestId("route-sheet-finish"));
     await expect.poll(() => calls(page, "send_route_finish")).toBe(1);
   },
+  "an earlier step into Shielded that is open beside it adds nothing to the question": async (page) => {
+    await open(page);
+    await page.evaluate(() => void (window.__dwFixture!.world.pending.shielded!.shieldUnknown = true));
+    await resume(page, "nothing");
+    await expect(page.getByTestId("earlier-warning-text")).toHaveCount(1);
+    await expect(page.getByTestId("route-sheet-refused")).toHaveCount(0);
+    await authorize(page, page.getByTestId("earlier-go"));
+    await expect.poll(() => calls(page, "send_route_finish")).toBe(1);
+    await expect(page.getByTestId("route-sheet-refused")).toHaveCount(0);
+  },
   "two presses of Resume open one question, and its answer pays once": async (page) => {
     await open(page);
     await resume(page, "nothing", 2);
