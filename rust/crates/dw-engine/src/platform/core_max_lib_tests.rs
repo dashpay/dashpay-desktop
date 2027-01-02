@@ -560,7 +560,7 @@ fn a_build_with_a_change_output_is_refused_unsigned() {
                 let signer =
                     drain::drain_signer(&permit, &coins, total, route.floor(), script, true)
                         .unwrap();
-                let amount = total - s.fee_bound_worst(wallet).await.unwrap();
+                let amount = total - 70_000;
                 let result =
                     (pw.fund_lock_with(key.funding_type, amount, key.identity_index, &signer))
                         .await;
@@ -576,7 +576,8 @@ fn a_build_with_a_change_output_is_refused_unsigned() {
             .filter(|o| !o.script_pubkey.is_op_return())
             .map(|o| o.value)
             .collect();
-        assert_eq!(change, [633], "{route:?}: {:?}", tx.output);
+        // 41,100 duffs for two inputs and the change.
+        assert_eq!(change, [28_900], "{route:?}: {:?}", tx.output);
         assert_eq!(tx.input.len(), 2, "{route:?}");
         assert!(result.is_err(), "{route:?}: {result:?}");
         assert_eq!(refusal, Some(DrainRefusal::CoinsChanged), "{route:?}");

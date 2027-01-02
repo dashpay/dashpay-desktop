@@ -18,6 +18,7 @@ const QUOTE: RegistrationQuote = {
   remainingCredits: "2000000000",
   writesCredits: "22700000000",
   availableDuffs: 10e8,
+  tooManyCoins: false,
   grant: { maxDuffs: 0, maxCredits: "22000000000" },
   readiness: null,
   platform: null,
