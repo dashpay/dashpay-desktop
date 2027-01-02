@@ -6,12 +6,13 @@ import { summaryMark } from "../../components/stepSummary";
 import type { MarketplaceName, NetworkInfo } from "../../api/generated/types";
 import { creditsToDuffs, creditsToDuffsUp, CREDITS_PER_DUFF } from "../../api/pending";
 import { hasCode } from "../../api/backend";
-import { keys, useBackend } from "../../api/queries";
+import { keys, useBackend, useWallets } from "../../api/queries";
 import { DashButton } from "../../components/basics";
 import { Sheet } from "../../components/sheet";
 import { useStillOpen } from "../../app/stillOpen";
 import { BASE58_ID, IDENTITIES_COPY } from "../../dashpay/identities";
 import type { MarketplaceTrade, TradeKind } from "../../dashpay/marketplaceTrade";
+import { phraseWallet } from "../../format/accounts";
 import { useDisplay } from "../../format/display";
 import { useT } from "../../i18n";
 import { useModel } from "../../onboarding/model";
@@ -171,6 +172,8 @@ interface Recipient {
   identity: string;
   username: string | null;
   wallet?: WalletRecipient;
+  /** It belongs to another account of the wallet. */
+  linked: boolean;
 }
 
 /** `last`: the name is the identity's only one, and the confirmation says what giving it away leaves.
@@ -187,6 +190,7 @@ export function TransferSheet({
   const t = useT();
   const b = useBackend();
   const client = useQueryClient();
+  const wallets = useWallets().data;
   const [recipient, setRecipient] = useState<Recipient | null>(null);
   const given = useRef(false);
   const run = useRun(trade, () => {
@@ -229,7 +233,11 @@ export function TransferSheet({
         if (!open.current) return;
         if (owner !== found.identity) return setNotFound(t("marketplace.transfer.changedHands", { name: label }));
       }
-      setRecipient({ identity: found.identity, username: label, wallet });
+      const from = wallets?.find((w) => w.walletId === walletId);
+      const siblings = (wallets ?? []).filter((w) => from && w !== from && phraseWallet(w) === phraseWallet(from));
+      const theirs = await Promise.all(siblings.map((w) => b.identities(w.walletId).catch(() => [])));
+      if (!open.current) return;
+      setRecipient({ identity: found.identity, username: label, wallet, linked: theirs.flat().some((i) => i.identity === found.identity) });
     } catch (err) {
       setNotFound(hasCode(err, "invalid_argument") ? t("marketplace.transfer.notFound", { name: typed }) : hasCode(err, "platform.timeout") ? t("common.tookTooLong") : t("marketplace.errors.platform"));
     } finally {
@@ -256,6 +264,11 @@ export function TransferSheet({
           {last && <span data-testid="marketplace-transfer-last">{t("marketplace.transfer.last")} </span>}
           {t("marketplace.transfer.final")}
         </p>
+        {recipient.linked && (
+          <p className="sheet-warning" data-testid="marketplace-transfer-linked">
+            {t("accounts.linkedTransfer")}
+          </p>
+        )}
         <Problem trade={trade} kind="transfer" id={`${id}-problem`} />
         <div className="sheet-actions">
           <DashButton

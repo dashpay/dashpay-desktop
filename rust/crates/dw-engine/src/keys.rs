@@ -1655,8 +1655,10 @@ impl NetworkSession {
                 tracing::warn!(%wallet_id, error = %e, "could not mark the wallet's CoinJoin inputs as tracked");
             }
         }
-        if origin == Origin::Generated {
-            self.mark_generated_here(wallet_id).await;
+        match origin {
+            Origin::CreatedHere => {}
+            Origin::Generated => self.mark_generated_here(wallet_id).await,
+            Origin::Imported => self.mark_restored_here(wallet_id).await,
         }
         self.list_on_startup(held, wallet_id, true).await;
         self.load_added_wallet(wallet_id).await;

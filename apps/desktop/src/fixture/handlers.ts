@@ -752,7 +752,8 @@ function dpnsOf(world: World, walletId: string): string | null {
 }
 
 function walletSummaryOf(world: World, w: World["wallets"][number]) {
-  return { ...w.summary, dpnsUsername: dpnsOf(world, w.summary.walletId) };
+  const { walletId, hasMnemonic, account } = w.summary;
+  return { ...w.summary, dpnsUsername: dpnsOf(world, walletId), canHaveAccounts: hasMnemonic && !account };
 }
 
 /** The fixture's phrase checks (dw-app src/phrase_backup.rs): fixed positions, so tests can answer. */
@@ -794,9 +795,10 @@ function importWallet(ctx: Ctx, phrase: string, name: string | null): string {
   const existing = world.wallets.find((x) => x.summary.walletId === walletId);
   if (existing && !existing.summary.watchOnly) throw fail("wallet_already_exists", "wallet already exists");
   const network = world.launch.network.dirName;
-  if (existing) existing.summary = { ...existing.summary, watchOnly: false, hasMnemonic: true, canHaveAccounts: true };
+  if (existing) existing.summary = { ...existing.summary, watchOnly: false, hasMnemonic: true };
   else {
     const wallet = emptyWallet(walletId, trimmed ?? `Wallet ${world.wallets.length + 1}`, trimmed);
+    wallet.summary.restored = !(normalized in phraseChecks(world).generated);
     world.wallets.push(wallet);
   }
   world.phrases[walletId] = normalized;
@@ -1232,7 +1234,7 @@ export const HANDLERS: Handlers = {
     recordPhraseBackup(world, walletId, "verified");
     const walletsWithoutSecrets = world.lock.walletsWithSecrets.filter((w) => w !== walletId);
     for (const w of world.wallets)
-      if (walletsWithoutSecrets.includes(w.summary.walletId)) w.summary = { ...w.summary, watchOnly: true, hasMnemonic: false, canHaveAccounts: false };
+      if (walletsWithoutSecrets.includes(w.summary.walletId)) w.summary = { ...w.summary, watchOnly: true, hasMnemonic: false };
     world.phrases = { [walletId]: world.phrases[walletId] };
     world.passphrase = newPassphrase;
     if (world.phone) {
@@ -1259,7 +1261,7 @@ export const HANDLERS: Handlers = {
     if (!isWellFormedPin(pin)) throw fail("app.pin_rejected", "fixture: a PIN is six or four digits");
     const walletsWithoutSecrets = world.lock.walletsWithSecrets;
     for (const w of world.wallets)
-      if (walletsWithoutSecrets.includes(w.summary.walletId)) w.summary = { ...w.summary, watchOnly: true, hasMnemonic: false, canHaveAccounts: false };
+      if (walletsWithoutSecrets.includes(w.summary.walletId)) w.summary = { ...w.summary, watchOnly: true, hasMnemonic: false };
     world.sealedPhrases = { ...world.sealedPhrases, ...world.phrases };
     world.phrases = Object.fromEntries(Object.entries(world.phrases).filter(([id]) => !walletsWithoutSecrets.includes(id)));
     world.passphrase = pinCredential(pin);

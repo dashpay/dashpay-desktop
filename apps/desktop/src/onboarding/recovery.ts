@@ -178,14 +178,17 @@ export class RecoveryPhraseModel extends Model {
       const secrets = new Set(status.walletsWithSecrets);
       this.encrypted = status.encrypted;
       const held = summaries.filter((s) => s.hasMnemonic && !s.watchOnly && secrets.has(s.walletId));
-      // An account's phrase is its wallet's, which restores all of its accounts.
-      this.wallets = held
-        .filter((s) => phraseWallet(s.walletId, held) === s.walletId)
-        .map((s) => {
-          const accounts = held.some((a) => a.account?.walletId === s.walletId) ? groupName(s) : null;
-          return { walletId: s.walletId, name: accounts ?? walletDisplayName(s), accounts };
-        });
-      if (preferred !== null) preferred = phraseWallet(preferred, held);
+      // An account's phrase is its wallet's, which restores all of its accounts, also while that one is closed.
+      const byPhrase = new Map<string, { walletId: string; name: string; accounts: string | null }>();
+      for (const s of held) {
+        const walletId = phraseWallet(s);
+        const wallet = held.find((w) => w.walletId === walletId);
+        const accounts = held.some((a) => a.account?.walletId === walletId) ? (wallet ? groupName(wallet) : s.account!.walletName) : null;
+        byPhrase.set(walletId, { walletId, name: accounts ?? walletDisplayName(s), accounts });
+      }
+      this.wallets = [...byPhrase.values()];
+      const wanted = held.find((s) => s.walletId === preferred);
+      if (wanted) preferred = phraseWallet(wanted);
       this.#pending = new Set(byPhone.filter((b) => b.state === "pending").map((b) => b.walletId));
     } catch (e) {
       if (epoch !== this.#epoch) return;

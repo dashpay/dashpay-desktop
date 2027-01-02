@@ -73,6 +73,8 @@ rust/crates/dw-walletconnect/src/persistence.rs STORE_VERSION
 # counts such a payout as it always did. A newer one notes the block when it sees it
 # Nor is the mark of a phrase made here, wallet.generated_here (platform/bringup.rs): an older app doesn't read it
 # and takes the wallet for a restored one, as it did before
+# Nor is the mark of a wallet restored here, wallet.restored_here (platform/bringup.rs), kept as that one is: only the hint
+# that the wallet may have had more accounts goes by it
 
 # Orders, sealed in app.sqlite without a version. A status the older app does not know can hide every order from it
 rust/crates/dw-app/src/api/dex/mod.rs type:DexOrder

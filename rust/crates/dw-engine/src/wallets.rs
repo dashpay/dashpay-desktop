@@ -208,6 +208,10 @@ impl NetworkSession {
         let live = self.live();
         let scope = id.to_string();
         let account = (live.as_ref().ok()).and_then(|live| self.account_shown(&live.appdb, id));
+        let can_have_accounts = self.vault.has_wallet_mnemonic(&id.0)
+            && live.as_ref().is_ok_and(|live| {
+                crate::accounts::account_of(&live.appdb, id).is_ok_and(|of| of.is_none())
+            });
         WalletInfo {
             wallet_id: id,
             name: self.wallet_name(&id),
@@ -219,14 +223,10 @@ impl NetworkSession {
             has_mnemonic: self.vault.has_wallet_mnemonic(&id.0),
             account,
             account_wallet_name: account.map(|of| self.wallet_name(&of.wallet_id)),
-            can_have_accounts: self.vault.has_wallet_mnemonic(&id.0)
+            can_have_accounts,
+            restored: can_have_accounts
                 && live.as_ref().is_ok_and(|live| {
-                    crate::accounts::account_of(&live.appdb, id).is_ok_and(|of| of.is_none())
-                }),
-            restored: account.is_none()
-                && self.vault.has_wallet_mnemonic(&id.0)
-                && !live.as_ref().is_ok_and(|live| {
-                    crate::platform::phrase_made_here(&live.appdb, id).unwrap_or(false)
+                    crate::platform::restored_here(&live.appdb, id).unwrap_or(false)
                 }),
             legacy_issued: live.as_ref().map_or(true, |live| {
                 live.appdb

@@ -29,7 +29,8 @@ import { AddAccountModel, canHaveAccounts, RemoveWalletModel, removeFundedKey, r
 import { useLockTimer } from "../LockScreen";
 import { Done, Hint, Problem, SettingsCard, useBackupsStay } from "./parts";
 
-type WalletSheet = { kind: "rename" | "remove" | "xpub"; row: WalletRow } | { kind: "watchOnly" | "account" } | null;
+/** `remove` keeps what it asked about: the list changes under it as the accounts go. */
+type WalletSheet = { kind: "rename" | "xpub"; row: WalletRow } | { kind: "remove"; row: WalletRow; accounts: WalletRow[]; name: string } | { kind: "watchOnly" | "account" } | null;
 
 export function WalletsTab({ network }: { network: NetworkInfo }) {
   const t = useT();
@@ -54,6 +55,8 @@ export function WalletsTab({ network }: { network: NetworkInfo }) {
   useUnfinishedSwaps(wallets.data ?? [], network);
   const withAccounts = model.rows.filter(canHaveAccounts);
   const groups = walletGroups(model.rows);
+  const accountsOf = (row: WalletRow) => groups.find((g) => g.wallet.walletId === row.walletId)?.accounts.slice(1) ?? NO_ACCOUNTS;
+  const nameOf = (row: WalletRow) => (accountsOf(row).length > 0 ? groupName(row) : walletDisplayName(row));
   const item = (row: WalletRow, name: string, part: WalletPart = "all") => (
     <WalletItem
       key={`${row.walletId} ${part}`}
@@ -62,7 +65,7 @@ export function WalletsTab({ network }: { network: NetworkInfo }) {
       network={network}
       displayName={name}
       model={model}
-      onSheet={(kind) => setSheet({ kind, row })}
+      onSheet={(kind) => setSheet(kind === "remove" ? { kind, row, accounts: accountsOf(row), name: nameOf(row) } : { kind, row })}
       onChanged={(message) => {
         setNotice(message ?? null);
         refresh();
@@ -120,10 +123,19 @@ export function WalletsTab({ network }: { network: NetworkInfo }) {
         )}
       </SettingsCard>
       {sheet?.kind === "rename" && <RenameSheet row={sheet.row} model={model} onClose={closeSheet} />}
-      {sheet?.kind === "remove" && <RemoveSheet row={sheet.row} accounts={groups.find((g) => g.wallet.walletId === sheet.row.walletId)?.accounts.slice(1)} displayName={groups.some((g) => g.wallet === sheet.row && g.accounts.length > 1) ? groupName(sheet.row) : walletDisplayName(sheet.row)} network={network} keepsBackups={backups ? backups.some((b) => b.walletId === sheet.row.walletId) : null} onClose={closeSheet} />}
+      {sheet?.kind === "remove" && (
+        <RemoveSheet
+          row={sheet.row}
+          accounts={sheet.accounts}
+          displayName={sheet.name}
+          network={network}
+          keepsBackups={backups ? backups.some((b) => [sheet.row, ...sheet.accounts].some((w) => w.walletId === b.walletId)) : null}
+          onClose={closeSheet}
+        />
+      )}
       {sheet?.kind === "xpub" && <XpubSheet row={sheet.row} displayName={shownName(sheet.row, model.rows)} onClose={() => setSheet(null)} />}
       {sheet?.kind === "watchOnly" && !restoreOnly && <WatchOnlySheet onClose={closeSheet} />}
-      {sheet?.kind === "account" && !restoreOnly && <AddAccountSheet wallets={withAccounts} onClose={closeSheet} />}
+      {sheet?.kind === "account" && !restoreOnly && <AddAccountSheet wallets={withAccounts} nameOf={nameOf} onClose={closeSheet} />}
     </>
   );
 }
@@ -554,7 +566,7 @@ function XpubSheet({ row, displayName, onClose }: { row: WalletRow; displayName:
   );
 }
 
-function AddAccountSheet({ wallets, onClose }: { wallets: WalletRow[]; onClose: (message?: string) => void }) {
+function AddAccountSheet({ wallets, nameOf, onClose }: { wallets: WalletRow[]; nameOf: (wallet: WalletRow) => string; onClose: (message?: string) => void }) {
   const t = useT();
   const backend = useBackend();
   const [model] = useState(() => new AddAccountModel(backend));
@@ -592,7 +604,7 @@ function AddAccountSheet({ wallets, onClose }: { wallets: WalletRow[]; onClose: 
             <select id={`${id}-wallet`} data-testid="settings-account-wallet" value={walletId} onChange={(e) => setWalletId(e.target.value)}>
               {wallets.map((w) => (
                 <option key={w.walletId} value={w.walletId}>
-                  {walletDisplayName(w)}
+                  {nameOf(w)}
                 </option>
               ))}
             </select>

@@ -445,7 +445,7 @@ pub struct WalletSummary {
     pub account: Option<WalletAccount>,
     /// "Add account" works for it: its phrase is here, and it is not an account itself.
     pub can_have_accounts: bool,
-    /// Its recovery phrase was not made on this device, so it may have had accounts that aren't here.
+    /// It was restored on this device, by 1.0.4 or later, so it may have had accounts that aren't here.
     pub restored: bool,
     /// Imported from a Dash Core wallet that had gone further than a restore
     /// of the recovery phrase scans.
@@ -472,7 +472,10 @@ pub struct WalletAccount {
 }
 
 impl WalletAccount {
-    pub(crate) fn of(account: Option<dw_engine::AccountOf>, wallet_name: Option<String>) -> Option<Self> {
+    pub(crate) fn of(
+        account: Option<dw_engine::AccountOf>,
+        wallet_name: Option<String>,
+    ) -> Option<Self> {
         let of = account?;
         Some(Self {
             wallet_id: of.wallet_id.to_string(),

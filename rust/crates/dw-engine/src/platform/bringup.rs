@@ -112,6 +112,10 @@ pub(crate) const CREATED_HERE_KEY: &str = "dashpay.created_here";
 /// read of the Platform addresses asks for it: the user may have used the
 /// phrase elsewhere since, so it says nothing about identities or mixing.
 pub(crate) const GENERATED_HERE_KEY: &str = "wallet.generated_here";
+/// The wallet came from a phrase or a file the user had (1.0.4 and later).
+/// A wallet without any of these marks may have been made here by an older
+/// version.
+pub(crate) const RESTORED_HERE_KEY: &str = "wallet.restored_here";
 /// Platform proved that the seed owns no identity: later starts skip the
 /// bring-up until the wallet has one on file (§3.2).
 pub(crate) const NO_IDENTITY_KEY: &str = "dashpay.no_identity";
@@ -310,6 +314,12 @@ impl Looks {
         })
         .collect()
     }
+}
+
+/// Whether `id` is known to have been restored on this device.
+pub(crate) fn restored_here(db: &dw_appdb::AppDb, id: WalletId) -> dw_appdb::Result<bool> {
+    let scope = dw_appdb::local_scope(&id.to_string());
+    Ok(db.setting(&scope, RESTORED_HERE_KEY)?.is_some() && !phrase_made_here(db, id)?)
 }
 
 /// Whether this device made `id`'s phrase.
@@ -1643,6 +1653,11 @@ impl NetworkSession {
     /// Records that `id`'s phrase was generated here ([`GENERATED_HERE_KEY`]).
     pub(crate) async fn mark_generated_here(&self, id: WalletId) {
         self.set_bring_up_marker(id, GENERATED_HERE_KEY).await;
+    }
+
+    /// Records that `id` was restored here ([`RESTORED_HERE_KEY`]).
+    pub(crate) async fn mark_restored_here(&self, id: WalletId) {
+        self.set_bring_up_marker(id, RESTORED_HERE_KEY).await;
     }
 
     /// Whether this device made `id`'s phrase.

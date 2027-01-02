@@ -64,6 +64,12 @@ export function inFlightDuffs(
   return sum;
 }
 
+/** `inFlightDuffs` from the lists as the engine answers them: a wallet that isn't shown has no finisher at work. */
+export function listedInFlight(shields: readonly PendingShield[] | null | undefined, funds: readonly PendingPlatformFund[] | null | undefined, restored: readonly { duffs: number; state: string }[]): number {
+  const listed = [...(shields ?? []), ...finishableFunds(funds)].map((l) => ({ ...l, state: l.consumptionUnknown ? ("checking" as const) : ("pending" as const) }));
+  return inFlightDuffs(listed, restored);
+}
+
 /** The two flows' quiet finish, as the finisher calls it. */
 export interface QuietFinisher<T> {
   /** The flow is the user's now (a call, its sheet, a result not seen yet): no quiet finish starts. */

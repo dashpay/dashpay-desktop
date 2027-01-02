@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PendingPlatformFund, PendingShield, PlatformFundOutcome, ShieldOutcome } from "../api/generated/types";
 import { forgetShieldMoves, shieldArrivals } from "../shielded/arrivals";
 import type { QuietFinish } from "../shielded/flow";
-import { inFlightDuffs, LATE_MS, MAX_TRIES, NEEDS_USER_RECHECK_MS, PendingFinisher, pendingFinisherFor, resetPendingFinishers, RETRY_MS, type PendingInputs, type QuietFinisher, type SeenStore } from "./pendingFinish";
+import { inFlightDuffs, LATE_MS, listedInFlight, MAX_TRIES, NEEDS_USER_RECHECK_MS, PendingFinisher, pendingFinisherFor, resetPendingFinishers, RETRY_MS, type PendingInputs, type QuietFinisher, type SeenStore } from "./pendingFinish";
 
 const appError = (code: string) => Object.assign(new Error(code), { code, data: null, __appError: true });
 
@@ -348,5 +348,11 @@ describe("what Home's total keeps in flight", () => {
   });
   it("leaves out a Shielded payment to someone else, its recipient known or not", () => {
     expect(inFlightDuffs([{ ...t("pending"), recipient: "tdash1recipient" }, { ...t("needsUser"), recipientUnavailable: true }, t("pending")], [])).toBe(100);
+  });
+  it("counts the same from the lists themselves, for a wallet no finisher works for", () => {
+    const shields = [shield({ txid: "a", duffs: 100, proved: true }), shield({ txid: "b", duffs: 10, proved: false }), shield({ txid: "c", duffs: 10, proved: true, consumptionUnknown: true }), shield({ txid: "d", duffs: 10, proved: true, recipient: "tdash1recipient" })];
+    const funds = [fund({ txid: "e", duffs: 20, proved: true }), fund({ txid: "f", duffs: 10, proved: true, state: "recoverable" })];
+    expect(listedInFlight(shields, funds, [{ duffs: 7, state: "ready" }])).toBe(127);
+    expect(listedInFlight(null, undefined, [])).toBe(0);
   });
 });

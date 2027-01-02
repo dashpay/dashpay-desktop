@@ -59,8 +59,6 @@ export function shownName(wallet: Accounted, wallets: readonly Pick<Accounted, "
   return first ? (chosenName({ ...wallet, customName: null }, liveUsername) ?? `${groupName(wallet)} · ${accountName(wallet)}`) : walletDisplayName(wallet, liveUsername);
 }
 
-/** The wallet whose recovery phrase restores `walletId`: of an account its wallet, while that is here. */
-export function phraseWallet(walletId: string, wallets: readonly Pick<Accounted, "walletId" | "account">[] | undefined): string {
-  const of = wallets?.find((w) => w.walletId === walletId)?.account?.walletId;
-  return of !== undefined && wallets?.some((w) => w.walletId === of) ? of : walletId;
-}
+/** The wallet whose recovery phrase restores `wallet`: of an account its wallet, open or closed. The engine names
+ * it only while its phrase is here. */
+export const phraseWallet = (wallet: Pick<Accounted, "walletId" | "account">): string => wallet.account?.walletId ?? wallet.walletId;

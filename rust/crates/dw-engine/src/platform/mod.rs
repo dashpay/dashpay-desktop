@@ -211,7 +211,9 @@ pub use app_sign::{SignDone, SignKeyInfo, SignSheet};
 pub use app_sign_describe::{SignField, SignItem, SignWarning};
 pub(crate) use avatar::{Locks, keyed_lock};
 pub use bringup::CREATED_HERE_BUDGET;
-pub(crate) use bringup::phrase_made_here;
+#[cfg(test)]
+pub(crate) use bringup::RESTORED_HERE_KEY;
+pub(crate) use bringup::restored_here;
 pub use contacts::{
     ChannelState, ContactDetail, ContactQuery, ContactSection, ContactSectionPage, ContactSort,
     ContactSummary, ContactsPage, Eligibility, PrivateDetails, PublishState, Relation,

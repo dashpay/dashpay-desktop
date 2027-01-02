@@ -647,3 +647,30 @@ fn an_account_is_scanned_from_when_accounts_began() {
         .unwrap();
     assert_eq!(birth(fx.add(undated).unwrap()), Some(0), "never from now");
 }
+
+/// Only what this version restored here may have had accounts elsewhere: not
+/// a wallet made here, and not one without a mark, which 1.0.3 may have made.
+#[test]
+fn only_a_wallet_restored_here_may_have_had_more_accounts() {
+    let fx = Fx::new();
+    let restored = |id: WalletId| fx.s.wallet_info(&id).unwrap().restored;
+    let wallet = fx.import(ABANDON).unwrap();
+    assert!(restored(wallet));
+    assert!(!restored(fx.add(wallet).unwrap()), "an account has none");
+
+    let made = (fx.engine)
+        .block_on(fx.s.import_generated_wallet(
+            Zeroizing::new(LEGAL.as_bytes().to_vec()),
+            Zeroizing::new(Vec::new()),
+            ImportOptions::default(),
+        ))
+        .unwrap();
+    assert!(!restored(made));
+
+    let scope = dw_appdb::local_scope(&wallet.to_string());
+    let key = crate::platform::RESTORED_HERE_KEY;
+    (fx.engine)
+        .block_on(fx.s.appdb_op(move |db| db.set_setting(&scope, key, None)))
+        .unwrap();
+    assert!(!restored(wallet));
+}

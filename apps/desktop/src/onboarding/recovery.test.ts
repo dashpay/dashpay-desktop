@@ -316,6 +316,23 @@ describe("recovery phrase view model", () => {
     expect(w.authorizations).toHaveLength(1);
   });
 
+  it("an account shows its wallet's phrase, also while that wallet is closed", async () => {
+    const account = (walletId: string, index: number) => summary(walletId, `Account ${index + 1}`, { customName: null, account: { walletId: WALLET_A, index, walletName: "Main" } });
+    const [second, third] = ["e5".repeat(32), "f6".repeat(32)];
+    const w = world();
+    w.wallets = [account(second, 1), account(third, 2), summary(WALLET_B, "Savings")];
+    w.status = { ...w.status, walletsWithSecrets: [WALLET_A, WALLET_B, second, third] };
+    const model = new RecoveryPhraseModel(w);
+    await model.load(third);
+    expect(model.wallets).toEqual([
+      { walletId: WALLET_A, name: "Main", accounts: "Main" },
+      { walletId: WALLET_B, name: "Savings", accounts: null },
+    ]);
+    expect(model.walletId).toBe(WALLET_A);
+    await model.reveal("right");
+    expect(model.words).toEqual(PHRASE.split(" "));
+  });
+
   it("noWalletWithAPhrase", async () => {
     const w = world();
     w.status = status({ walletsWithSecrets: [] });

@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { DEFAULT_PREFS, ui } from "../app/ui";
+import { loadLanguage } from "../i18n";
 import { accountLetters, accountName, groupName, phraseWallet, shownName, walletGroups } from "./accounts";
 
 const wallet = (walletId: string, over: Partial<Parameters<typeof accountName>[0]> = {}) => ({ walletId, name: "Wallet 1", customName: null, dpnsUsername: null, account: null, ...over });
@@ -16,11 +18,21 @@ describe("walletGroups", () => {
   it("shows an account whose wallet isn't listed on its own, never leaves it out", () => {
     const all = [account("x1", "gone", 1), wallet("b")];
     expect(walletGroups(all).map((g) => g.wallet.walletId)).toEqual(["x1", "b"]);
-    expect(phraseWallet("x1", all)).toBe("x1");
   });
 });
 
 describe("names", () => {
+  afterEach(() => ui.set({ prefs: DEFAULT_PREFS }));
+
+  it("numbers an account in the app's language wherever it is named", async () => {
+    ui.set({ prefs: { ...DEFAULT_PREFS, language: "de" } });
+    await loadLanguage();
+    const second = account("a1", "a", 1);
+    expect(accountName(second)).toBe("Konto 2");
+    expect(shownName(second, [second])).toBe("Wallet 1 · Konto 2");
+    expect(accountLetters(second, shownName(second, [second]))).toBe("2");
+  });
+
   it("gives the wallet the user's name and its first account the username", () => {
     const first = wallet("a", { customName: "Savings", dpnsUsername: "ada" });
     expect(groupName(first)).toBe("Savings");
@@ -45,7 +57,7 @@ describe("names", () => {
   });
 
   it("finds the phrase of an account in its wallet", () => {
-    expect(phraseWallet("a1", [wallet("a"), account("a1", "a", 1)])).toBe("a");
-    expect(phraseWallet("a", [wallet("a")])).toBe("a");
+    expect(phraseWallet(account("a1", "a", 1))).toBe("a");
+    expect(phraseWallet(wallet("a"))).toBe("a");
   });
 });

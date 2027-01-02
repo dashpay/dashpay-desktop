@@ -47,4 +47,6 @@ export const accounts = {
   afterRestore: "Did this wallet have more accounts? They don't come back by themselves. Bring them back one by one with Add account in Settings ▸ Wallets.",
   /** Before sending from one of the user's accounts to another of the same wallet. */
   linked: "Both accounts are yours. Unless you send from Shielded, anyone can see this payment, and it ties the two accounts together.",
+  /** Before giving a username from one of them to another. */
+  linkedTransfer: "Both accounts are yours. Anyone can see this transfer, and it ties the two accounts together.",
 } as const satisfies Tree;

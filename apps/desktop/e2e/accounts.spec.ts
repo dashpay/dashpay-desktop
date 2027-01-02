@@ -38,6 +38,21 @@ test("the switcher nests a wallet's accounts, each with its own balance", async 
   await expect(page.getByTestId("toolbar-wallet-picker")).toContainText("Wallet 1 · Account 1");
 });
 
+test("the menu counts what Home counts: Dash on its way to Shielded too", async ({ page }) => {
+  await page.goto(fixtureUrl("shielded-spends-off-pending", "light"));
+  const hero = page.getByTestId("hero-amount");
+  await expect(hero).not.toHaveAttribute("data-settling");
+  const home = (await hero.innerText()).match(/[\d.,]+/)![0];
+  await openMenu(page);
+  await expect(menu(page).getByTestId("toolbar-wallet-balance")).toContainText(home);
+});
+
+test("a watch-only wallet has its balance in the menu", async ({ page }) => {
+  await page.goto(fixtureUrl("watch-only", "light"));
+  await openMenu(page);
+  await expect(menu(page).getByTestId("toolbar-wallet-balance").first()).toBeVisible();
+});
+
 test("Add account adds one to the wallet shown and switches to it", async ({ page }) => {
   await page.goto(fixtureUrl("two-wallets", "light"));
   await openWallets(page);

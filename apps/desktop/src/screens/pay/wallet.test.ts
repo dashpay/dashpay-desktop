@@ -57,6 +57,15 @@ describe("wallet recipient model", () => {
     ]);
   });
 
+  it("knows an account of the same wallet, also while that wallet is closed", () => {
+    const of = (walletId: string, index: number) => summary({ walletId: walletId.repeat(32), name: `Account ${index + 1}`, account: { walletId: "a1".repeat(32), index, walletName: "Wallet 1" } });
+    const [wallet, second, third, other] = [summary(), of("b2", 1), of("c3", 2), summary({ walletId: "d4".repeat(32) })];
+    const linked = (wallets: WalletSummary[], from: WalletSummary) => otherWalletPayees(wallets, from.walletId).map((w) => w.sameWallet);
+    expect(linked([wallet, second, third, other], wallet)).toEqual([true, true, false]);
+    expect(linked([second, third, other], second)).toEqual([true, false]);
+    expect(linked([second, third, other], other)).toEqual([false, false]);
+  });
+
   it("matches by display name, bare DPNS username, or @username subtitle, ranking prefix matches first", () => {
     const payees = [
       walletPayeeOf(summary({ walletId: "11".repeat(32), name: "My Savings", customName: "My Savings" })),

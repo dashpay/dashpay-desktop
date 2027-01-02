@@ -362,6 +362,7 @@ function Done({ model, onDone }: { model: OnboardingModel; onDone: (walletId: st
   const [opening, setOpening] = useState(false);
   const ready = walletReadyToOpen(model.walletId, wallets.data);
   const listFailed = !ready && wallets.isError;
+  const mayHaveMore = wallets.data?.some((w) => (w.walletId === model.walletId || model.restoredIds.includes(w.walletId)) && w.restored && w.canHaveAccounts);
   const keepFile = useKeysAreItsBackup(model.restoredIds);
   // The file is one inside the app: Home goes on saying so until a copy is outside.
   const fromApp = model.file?.fromApp === true;
@@ -396,7 +397,7 @@ function Done({ model, onDone }: { model: OnboardingModel; onDone: (walletId: st
             ? t(model.withBip39Passphrase ? "onboarding.ready.createdWithBip39" : "onboarding.ready.created")
             : t("onboarding.ready.restored")}
       </p>
-      {model.flow !== "create" && model.flow !== "hardware" && (
+      {mayHaveMore && (
         <p className="field-hint" data-testid="onboarding-accounts-hint">
           {t("accounts.afterRestore")}
         </p>

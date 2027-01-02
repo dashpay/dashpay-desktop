@@ -1,11 +1,12 @@
 import { initials } from "../contacts/model";
+import { t } from "../i18n";
 
 interface WalletNameSource {
   name: string;
   customName?: string | null;
   dpnsUsername?: string | null;
   /** The wallet this one is a further account of (format/accounts.ts). */
-  account?: { walletName: string } | null;
+  account?: { walletName: string; index: number } | null;
 }
 
 const usernameLabel = (username: string | null | undefined) => username?.trim().replace(/^@+/, "").replace(/\.dash$/i, "") || null;
@@ -21,7 +22,7 @@ export function chosenName({ customName, dpnsUsername }: Pick<WalletNameSource, 
  * identity's name as My Profile reads it, ahead of the summary's verified one, which the wallet
  * list may not have yet. */
 export function walletDisplayName(wallet: WalletNameSource, liveUsername?: string | null): string {
-  return chosenName(wallet, liveUsername) ?? (wallet.account ? `${wallet.account.walletName} · ${wallet.name}` : wallet.name);
+  return chosenName(wallet, liveUsername) ?? (wallet.account ? `${wallet.account.walletName} · ${t("accounts.numbered", { number: wallet.account.index + 1 })}` : wallet.name);
 }
 
 /** Control characters and bidi formatting characters (U+061C, U+200E/U+200F, U+202A–U+202E,

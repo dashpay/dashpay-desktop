@@ -47,7 +47,7 @@ export function walletPayeeOf(wallet: WalletSummary, dashPay?: WalletDashPayInfo
     letters: accountLetters(wallet, name),
     identity: dashPay?.identity ?? null,
     watchOnly: wallet.watchOnly,
-    sameWallet: phraseWallet(wallet.walletId, wallets) === phraseWallet(currentWalletId, wallets),
+    sameWallet: wallets.some((w) => w.walletId === currentWalletId && phraseWallet(w) === phraseWallet(wallet)),
   };
 }
 

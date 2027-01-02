@@ -190,6 +190,42 @@ test("My wallets verifies a picked identity, including one without a username, a
   expect(errors).toEqual([]);
 });
 
+test("giving a username to another account of the same wallet says that it ties the two together", async ({ page }) => {
+  await page.goto(fixtureUrl("dashpay-two-wallets", "light"));
+  await page.getByTestId("toolbar").waitFor();
+  const own = (bob: string, account: boolean) =>
+    page.evaluate(({ bob, account }) => {
+      const f = window.__dwFixture!;
+      const [first, second] = f.world.wallets;
+      const { walletId } = second.summary;
+      second.summary = { ...second.summary, account: account ? { walletId: first.summary.walletId, index: 1, walletName: first.summary.name } : null };
+      const dp = f.world.dashpayOf![walletId];
+      dp.identities = [{ ...dp.identities[0], identity: bob, mainName: "bob", names: ["bob"], profile: null }];
+      f.emit({ kind: "walletsChanged", network: f.world.launch.network.dirName });
+      f.emit({ kind: "platform", network: f.world.launch.network.dirName, walletId, change: { domain: "identities" } });
+      f.shellCommand({ kind: "navigate", route: "profile" });
+    }, { bob, account });
+  const linked = page.getByTestId("marketplace-transfer-linked");
+  await own(IDENTITY.bob, true);
+  await nameRow(page, "alice").getByTestId("profile-transfer-name").click();
+  await sheet(page).getByTestId("marketplace-transfer-wallet").first().click();
+  await expect(linked).toHaveText("Both accounts are yours. Anyone can see this transfer, and it ties the two accounts together.");
+  await sheet(page).getByRole("button", { name: "Back" }).click();
+  await findRecipient(page, "@bob");
+  await expect(linked).toBeVisible();
+  await sheet(page).getByRole("button", { name: "Back" }).click();
+  await findRecipient(page, "@marta");
+  await expect(page.getByTestId("marketplace-transfer-recipient-id")).toHaveText(IDENTITY.marta);
+  await expect(linked).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  await own(IDENTITY.bob, false);
+  await nameRow(page, "alice").getByTestId("profile-transfer-name").click();
+  await findRecipient(page, "@bob");
+  await expect(page.getByTestId("marketplace-transfer-recipient-id")).toHaveText(IDENTITY.bob);
+  await expect(linked).toHaveCount(0);
+});
+
 test("a second identity in this wallet still needs Platform verification", async ({ page }) => {
   await openProfile(page);
   await nameRow(page, "aliceatwork").getByTestId("profile-transfer-name").click();

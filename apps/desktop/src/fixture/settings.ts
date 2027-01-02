@@ -305,7 +305,7 @@ export function settingsHandlers({ wallet, grant, useGrant, dpnsOf }: SettingsDe
     if (world.wallets.some((x) => x.summary.walletId === walletId)) throw fail("wallet_already_exists", "wallet already exists");
     const w = emptyWallet(walletId, name ?? `Wallet ${world.wallets.length + 1}`, name);
     if (phrase === null) {
-      w.summary = { ...w.summary, watchOnly: true, trezor, hasMnemonic: false, canHaveAccounts: false };
+      w.summary = { ...w.summary, watchOnly: true, trezor, hasMnemonic: false };
       const account = noIdentity();
       account.status = { kind: "noIdentity", reason: "watchOnly" };
       account.startup = { ...account.startup, startup: "notRun", readOnly: true, finishedAt: null };
@@ -438,7 +438,7 @@ export function settingsHandlers({ wallet, grant, useGrant, dpnsOf }: SettingsDe
       const used = [...numbers].filter(([, w]) => w.rows.length > 0).map(([i]) => i);
       if (index > Math.max(0, ...used) + 3) throw fail("empty_accounts", "the wallet's last accounts are still empty");
       const added = emptyWallet(accountIdOf(walletId, index), custom ?? `Account ${index + 1}`, custom);
-      added.summary = { ...added.summary, canHaveAccounts: false, account: { walletId, index, walletName: of.customName ?? of.name } };
+      added.summary = { ...added.summary, account: { walletId, index, walletName: of.customName ?? of.name } };
       world.wallets.push(added);
       world.lock = { ...world.lock, walletsWithSecrets: [...world.lock.walletsWithSecrets, added.summary.walletId].sort() };
       ctx.emit({ kind: "walletCreated", network: network(world), walletId: added.summary.walletId });

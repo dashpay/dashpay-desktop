@@ -7454,7 +7454,7 @@ account: WalletAccount | null,
  */
 canHaveAccounts: boolean,
 /**
- * Its recovery phrase was not made on this device, so it may have had accounts that aren't here.
+ * It was restored on this device, by 1.0.4 or later, so it may have had accounts that aren't here.
  */
 restored: boolean,
 /**

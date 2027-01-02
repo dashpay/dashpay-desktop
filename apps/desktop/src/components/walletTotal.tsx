@@ -1,19 +1,28 @@
 import type { ReactNode } from "react";
 import type { NetworkInfo } from "../api/generated/types";
-import { settledBalance, useBalance, useIncomingTransfers, usePoolBalances } from "../api/queries";
+import { settledBalance, useBalance, useIncomingTransfers, usePendingPlatformFunds, usePoolBalances, useShieldedStatus, useUnfinishedTransfers } from "../api/queries";
 import { useUi } from "../app/ui";
 import { useDisplay } from "../format/display";
 import { homeBalance } from "../format/homeBalance";
+import { restoredPending, withoutPendingShields } from "../recovery/model";
+import { listedInFlight } from "../transfer/pendingFinish";
 import { AmountText } from "./basics";
 
 /** What one wallet or account holds, as its Home counts it, in duffs; `null` while a part of it is still being
  * read or could not be read, as a partial total is not what it holds. */
 export function useWalletTotal(walletId: string): number | null {
   const balance = settledBalance(useBalance(walletId).data ?? null);
-  const { shieldedDisplay: shielded, platform } = usePoolBalances(walletId);
-  const incoming = (useIncomingTransfers(walletId).data ?? []).reduce((sum, t) => sum + t.duffs, 0);
-  if (!balance || [shielded, platform].some((r) => r === "loading" || r === "failed")) return null;
-  return homeBalance(balance, shielded, platform, undefined, undefined, incoming).total;
+  const { shieldedDisplay, platform } = usePoolBalances(walletId);
+  const status = useShieldedStatus(walletId);
+  const shielded = status.data?.account === "watchOnly" ? "absent" : shieldedDisplay;
+  const incoming = useIncomingTransfers(walletId);
+  const funds = usePendingPlatformFunds(walletId);
+  const unfinished = useUnfinishedTransfers(walletId);
+  const unread = [status, incoming, funds, unfinished].some((q) => q.isPending) || [shielded, platform].some((r) => r === "loading" || r === "failed");
+  if (!balance || unread) return null;
+  const shields = status.data?.pendingShields;
+  const moving = listedInFlight(shields, funds.data, restoredPending(withoutPendingShields(unfinished.data, shields))) + (incoming.data ?? []).reduce((sum, t) => sum + t.duffs, 0);
+  return homeBalance(balance, shielded, platform, undefined, undefined, moving).total;
 }
 
 /** `useWalletTotal` as a list shows it: hidden with the other balances, and `otherwise` while it isn't known. */
