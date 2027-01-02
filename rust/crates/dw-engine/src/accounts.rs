@@ -177,7 +177,7 @@ impl NetworkSession {
     }
 
     /// Every wallet of this network, open or closed.
-    fn wallets_here(&self) -> Result<BTreeSet<WalletId>, EngineError> {
+    pub(crate) fn wallets_here(&self) -> Result<BTreeSet<WalletId>, EngineError> {
         let live = self.live()?;
         Ok((live.manager.list_wallet_ids_blocking().into_iter())
             .chain(live.store.unloaded())
@@ -248,7 +248,7 @@ impl NetworkSession {
         .await
     }
 
-    async fn add_account_at(
+    pub(crate) async fn add_account_at(
         self: &Arc<Self>,
         held: &Lifecycle<'_>,
         wallet: WalletId,

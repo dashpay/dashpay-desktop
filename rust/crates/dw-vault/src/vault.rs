@@ -3168,6 +3168,39 @@ impl Vault {
         Ok(self.has_wallet_secret(wallet))
     }
 
+    /// The wallets the vault holds a seed of, as [`Self::holds_wallet_secret`]
+    /// answers for one.
+    pub fn wallets_held(&self) -> Result<Vec<WalletId>, VaultError> {
+        self.settle(&self.writer())?;
+        let inner = self.inner();
+        let records = inner.file.iter().flat_map(|f| f.records.keys());
+        Ok(records.filter_map(|k| seed_record_wallet(k)).collect())
+    }
+
+    /// The secret of `wallet`, as it was stored. Needs full scope, as storing
+    /// it does.
+    pub fn wallet_secret(&self, wallet: &WalletId) -> Result<WalletSecret, VaultError> {
+        self.with_loaded_key(|dek| {
+            let payload = self
+                .read_record(dek, &record_id(wallet, REC_SEED))?
+                .ok_or(VaultError::NoSecret)?;
+            let (seed, derivation) = decode_seed(&payload)?;
+            let words = match derivation {
+                SeedDerivation::RawSeed => RevealedMnemonic {
+                    phrase: Zeroizing::default(),
+                    bip39_passphrase: Zeroizing::default(),
+                },
+                _ => self.read_mnemonic(dek, wallet)?,
+            };
+            Ok(WalletSecret {
+                mnemonic: words.phrase,
+                mnemonic_passphrase: words.bip39_passphrase,
+                seed,
+                derivation,
+            })
+        })
+    }
+
     /// How the stored seed of `wallet` was derived. Needs full scope.
     pub fn seed_derivation(&self, wallet: &WalletId) -> Result<SeedDerivation, VaultError> {
         self.with_loaded_key(|dek| {

@@ -176,20 +176,23 @@ fn engine_wallet_recorded_with_options(
     engine
         .block_on(session.vault_op(|v| v.create(None)))
         .unwrap();
-    let id = engine
-        .block_on(session.import_wallet(
-            zeroize::Zeroizing::new(PHRASE.to_vec()),
-            zeroize::Zeroizing::new(Vec::new()),
-            crate::ImportOptions {
-                birth_height: Some(BIRTH),
-                ..Default::default()
-            },
-        ))
-        .unwrap();
+    let id = import_phrase(&engine, &session);
     engine
         .block_on(session.mark_coinjoin_handoffs_tracked(id))
         .unwrap();
     (dir, engine, session, id, recorder)
+}
+
+fn import_phrase(engine: &Engine, session: &Arc<NetworkSession>) -> WalletId {
+    let imported = engine.block_on(session.import_wallet(
+        zeroize::Zeroizing::new(PHRASE.to_vec()),
+        zeroize::Zeroizing::new(Vec::new()),
+        crate::ImportOptions {
+            birth_height: Some(BIRTH),
+            ..Default::default()
+        },
+    ));
+    imported.unwrap()
 }
 
 fn engine_wallet() -> (tempfile::TempDir, Engine, Arc<NetworkSession>, WalletId) {

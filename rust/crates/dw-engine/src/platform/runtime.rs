@@ -1584,6 +1584,16 @@ impl PlatformRuntime {
         Ok(())
     }
 
+    /// Deletes what the shielded store, if it is open, has of a wallet the
+    /// manager doesn't know, as [`Self::remove_from_manager`] does of one it
+    /// knows.
+    pub(crate) async fn forget_shielded(&self, manager: &Manager, id: WalletId) {
+        let _passes = self.shielded_passes.write().await;
+        if let Some(coordinator) = manager.shielded_coordinator().await {
+            coordinator.unregister_wallet(id.0).await;
+        }
+    }
+
     pub(super) fn untrack(&self, id: WalletId, task: tokio::task::Id) {
         let mut tasks = guard(&self.tasks);
         if tasks.get(&id).is_some_and(|t| t.id() == task) {

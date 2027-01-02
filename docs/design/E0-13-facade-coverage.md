@@ -384,6 +384,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `NetworkSession::next_receive_address` | dw-engine/src/receive.rs | `bip70_broadcast`, `cardsrelay_gift_card_purchase`, `ctx_gift_card_request_broadcast`, `next_receive_address` |
 | `NetworkSession::no_draft_waits` | dw-engine/src/platform/payment_sync.rs | excluded (network): internal: a page load says it |
 | `NetworkSession::node_info` | dw-engine/src/tools.rs | `node_info` |
+| `NetworkSession::open_unlisted_wallet` | dw-engine/src/unlisted.rs | excluded (vault): not offered yet (#3445) |
 | `NetworkSession::payment_authentication` | dw-engine/src/keys.rs | `payment_authentication` |
 | `NetworkSession::payment_is_waiting` | dw-engine/src/platform/payment_sync.rs | excluded (network): internal: the owner of the sync reads it (sync_owner) |
 | `NetworkSession::payment_sync` | dw-engine/src/platform/payment_sync.rs | `payment_sync`, `send_route_start` |
@@ -404,6 +405,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `NetworkSession::recover_vault` | dw-engine/src/keys.rs | `recover_with_device`, `recover_with_mnemonic`, `recover_with_pin` |
 | `NetworkSession::relock_after` | dw-engine/src/keys.rs | `unlock_for` |
 | `NetworkSession::relock_pending` | dw-engine/src/keys.rs | `relock_pending` |
+| `NetworkSession::remove_unlisted_wallet` | dw-engine/src/unlisted.rs | excluded (vault): not offered yet (#3445) |
 | `NetworkSession::remove_wallet` | dw-engine/src/wallets.rs | excluded (vault): internal: `remove_wallet_and_accounts` for a wallet without accounts |
 | `NetworkSession::remove_wallet_and_accounts` | dw-engine/src/wallets.rs | `remove_wallet` |
 | `NetworkSession::rename_wallet` | dw-engine/src/wallets.rs | `rename_wallet` |
@@ -494,6 +496,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `NetworkSession::tx_message` | dw-engine/src/labels.rs | `tx_message` |
 | `NetworkSession::tx_notes` | dw-engine/src/labels.rs | `tx_notes` |
 | `NetworkSession::tx_notices` | dw-engine/src/tx_actions.rs | `tx_notices` |
+| `NetworkSession::unlisted_wallets` | dw-engine/src/unlisted.rs | excluded (vault): not offered yet (#3445) |
 | `NetworkSession::unload_wallet` | dw-engine/src/multiwallet.rs | `unload_wallet` |
 | `NetworkSession::unlock_outpoints` | dw-engine/src/coins.rs | `unlock_outpoints` |
 | `NetworkSession::upgrade_notice` | dw-engine/src/session.rs | `open_network` |
@@ -660,6 +663,8 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `Vault::vault_id` | dw-vault/src/vault.rs | excluded (vault): internal: keys the engine's per-vault settings (`paymentAuthentication`); the id itself means nothing to the UI |
 | `Vault::vote_signer` | dw-vault/src/vault.rs | excluded (vault): internal: the vote signer is built by the engine under a Governance grant (MG-05) |
 | `Vault::vote_signer_held` | dw-vault/src/vault.rs | excluded (vault): internal: the vote signer is built by the lease table (MG-05) |
+| `Vault::wallet_secret` | dw-vault/src/vault.rs | excluded (vault): internal: `NetworkSession::open_unlisted_wallet` adds the wallet with it; no seed reaches the host |
+| `Vault::wallets_held` | dw-vault/src/vault.rs | excluded (vault): internal: `NetworkSession::unlisted_wallets` compares them with the list |
 | `Vault::window_lease_allowed` | dw-vault/src/vault.rs | excluded (vault): internal: the engine's lease checks a composed set of window grants against the sealed limit |
 | `Vault::wipe_account_secret` | dw-vault/src/vault.rs | excluded (vault): internal: `NetworkSession::remove_wallet` takes a wallet's accounts along with it |
 | `Vault::wipe_wallet_secret` | dw-vault/src/vault.rs | excluded (vault): internal: `removeWallet` redeems the Wipe grant and calls it |

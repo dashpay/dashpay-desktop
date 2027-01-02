@@ -33,7 +33,7 @@ use crate::keys::{WIDE_SCAN_SETTING, WideScan};
 use crate::session::Manager;
 use crate::{EngineError, WalletId};
 
-const KEY: &str = "replay";
+pub(crate) const KEY: &str = "replay";
 
 /// How often a record's start follows its replay at most: each time waits
 /// for the disk. A commit within that time moves it once the time is over:

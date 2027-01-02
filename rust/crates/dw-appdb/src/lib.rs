@@ -2160,6 +2160,16 @@ impl AppDb {
         Ok((held != row.txid).then_some(PairHolder::Core(held)))
     }
 
+    /// Makes `wallet_id`'s payment locks older than the wallet, whatever the
+    /// clocks say: it is added again without the store it had.
+    pub fn age_dp_payment_locks(&self, wallet_id: &str) -> Result<()> {
+        self.conn().execute(
+            "UPDATE dp_payment_lock SET since = 0 WHERE wallet_id = ?1",
+            [wallet_id],
+        )?;
+        Ok(())
+    }
+
     /// Removes the pair's lock if it is still `txid`'s; whether one went.
     pub fn clear_dp_payment_lock(
         &self,
