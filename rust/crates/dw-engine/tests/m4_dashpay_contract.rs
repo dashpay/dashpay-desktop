@@ -1964,7 +1964,6 @@ fn every_unimplemented_call_returns_not_implemented_with_its_name() {
                 .await
                 .map(drop),
             dp.withdrawals(s()).await.map(drop),
-            dp.withdrawal_delivered(s()).await,
             // C6a-1's.
             dp.withdraw_to_platform_quote(s(), WithdrawAmount::All)
                 .await
@@ -1982,6 +1981,8 @@ fn every_unimplemented_call_returns_not_implemented_with_its_name() {
         ] {
             assert_eq!(refused.unwrap_err().code(), "wallet_not_found");
         }
+        let no_receipt = dp.withdrawal_delivered(s()).await;
+        assert_eq!(no_receipt.unwrap_err().code(), "invalid_argument");
 
         // Release 0.1 (lane E2): the Platform addresses refuse an unknown
         // wallet.
