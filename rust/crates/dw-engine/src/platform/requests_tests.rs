@@ -2778,70 +2778,63 @@ fn a_kept_key_change_and_the_update_execute_one_at_a_time() {
 }
 
 /// An update whose outcome is not known is asked again at its own nonce, also
-/// when the kept requests changed in between: at most one of the two executes
-/// and Platform charges for one. One that never went out frees its nonce.
-/// Mutants: forget the first's nonce; keep it though nothing was sent.
+/// once the identity moved on by another device's update: at most one of the two
+/// executes, and Platform charges for one. While a kept request holds that nonce
+/// it is refused instead. One that never went out is forgotten. Mutants: forget
+/// the first's nonce; keep it though nothing was sent; sign over the request.
 #[test]
 fn an_update_of_unknown_outcome_is_asked_again_at_its_own_nonce() {
     use super::super::app_sign::HeldNonce;
+    let started = || {
+        let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
+        f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
+        f
+    };
+    let unclear = |f: &Fixture| {
+        *f.net.fails.lock().unwrap() = Some(PlatformError::Timeout);
+        f.net.late.store(true, Ordering::SeqCst);
+        let grant = f.grant(KEY_UPDATE_CREDITS);
+        assert_eq!(Fixture::code(f.enable_keys(&grant)), "platform.timeout");
+        *f.net.fails.lock().unwrap() = None;
+        f.net.late.store(false, Ordering::SeqCst);
+    };
+    let again = |f: &Fixture| f.enable_keys(&f.grant(KEY_UPDATE_CREDITS));
+    for moved_on in [false, true] {
+        let f = started();
+        unclear(&f);
+        if moved_on {
+            assert!(f.net.land((id(ME), 6, 0, Vec::new())));
+        }
+        again(&f).unwrap();
+        assert_eq!(*f.net.add_keys_nonces.lock().unwrap(), [5, 5]);
+        let revisions = [0, u64::from(moved_on)];
+        assert_eq!(*f.net.add_keys_revisions.lock().unwrap(), revisions);
+        assert_eq!(f.net.land_late(), 0);
+        let charged = f.net.charged.load(Ordering::SeqCst);
+        assert_eq!(charged, 1 + u32::from(moved_on), "theirs and one of ours");
+    }
+
+    let f = started();
+    unclear(&f);
+    let sign = &f.s.platform.app_sign;
     let kept = HeldNonce {
         transition_hash: [9; 32],
         nonce: 5,
         revision: None,
     };
-    for kept_first in [false, true] {
-        let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
-        f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
-        let sign = &f.s.platform.app_sign;
-        if kept_first {
-            sign.keep(f.wallet, id(ME), kept);
-        }
-        *f.net.fails.lock().unwrap() = Some(PlatformError::Timeout);
-        f.net.late.store(true, Ordering::SeqCst);
-        let grant = f.grant(KEY_UPDATE_CREDITS);
-        assert_eq!(Fixture::code(f.enable_keys(&grant)), "platform.timeout");
-        if kept_first {
-            sign.clear_wallet(f.wallet);
-        } else {
-            sign.keep(f.wallet, id(ME), kept);
-        }
-        *f.net.fails.lock().unwrap() = None;
-        f.net.late.store(false, Ordering::SeqCst);
-        let again = f.grant(KEY_UPDATE_CREDITS);
-        f.enable_keys(&again).unwrap();
-        let at = if kept_first { 6 } else { 5 };
-        assert_eq!(*f.net.add_keys_nonces.lock().unwrap(), [at, at]);
-        assert_eq!(f.net.land_late(), 0);
-        assert_eq!(f.net.charged.load(Ordering::SeqCst), 1);
-    }
-
-    // The identity moved on meanwhile, by another device: still at that nonce.
-    let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
-    f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
-    *f.net.fails.lock().unwrap() = Some(PlatformError::Timeout);
-    f.net.late.store(true, Ordering::SeqCst);
-    let grant = f.grant(KEY_UPDATE_CREDITS);
-    f.enable_keys(&grant).unwrap_err();
-    assert!(f.net.land((id(ME), 6, 0, Vec::new())));
-    *f.net.fails.lock().unwrap() = None;
-    f.net.late.store(false, Ordering::SeqCst);
-    let again = f.grant(KEY_UPDATE_CREDITS);
-    f.enable_keys(&again).unwrap();
+    sign.keep(f.wallet, id(ME), kept);
+    assert_eq!(Fixture::code(again(&f)), "credits.move_pending");
+    sign.clear_wallet(f.wallet);
+    again(&f).unwrap();
     assert_eq!(*f.net.add_keys_nonces.lock().unwrap(), [5, 5]);
-    assert_eq!(*f.net.add_keys_revisions.lock().unwrap(), [0, 1]);
-    assert_eq!(f.net.land_late(), 0);
-    assert_eq!(f.net.charged.load(Ordering::SeqCst), 2, "theirs and ours");
 
-    let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
-    f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
+    let f = started();
     *f.net.fails.lock().unwrap() = Some(PlatformError::SignerUnavailable);
-    let grant = f.grant(KEY_UPDATE_CREDITS);
-    f.enable_keys(&grant).unwrap_err();
-    f.s.platform.app_sign.keep(f.wallet, id(ME), kept);
+    again(&f).unwrap_err();
     *f.net.fails.lock().unwrap() = None;
-    let again = f.grant(KEY_UPDATE_CREDITS);
-    f.enable_keys(&again).unwrap();
-    assert_eq!(*f.net.add_keys_nonces.lock().unwrap(), [5, 6]);
+    assert!(f.net.land((id(ME), 6, 0, Vec::new())));
+    again(&f).unwrap();
+    assert_eq!(*f.net.add_keys_nonces.lock().unwrap(), [5, 7]);
 }
 
 /// A try of which nothing was sent changes nothing about an earlier one that may
@@ -2849,7 +2842,6 @@ fn an_update_of_unknown_outcome_is_asked_again_at_its_own_nonce() {
 /// with the try that was not sent.
 #[test]
 fn a_try_that_was_not_sent_leaves_the_earlier_one_remembered() {
-    use super::super::app_sign::HeldNonce;
     let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
     f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
     f.net.late.store(true, Ordering::SeqCst);
@@ -2860,12 +2852,7 @@ fn a_try_that_was_not_sent_leaves_the_earlier_one_remembered() {
     *f.net.fails_unsigned.lock().unwrap() = Some(PlatformError::SignerUnavailable);
     let grant = f.grant(KEY_UPDATE_CREDITS);
     f.enable_keys(&grant).unwrap_err();
-    let kept = HeldNonce {
-        transition_hash: [9; 32],
-        nonce: 5,
-        revision: None,
-    };
-    f.s.platform.app_sign.keep(f.wallet, id(ME), kept);
+    assert!(f.net.land((id(ME), 6, 0, Vec::new())), "another device's");
 
     *f.net.fails_unsigned.lock().unwrap() = None;
     *f.net.fails.lock().unwrap() = None;
@@ -2873,45 +2860,50 @@ fn a_try_that_was_not_sent_leaves_the_earlier_one_remembered() {
     f.enable_keys(&grant).unwrap();
     assert_eq!(*f.net.add_keys_nonces.lock().unwrap(), [5, 5]);
     assert_eq!(f.net.land_late(), 0);
-    assert_eq!(f.net.charged.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        f.net.charged.load(Ordering::SeqCst),
+        2,
+        "theirs and one of ours"
+    );
 }
 
 /// A transfer approved in DashPay Sign that can still be sent keeps its nonce:
-/// the update signs at the next free one, and Platform still takes the transfer
-/// afterwards. A kept key change on the same revision shares its nonce, so only
-/// one of the two can execute; one of a later revision keeps its own. Mutants:
-/// leave either out; share with every kept key change.
+/// while it holds the one the update would take, enabling is refused with
+/// nothing signed and the grant unused, never signed past it. A kept key change
+/// on the same revision shares its nonce, so only one of the two can execute.
+/// Requests at other nonces, of other identities or used up are in nobody's way.
+/// Mutants: leave either out; sign past the transfer; share with any key change.
 #[test]
-fn enabling_keys_leaves_a_kept_sign_requests_nonce() {
+fn enabling_keys_waits_for_a_kept_sign_request_at_its_nonce() {
     use super::super::app_sign::HeldNonce;
-    use super::super::withdrawal::takes;
     let kept = |n: u8, nonce, revision| HeldNonce {
         transition_hash: [n; 32],
         nonce,
         revision,
     };
-    let signed_beside = |all: &[HeldNonce]| {
+    let enable_beside = |all: &[HeldNonce]| {
         let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
         f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
         let sign = &f.s.platform.app_sign;
-        sign.keep(f.wallet, id(BOB), kept(1, 6, None));
+        sign.keep(f.wallet, id(BOB), kept(1, 5, None));
         all.iter().for_each(|k| sign.keep(f.wallet, id(ME), *k));
         let grant = f.grant(KEY_UPDATE_CREDITS);
-        f.enable_keys(&grant).unwrap();
-        let signed = f.net.add_keys_nonces.lock().unwrap()[0];
-        (signed, f.net.nonce(id(ME)).0)
+        let done = f.enable_keys(&grant);
+        let signed = f.net.add_keys_nonces.lock().unwrap().clone();
+        assert_eq!(f.unused(&grant), done.is_err());
+        done.map(|()| signed).map_err(|e| e.code())
     };
-    let transfers = [kept(2, 5, None), kept(3, 28, None), kept(4, 7, Some(2))];
-    let (signed, state) = signed_beside(&transfers);
-    assert_eq!(signed, 6);
-    for k in transfers {
-        assert!(takes(state, k.nonce, id(ME)), "{} afterwards", k.nonce);
-    }
-    assert!(!takes(taken(state, 5), 5, id(ME)), "once");
+    let pending = Err("credits.move_pending");
+    assert_eq!(enable_beside(&[kept(2, 5, None)]), pending);
+    assert_eq!(enable_beside(&[kept(2, 5, Some(2))]), pending);
+    assert_eq!(
+        enable_beside(&[kept(2, 5, None), kept(3, 5, Some(1))]),
+        pending
+    );
 
-    let (signed, state) = signed_beside(&[kept(2, 5, None), kept(3, 7, Some(1))]);
-    assert_eq!(signed, 7);
-    assert!(takes(state, 5, id(ME)) && !takes(state, 7, id(ME)));
+    let elsewhere = [kept(2, 4, None), kept(3, 6, None), kept(4, 7, Some(1))];
+    assert_eq!(enable_beside(&elsewhere), Ok(vec![5]));
+    assert_eq!(enable_beside(&[kept(2, 5, Some(1))]), Ok(vec![5]));
 }
 
 /// A failed update whose keys are there proves nothing about its own nonce:
