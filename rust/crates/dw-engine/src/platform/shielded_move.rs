@@ -103,7 +103,7 @@ use super::errors::{PlatformError, ShieldedError};
 use super::flows::{BudgetPurpose, FlowKind};
 use super::incoming::{HandedStep, MovePurchase, PurchaseLink, still_stops};
 use super::lease::{Lease, LeaseError};
-use super::payment_sync::MovePurpose;
+use super::payment_sync::{MovePurpose, ReviewedMove};
 use super::registration::grant_cap;
 use super::registration_flow::CREDITS_PER_DUFF;
 use super::shielded::{
@@ -1966,7 +1966,7 @@ async fn run_steps(
             (step.credits, to.quoting()),
             &grant,
             FlowKind::ShieldedSpend,
-            Some((step.account, check)),
+            (Some(step.account), check),
         )
         .await;
         let armed = match armed {
@@ -2225,13 +2225,14 @@ fn from_unshield(
 /// total (`platform.grant_exceeded`, the grant kept); its first transition's
 /// refusal is the call's error, and its record, written before the
 /// hand-off, is kept dismissed until pruned. `purchase`: the gift card
-/// payment a move to Core is made for.
+/// payment a move to Core is made for. `reviewed`: asked of the plan that is
+/// signed, in one transition or several, whatever the grant would cover.
 pub(crate) async fn start(
     session: &Arc<NetworkSession>,
     wallet: WalletId,
     lib: &impl ShieldedLib,
     (to, purchase): (ShieldedMoveTo, Option<MovePurchase>),
-    credits: u64,
+    (credits, reviewed): (u64, Option<ReviewedMove>),
     grant: &str,
     (confirmed, purpose): (bool, MovePurpose),
 ) -> Result<ShieldedMoveOutcome, ShieldedError> {
@@ -2240,7 +2241,7 @@ pub(crate) async fn start(
     }
     pool::unhooked(lib).await?;
     let ceiling = grant_ceiling(session, wallet, grant).await;
-    let (quote, steps) = move_plan(lib, to, credits, ceiling).await?;
+    let (quote, steps) = pool::planned(session, move_plan(lib, to, credits, ceiling)).await?;
     if steps.len() <= 1 {
         return match to {
             ShieldedMoveTo::Core => {
@@ -2248,7 +2249,7 @@ pub(crate) async fn start(
                     session,
                     wallet,
                     lib,
-                    credits,
+                    (credits, reviewed),
                     (None, purchase),
                     grant,
                     (confirmed, purpose),
@@ -2258,6 +2259,7 @@ pub(crate) async fn start(
             }
             ShieldedMoveTo::Platform => {
                 let to = (None, None);
+                let credits = (credits, reviewed);
                 let (o, fee) = pool::unshield_to_platform_fee(
                     session, wallet, lib, credits, to, grant, confirmed,
                 )
@@ -2270,7 +2272,10 @@ pub(crate) async fn start(
     let _moving = lock.lock().await;
     let _running = Moving::mark(session, wallet);
     pool::confirm_unrecorded(session, wallet, confirmed).await?;
-    let (quote, steps) = move_plan(lib, to, credits, ceiling).await?;
+    let (quote, steps) = pool::planned(session, move_plan(lib, to, credits, ceiling)).await?;
+    if let Some(reviewed) = reviewed {
+        reviewed.check(&quote)?;
+    }
     let remaining = grant_cap(session, wallet, grant, BudgetPurpose::Credits).await?;
     if quote.total_credits > remaining {
         return Err(PlatformError::GrantExceeded {

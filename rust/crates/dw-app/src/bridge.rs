@@ -205,6 +205,9 @@ pub enum AppEvent {
         progress_id: u32,
         stage: MoveStage,
         status: MoveProgressStatus,
+        /// Whether `cancelMoveCheck` may still end it: nothing of it is
+        /// signed yet.
+        can_cancel: bool,
     },
     AppConnectProgress {
         network: String,
@@ -451,12 +454,14 @@ impl From<EngineEvent> for AppEvent {
                 progress_id,
                 stage,
                 status,
+                can_cancel,
             } => AppEvent::MoveProgress {
                 network: net(network),
                 wallet_id: wallet_id.to_string(),
                 progress_id,
                 stage: stage.into(),
                 status: status.into(),
+                can_cancel,
             },
             EngineEvent::AppConnectProgress {
                 network,
@@ -1562,11 +1567,13 @@ mod tests {
                 status: dw_engine::MoveProgressStatus::Failed {
                     code: "platform.unavailable".into(),
                 },
+                can_cancel: false,
             }),
             serde_json::json!({
                 "kind": "moveProgress", "network": "regtest", "walletId": wallet_id.to_string(),
                 "progressId": 42, "stage": "shieldedProof",
-                "status": { "kind": "failed", "code": "platform.unavailable" }
+                "status": { "kind": "failed", "code": "platform.unavailable" },
+                "canCancel": false
             })
         );
         assert_eq!(
@@ -1813,6 +1820,7 @@ mod tests {
                     status: dw_engine::MoveProgressStatus::Failed {
                         code: text(MAX_ID_BYTES),
                     },
+                    can_cancel: false,
                 },
                 EngineEvent::AppConnectProgress {
                     network: network(),
