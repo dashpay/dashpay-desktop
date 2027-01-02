@@ -761,6 +761,7 @@ fn a_close_waits_for_a_wallet_load_and_never_calls_it_a_payment() {
     let close = || engine.block_on(engine.close_network(DashNetwork::Regtest));
 
     // A load longer than the bound.
+    *session.close_load_wait.lock().unwrap() = Some(Duration::from_secs(2));
     let loading = engine.block_on(session.platform.wallet_loads.read());
     let closed = close();
     drop(loading);

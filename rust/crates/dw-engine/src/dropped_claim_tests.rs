@@ -1326,7 +1326,6 @@ fn a_locked_grandchild_vetoes_a_recorded_claim_drop_at_load() {
     )
     .unwrap();
     let dir = session.data_dir().to_path_buf();
-    *session.close_load_wait.lock().unwrap() = Some(LOAD_WAIT);
     drop(session);
     assert!(
         engine
