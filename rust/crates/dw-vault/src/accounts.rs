@@ -141,8 +141,8 @@ mod tests {
         mnemonic::wallet_id_for_seed(&secret.seed, Network::Regtest).unwrap()
     }
 
-    /// A new passphrase set with the wallet's phrase keeps its accounts'
-    /// keys, and still loses another wallet's.
+    /// A new passphrase set with the wallet's phrase keeps the keys of the
+    /// accounts named, and loses another wallet's, named or not.
     #[test]
     fn a_recovery_by_phrase_keeps_the_wallets_accounts() {
         let dir = tempfile::tempdir().unwrap();
@@ -158,12 +158,19 @@ mod tests {
         }
         let stranger = mnemonic::derive_secret(ABANDON.as_bytes(), b"x", false).unwrap();
         v.store_wallet_secret(&id_of(&stranger), &stranger).unwrap();
+        let unnamed = v.account_secret(&id, 2).unwrap();
+        v.store_wallet_secret(&id_of(&unnamed), &unnamed).unwrap();
 
         v.lock();
-        let lost = v
-            .recover_with_mnemonic(&id, ABANDON.as_bytes(), b"", b"new")
+        let mut named: Vec<_> = accounts.iter().map(|(_, id)| *id).collect();
+        named.push(id_of(&stranger));
+        let mut lost = v
+            .recover_with_accounts(&id, ABANDON.as_bytes(), b"", b"new", &named)
             .unwrap();
-        assert_eq!(lost, [id_of(&stranger)]);
+        lost.sort();
+        let mut gone = [id_of(&stranger), id_of(&unnamed)];
+        gone.sort();
+        assert_eq!(lost, gone);
         for (index, account) in accounts {
             let grant = v
                 .authorize(
@@ -178,6 +185,33 @@ mod tests {
                 "{index}"
             );
         }
+    }
+
+    /// Derived from a vault that a recovery replaced since, an account isn't
+    /// stored beside another wallet's keys.
+    #[test]
+    fn an_account_is_stored_only_beside_its_wallets_phrase() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = vault(dir.path());
+        let wallet = mnemonic::derive_secret(ABANDON.as_bytes(), b"", false).unwrap();
+        let other = mnemonic::derive_secret(ABANDON.as_bytes(), b"x", false).unwrap();
+        let (id, other_id) = (id_of(&wallet), id_of(&other));
+        v.store_wallet_secret(&id, &wallet).unwrap();
+        v.store_wallet_secret(&other_id, &other).unwrap();
+        let (one, two) = (
+            v.account_secret(&id, 1).unwrap(),
+            v.account_secret(&id, 2).unwrap(),
+        );
+        v.store_account_secret(&id, &id_of(&one), &one).unwrap();
+
+        v.recover_with_mnemonic(&other_id, ABANDON.as_bytes(), b"x", b"new")
+            .unwrap();
+        assert!(matches!(
+            v.store_account_secret(&id, &id_of(&two), &two),
+            Err(VaultError::NoSecret)
+        ));
+        assert!(!v.has_wallet_secret(&id_of(&two)));
+        assert!(matches!(v.account_ids(&id), Err(VaultError::NoSecret)));
     }
 
     #[test]

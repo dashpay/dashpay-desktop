@@ -418,6 +418,8 @@ pub enum ErrorData {
     /// `wallet` or `shielded_spend_unresolved` from `switch_network`: the
     /// network's close refused itself. Nothing changed.
     NetworkCloseRefused { reason: CloseRefusalReason },
+    /// `account_unfinished`: which account of the wallet, 1 the first after the wallet itself.
+    Account { index: u32 },
     /// `shielded_spend_unresolved` from `remove_wallet`: why the wallet
     /// holds a shielded payment. Nothing was removed.
     ShieldedHold { reason: ShieldedHoldReason },

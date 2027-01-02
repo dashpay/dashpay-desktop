@@ -1122,8 +1122,11 @@ impl NetworkSession {
         state: &ImportedState,
         registered: bool,
     ) -> Result<Option<dw_appdb::PriorRows>, EngineError> {
-        if let Some(of) = state.account {
-            self.store_account_of(id, of).await?;
+        match state.account {
+            Some(of) => self.store_account_of(id, of).await?,
+            // By its own words: not what an addition that ended early left.
+            None if !registered => self.forget_account_of(id).await?,
+            None => {}
         }
         let mut settings = Vec::new();
         if let Some((external, internal)) = state.issued {

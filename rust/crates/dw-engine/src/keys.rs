@@ -796,8 +796,20 @@ impl NetworkSession {
         bip39_passphrase: Zeroizing<Vec<u8>>,
         new_passphrase: Zeroizing<Vec<u8>>,
     ) -> Result<Vec<dw_vault::WalletId>, EngineError> {
+        // One that isn't kept gets its keys back with "Add account".
+        let accounts = self.account_rows(WalletId(wallet)).unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "could not read the accounts whose keys a recovery keeps");
+            Vec::new()
+        });
+        let accounts: Vec<_> = accounts.iter().map(|(_, account)| account.0).collect();
         let recovery = self.replace_vault(move |v| {
-            v.recover_with_mnemonic(&wallet, &mnemonic, &bip39_passphrase, &new_passphrase)
+            v.recover_with_accounts(
+                &wallet,
+                &mnemonic,
+                &bip39_passphrase,
+                &new_passphrase,
+                &accounts,
+            )
         });
         self.changing_passphrase(recovery).await
     }
@@ -834,9 +846,6 @@ impl NetworkSession {
     {
         let this = Arc::clone(self);
         self.on_runtime(async move {
-            // No wallet is added meanwhile: an account derived from a wallet
-            // of the old vault would be stored in the new one.
-            let _lifecycle = this.wallet_lifecycle.hold().await;
             let _auth = this.payment_auth.lock().await;
             let old_id = this.vault().vault_id();
             let asks = match &old_id {
@@ -1196,7 +1205,7 @@ impl NetworkSession {
                 .import_secret_locked(&held, checked, secret, auto_backup, origin, state)
                 .await?;
             if origin != Origin::CreatedHere {
-                this.link_accounts(&held, added.wallet_id).await;
+                this.give_accounts_keys(&held, added.wallet_id).await;
             }
             Ok(added.wallet_id)
         })
@@ -1400,6 +1409,7 @@ impl NetworkSession {
         let held_secret = had_secret;
         let had_secret = {
             let vault = self.vault.clone();
+            let account_of = state.account;
             let fault = match held_secret {
                 true => Ok(()),
                 false => self.import_fault(IMPORT_ROWS),
@@ -1410,7 +1420,14 @@ impl NetworkSession {
                 Ok(()) => tokio::task::spawn_blocking(move || {
                     let stored = match held_secret {
                         true => Err(VaultError::WalletSecretExists),
-                        false => vault.store_wallet_secret(&wallet_id.0, &secret),
+                        // A recovery may have replaced the vault since the
+                        // account was derived from its wallet.
+                        false => match account_of {
+                            Some(of) => {
+                                vault.store_account_secret(&of.wallet_id.0, &wallet_id.0, &secret)
+                            }
+                            None => vault.store_wallet_secret(&wallet_id.0, &secret),
+                        },
                     };
                     match stored {
                         Err(VaultError::WalletSecretExists) => {

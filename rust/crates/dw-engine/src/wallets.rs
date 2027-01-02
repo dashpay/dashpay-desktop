@@ -446,8 +446,16 @@ impl NetworkSession {
     ///
     /// `named`: the accounts the caller told the user of. Any other set than
     /// what is found under the lifecycle lock refuses the removal before
-    /// anything changes (`AccountsChanged`), as does an account that is
-    /// closed or held (`AccountClosed`, `ShieldedSpendHeld`).
+    /// anything changes (`AccountsChanged`; `AccountUnfinished` for one that
+    /// isn't in the list, as its addition was stopped), as does an account
+    /// that is closed or held (`AccountClosed`, `ShieldedSpendHeld`).
+    ///
+    /// Locks, in this order, and no other path takes two wallets' of a kind:
+    /// the session's admission, the lifecycle, every wallet's Shielded calls
+    /// by id, then of one wallet at a time its leases' barrier, its
+    /// discoveries and the vault's. Nothing goes, and the grant isn't
+    /// redeemed, before all the Shielded ones are held: a call under way is
+    /// waited for, and a grant that ran out meanwhile refuses the removal.
     pub async fn remove_wallet_and_accounts(
         self: &Arc<Self>,
         id: WalletId,
@@ -468,20 +476,35 @@ impl NetworkSession {
                     .check_grant(&grant_id, GrantKind::Wipe, Some(&id.0))?;
             }
             let mut wipe = Wipe::new(id, grant_id);
-            let accounts = match this.vault.has_wallet_mnemonic(&id.0) {
-                true => this.accounts_of(id)?,
-                false => Vec::new(),
+            let (accounts, unfinished) = match this.vault.has_wallet_mnemonic(&id.0) {
+                true => (this.accounts_of(id)?, this.unfinished_accounts(id)?),
+                false => Default::default(),
             };
-            let found: BTreeSet<WalletId> = accounts.iter().map(|(_, account)| *account).collect();
-            if found != named.into_iter().collect() {
+            let named: BTreeSet<WalletId> = named.into_iter().collect();
+            if let Some((index, _)) = unfinished.iter().find(|(_, a)| !named.contains(a)) {
+                return Err(EngineError::AccountUnfinished(*index));
+            }
+            let found: BTreeSet<WalletId> = (accounts.iter().chain(&unfinished))
+                .map(|(_, account)| *account)
+                .collect();
+            if found != named {
                 return Err(EngineError::AccountsChanged);
             }
             for (_, account) in &accounts {
                 this.require_wallet(account)
                     .map_err(|_| EngineError::AccountClosed(account.to_string()))?;
             }
+            // Shielded calls under way end first and none starts until the
+            // removal is done, as for Close Wallet: none stores a spend after
+            // the checks below.
+            let all: BTreeSet<WalletId> = found.into_iter().chain([id]).collect();
+            let mut shielded = Vec::new();
+            for id in &all {
+                let lock = crate::platform::shielded_pool::wallet_lock(&this, *id);
+                shielded.push(lock.lock_owned().await);
+            }
             // The wallet's own hold too, before the first account goes.
-            for id in (accounts.iter().map(|(_, account)| *account)).chain([id]) {
+            for id in all {
                 let held = crate::platform::shielded_pool::removal_hold(
                     &this,
                     &live.manager,
@@ -492,6 +515,9 @@ impl NetworkSession {
                     return Err(EngineError::ShieldedSpendHeld(hold));
                 }
             }
+            for (_, account) in unfinished {
+                this.forget_unfinished(&live, account, &mut wipe).await?;
+            }
             for (_, account) in accounts {
                 this.remove_one(&live, account, &mut wipe).await?;
             }
@@ -500,7 +526,37 @@ impl NetworkSession {
         .await
     }
 
-    /// [`Self::remove_wallet`] of one wallet, under the lifecycle lock.
+    /// An account that isn't registered: its keys, and then what its addition
+    /// stored before it was stopped. Keys without a row would be nobody's, a
+    /// row without keys is harmless and goes with the next addition. A paid
+    /// proposal it has is kept, as [`Self::remove_one`] does.
+    async fn forget_unfinished(
+        &self,
+        live: &crate::session::Live,
+        id: WalletId,
+        wipe: &mut Wipe,
+    ) -> Result<(), EngineError> {
+        let (vault, token) = (self.vault.clone(), wipe.token(&self.vault).await?);
+        let (appdb, dir) = (Arc::clone(&live.appdb), self.data_dir().to_path_buf());
+        let storage = |e: dw_appdb::AppDbError| EngineError::Storage(e.to_string());
+        tokio::task::spawn_blocking(move || {
+            let wallet = id.to_string();
+            let proposals = appdb.proposals(Some(&wallet)).map_err(storage)?;
+            if !proposals.is_empty() {
+                let kept: Vec<_> = proposals.iter().map(|p| p.hash).collect();
+                appdb.keep_proposals(&wallet, &kept).map_err(storage)?;
+            }
+            dw_store_upgrade::retire_snapshot_for_wallet_removal(&dir, &id.0)
+                .map_err(|e| EngineError::Storage(e.to_string()))?;
+            vault.wipe_account_secret(&id.0, &token)?;
+            crate::multiwallet::delete_wallet_listing(&appdb, id, None)
+                .map_err(|e| EngineError::Storage(e.to_string()))
+        })
+        .await?
+    }
+
+    /// [`Self::remove_wallet`] of one wallet, under the lifecycle lock and its
+    /// Shielded one.
     async fn remove_one(
         self: &Arc<Self>,
         live: &crate::session::Live,
@@ -508,12 +564,6 @@ impl NetworkSession {
         wipe: &mut Wipe,
     ) -> Result<(), EngineError> {
         let this = self;
-        // A shielded call of the wallet in flight ends first and none
-        // starts until the removal is done, as for Close Wallet: none
-        // stores a spend after the check below.
-        let _shielded = crate::platform::shielded_pool::wallet_lock(this, id)
-            .lock_owned()
-            .await;
         // Q86 Q-PURGE C2: a wallet holding a shielded spend whose result
         // is not known is not removed, as the removal would delete the
         // spend's record and its notes' hold; refused before anything of

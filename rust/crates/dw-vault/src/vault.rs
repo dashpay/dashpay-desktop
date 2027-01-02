@@ -2959,6 +2959,27 @@ impl Vault {
         wallet: &WalletId,
         secret: &WalletSecret,
     ) -> Result<(), VaultError> {
+        self.store_secret(wallet, secret, None)
+    }
+
+    /// [`Self::store_wallet_secret`] for `account`, derived from `wallet`'s
+    /// seed: `NoSecret` when the vault doesn't hold `wallet`'s phrase any more,
+    /// as after a recovery that came between the two.
+    pub fn store_account_secret(
+        &self,
+        wallet: &WalletId,
+        account: &WalletId,
+        secret: &WalletSecret,
+    ) -> Result<(), VaultError> {
+        self.store_secret(account, secret, Some(wallet))
+    }
+
+    fn store_secret(
+        &self,
+        wallet: &WalletId,
+        secret: &WalletSecret,
+        account_of: Option<&WalletId>,
+    ) -> Result<(), VaultError> {
         let dek = self.full_dek()?;
         let seed = encode_seed(secret);
         // A raw seed has no phrase: its wallet stores the seed record only.
@@ -2975,6 +2996,9 @@ impl Vault {
             (record_id(wallet, REC_SEED), Some(&seed[..])),
         ];
         let writer = self.writer();
+        if account_of.is_some_and(|of| !self.has_wallet_mnemonic(of)) {
+            return Err(VaultError::NoSecret);
+        }
         if self.has_any_record(wallet)? && !self.holds_records(&dek, &records)? {
             return Err(VaultError::WalletSecretExists);
         }
@@ -3159,7 +3183,12 @@ impl Vault {
         wallet: &WalletId,
         index: u32,
     ) -> Result<WalletSecret, VaultError> {
-        let seed = self.with_loaded_key(|dek| {
+        let seed = self.seed_with_accounts(wallet)?;
+        account_of_seed(&seed, index)
+    }
+
+    fn seed_with_accounts(&self, wallet: &WalletId) -> Result<Zeroizing<[u8; 64]>, VaultError> {
+        self.with_loaded_key(|dek| {
             let payload = self
                 .read_record(dek, &record_id(wallet, REC_SEED))?
                 .ok_or(VaultError::NoSecret)?;
@@ -3167,8 +3196,7 @@ impl Vault {
                 (_, SeedDerivation::RawSeed) => Err(VaultError::NoSecret),
                 (seed, _) => Ok(seed),
             }
-        })?;
-        account_of_seed(&seed, index)
+        })
     }
 
     /// The wallet ids of `wallet`'s accounts 1 to [`MAX_ACCOUNT_INDEX`], in
@@ -3176,8 +3204,9 @@ impl Vault {
     ///
     /// [`MAX_ACCOUNT_INDEX`]: crate::accounts::MAX_ACCOUNT_INDEX
     pub fn account_ids(&self, wallet: &WalletId) -> Result<Vec<WalletId>, VaultError> {
+        let seed = self.seed_with_accounts(wallet)?;
         (1..=crate::accounts::MAX_ACCOUNT_INDEX)
-            .map(|index| self.id_of_account(&self.account_secret(wallet, index)?))
+            .map(|index| self.id_of_account(&account_of_seed(&seed, index)?))
             .collect()
     }
 
@@ -4176,9 +4205,7 @@ impl Vault {
     ///    the old secrets stay readable with the old passphrase.
     /// 3. Replaces the vault with a new one (new data key and vault id)
     ///    encrypted with `new_passphrase` and holding only this wallet's
-    ///    phrase, BIP39 passphrase and seed, and those of its accounts the
-    ///    current vault holds ([`crate::accounts`]), checked by reading it
-    ///    back.
+    ///    phrase, BIP39 passphrase and seed, checked by reading it back.
     ///
     /// The new vault is unlocked; grants, signers, the throttle and slot B of
     /// the old one are gone. Returns the other wallets whose seeds were in
@@ -4190,6 +4217,20 @@ impl Vault {
         phrase: &[u8],
         bip39_passphrase: &[u8],
         new_passphrase_bytes: &[u8],
+    ) -> Result<Vec<WalletId>, VaultError> {
+        self.recover_with_accounts(wallet, phrase, bip39_passphrase, new_passphrase_bytes, &[])
+    }
+
+    /// [`Self::recover_with_mnemonic`], which also keeps those of `accounts`
+    /// that derive from `wallet` ([`crate::accounts`]) and whose seed the
+    /// current vault holds.
+    pub fn recover_with_accounts(
+        &self,
+        wallet: &WalletId,
+        phrase: &[u8],
+        bip39_passphrase: &[u8],
+        new_passphrase_bytes: &[u8],
+        accounts: &[WalletId],
     ) -> Result<Vec<WalletId>, VaultError> {
         let pw = new_passphrase(new_passphrase_bytes)?;
         let secret = [false, true]
@@ -4212,7 +4253,7 @@ impl Vault {
         let spend_limit_duffs = self.carried_spend_limit(&old);
         let mut others: BTreeSet<WalletId> = (old.records.keys())
             .filter_map(|k| seed_record_wallet(k))
-            .filter(|w| w != wallet)
+            .filter(|w| accounts.contains(w))
             .collect();
         let mut kept = vec![(*wallet, secret)];
         for index in 1..=crate::accounts::MAX_ACCOUNT_INDEX {

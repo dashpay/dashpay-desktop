@@ -88,6 +88,11 @@ pub enum EngineError {
     /// its removal would take along.
     #[error("the wallet's accounts are not the ones that were named")]
     AccountsChanged,
+    /// The keys of this account of the wallet (its number, 1 for the first
+    /// after the wallet itself) are here, but adding it was stopped: adding an
+    /// account ends it, and a removal that names it takes it along.
+    #[error("account {0} of the wallet was not added to the end")]
+    AccountUnfinished(u32),
     /// The call needs this account of the wallet open.
     #[error("account {0} is closed")]
     AccountClosed(String),
@@ -279,6 +284,7 @@ impl EngineError {
             EngineError::AccountsNotSynced => "accounts_not_synced",
             EngineError::AccountLimit => "account_limit",
             EngineError::AccountsChanged => "accounts_changed",
+            EngineError::AccountUnfinished(_) => "account_unfinished",
             EngineError::AccountClosed(_) => "account_closed",
             EngineError::Wallet(_) => "wallet",
             EngineError::Sdk(_) => "sdk",

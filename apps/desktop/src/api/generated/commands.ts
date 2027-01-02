@@ -8086,6 +8086,7 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "accounts_not_synced",
   "account_limit",
   "accounts_changed",
+  "account_unfinished",
   "account_closed",
   "wallet",
   "sdk",

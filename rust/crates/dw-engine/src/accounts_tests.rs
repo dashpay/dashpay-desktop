@@ -104,13 +104,37 @@ impl Fx {
             .collect()
     }
 
-    /// Gives `id` a transaction in `context`.
+    /// Gives `id` a payment in `context`, to its first address.
     fn transaction(&self, id: WalletId, context: TransactionContext) {
+        self.payment_at(id, 0, context);
+    }
+
+    /// Gives `id` a payment in `context`, to its receive address `index`.
+    fn payment_at(&self, id: WalletId, index: u32, context: TransactionContext) {
+        use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+        let s = Arc::clone(&self.s);
+        let found = self.s.on_runtime(async move {
+            let wallet = s.manager()?.get_wallet(&id.0).await.unwrap();
+            // As a file from Dash Core that went so far does.
+            let state = crate::compat::ImportedState {
+                issued: Some((index + 1, 0)),
+                ..Default::default()
+            };
+            s.cover_imported_range(&*s.manager()?, id, &state).await?;
+            let state = crate::wallet_read::info_of(&wallet).await?;
+            let account = &state.core_wallet.accounts.standard_bip44_accounts[&0];
+            let pools = account.managed_account_type().address_pools();
+            Ok(pools[0].address_at_index(index).expect("derived"))
+        });
+        let address = self.engine.block_on(found).unwrap();
         let tx = Transaction {
             version: 2,
             lock_time: 0,
             input: vec![],
-            output: vec![],
+            output: vec![dashcore::TxOut {
+                value: 1,
+                script_pubkey: address.script_pubkey(),
+            }],
             special_transaction_payload: None,
         };
         let entry = crate::history::TxEntry {
@@ -159,7 +183,8 @@ fn info_of(wallet_id: WalletId, index: u32) -> Option<AccountOf> {
     Some(AccountOf { wallet_id, index })
 }
 
-/// The link is written from a derivation only: a backup doesn't carry it.
+/// Only "Add account" makes the link: a backup doesn't carry it, and the
+/// wallet that comes after it makes none.
 #[test]
 fn a_backup_never_says_what_it_is_an_account_of() {
     let fx = Fx::new();
@@ -178,11 +203,7 @@ fn a_backup_never_says_what_it_is_an_account_of() {
     assert_eq!(restored, [account]);
     assert_eq!(other.link(account), None, "a wallet of its own there");
     assert_eq!(other.import(ABANDON).unwrap(), wallet);
-    assert_eq!(
-        other.link(account),
-        Some((wallet, 1)),
-        "until its wallet is"
-    );
+    assert_eq!(other.link(account), None, "also beside its wallet");
 }
 
 #[test]
@@ -451,35 +472,6 @@ fn a_failed_account_removal_keeps_the_wallet() {
     assert!(fx.listed().contains(&wallet));
 }
 
-/// Added by its own words, a wallet is linked when its wallet is there.
-#[test]
-fn a_wallet_added_by_its_own_words_is_linked_to_its_wallet() {
-    let fx = Fx::new();
-    let wallet = fx.import(ABANDON).unwrap();
-    let words = fx.phrase_at(wallet, 2);
-    let account = fx.import(&words).unwrap();
-    assert_eq!(fx.link(account), Some((wallet, 2)));
-    assert_eq!(fx.add(wallet).unwrap(), fx.id_at(wallet, 1));
-    assert_eq!(fx.add(wallet).unwrap(), fx.id_at(wallet, 3));
-}
-
-/// The wallet's phrase would not bring back the accounts of its account, so
-/// that one stays a wallet of its own.
-#[test]
-fn a_wallet_with_accounts_of_its_own_is_never_made_an_account() {
-    let source = Fx::new();
-    let wallet = source.import(ABANDON).unwrap();
-    let words = source.phrase_at(wallet, 1);
-
-    let fx = Fx::new();
-    let account = fx.import(&words).unwrap();
-    let below = fx.add(account).unwrap();
-    assert_eq!(fx.import(ABANDON).unwrap(), wallet);
-    assert_eq!(fx.link(account), None);
-    assert_eq!(fx.link(below), Some((account, 1)));
-    assert_eq!(fx.add(wallet).unwrap(), fx.id_at(wallet, 2), "1 is taken");
-}
-
 /// A new passphrase set with another wallet's phrase leaves a wallet and its
 /// accounts without keys; the wallet's phrase brings all of them back.
 #[test]
@@ -520,31 +512,6 @@ fn a_closed_account_without_keys_keeps_no_other_from_theirs() {
     assert!(fx.s.vault().has_wallet_secret(&first.0));
 }
 
-/// "Add account" gives one that is here its keys back, and doesn't make it an
-/// account when the wallet's phrase would not bring back all of it.
-#[test]
-fn an_account_with_accounts_of_its_own_gets_its_keys_back_unlinked() {
-    let source = Fx::new();
-    let parent = source.import(ABANDON).unwrap();
-    let words = source.phrase_at(parent, 1);
-
-    let fx = Fx::new();
-    let account = fx.import(&words).unwrap();
-    fx.add(account).unwrap();
-    let wallet = fx.import(ABANDON).unwrap();
-    let other = fx.import(LEGAL).unwrap();
-    assert_eq!(fx.link(account), None);
-    (fx.engine.block_on(fx.s.unload_wallet(account))).unwrap();
-    assert_eq!(fx.recover(other, LEGAL).len(), 3);
-    assert_eq!(fx.import(ABANDON).unwrap(), wallet);
-    (fx.engine.block_on(fx.s.load_wallet(account))).unwrap();
-    assert!(!fx.s.vault().has_wallet_secret(&account.0));
-
-    assert_eq!(fx.add(wallet).unwrap(), account);
-    assert!(fx.s.vault().has_wallet_secret(&account.0));
-    assert_eq!(fx.link(account), None);
-}
-
 /// A new passphrase set with the wallet's own phrase keeps its accounts.
 #[test]
 fn a_recovery_with_the_wallets_phrase_keeps_its_accounts() {
@@ -557,29 +524,6 @@ fn a_recovery_with_the_wallets_phrase_keeps_its_accounts() {
         .unwrap();
     assert!(lost.is_empty());
     assert!(!fx.s.wallet_info(&account).unwrap().watch_only);
-}
-
-/// A recovery waits for an account being added, and an account added after it
-/// needs the wallet's phrase in the new vault: none is ever stored beside
-/// another wallet's keys with its own wallet's gone.
-#[test]
-fn a_recovery_and_an_added_account_take_turns() {
-    let fx = Fx::new();
-    let wallet = fx.import(ABANDON).unwrap();
-    let other = fx.import(LEGAL).unwrap();
-    let words = |w: &str| Zeroizing::new(w.as_bytes().to_vec());
-    let held = fx.engine.block_on(fx.s.wallet_lifecycle.hold());
-    let s = Arc::clone(&fx.s);
-    let recovery = fx.s.rt.spawn(async move {
-        s.recover_vault(other.0, words(LEGAL), words(""), words("new"))
-            .await
-    });
-    kill9::eventually("the recovery waits", || fx.s.wallet_lifecycle.waiting() > 0);
-    assert!(fx.s.vault().has_wallet_mnemonic(&wallet.0));
-    drop(held);
-    let lost = fx.engine.block_on(recovery).unwrap().unwrap();
-    assert_eq!(lost, [wallet.0]);
-    assert!(matches!(fx.add(wallet), Err(EngineError::NoAccounts)));
 }
 
 /// Only an account's own number is its default name: a wallet the user called
@@ -646,4 +590,127 @@ fn an_account_is_scanned_from_when_accounts_began() {
         ))
         .unwrap();
     assert_eq!(birth(fx.add(undated).unwrap()), Some(0), "never from now");
+}
+
+/// Added by its own words, a wallet stays one of its own, whatever wallet they
+/// derive from and whichever came first; its number is taken. Removed, the
+/// wallet's "Add account" brings it as an account.
+#[test]
+fn a_wallet_added_by_its_own_words_stays_one() {
+    let source = Fx::new();
+    let parent = source.import(ABANDON).unwrap();
+    let (first, second) = (source.phrase_at(parent, 1), source.phrase_at(parent, 2));
+
+    let fx = Fx::new();
+    let before = fx.import(&first).unwrap();
+    let wallet = fx.import(ABANDON).unwrap();
+    let after = fx.import(&second).unwrap();
+    assert_eq!((fx.link(before), fx.link(after)), (None, None));
+    assert_eq!(fx.add(wallet).unwrap(), fx.id_at(wallet, 3));
+    fx.remove(before).unwrap();
+    assert_eq!(fx.add(wallet).unwrap(), before);
+    assert_eq!(fx.link(before), Some((wallet, 1)));
+
+    // Nor does what an addition that failed left link it.
+    let of = AccountOf {
+        wallet_id: wallet,
+        index: 4,
+    };
+    let fourth = fx.id_at(wallet, 4);
+    fx.engine
+        .block_on(fx.s.store_account_of(fourth, of))
+        .unwrap();
+    assert_eq!(fx.import(&fx.phrase_at(wallet, 4)).unwrap(), fourth);
+    assert_eq!(fx.link(fourth), None);
+}
+
+/// "Forgot passphrase" with the wallet's phrase keeps the accounts added here;
+/// one that came by its own words is another wallet, and loses its keys.
+#[test]
+fn a_recovery_keeps_only_the_accounts_added_here() {
+    let fx = Fx::new();
+    let wallet = fx.import(ABANDON).unwrap();
+    let words = fx.phrase_at(wallet, 2);
+    let separate = fx.import(&words).unwrap();
+    let account = fx.add(wallet).unwrap();
+    assert_eq!(fx.recover(wallet, ABANDON), [separate.0]);
+    assert!(fx.s.vault().has_wallet_secret(&account.0));
+    assert!(!fx.s.vault().has_wallet_secret(&separate.0));
+}
+
+/// A wallet that came by its own words gets its own accounts' keys back with
+/// them, also beside the wallet it derives from.
+#[test]
+fn a_separate_wallets_own_accounts_get_their_keys_back() {
+    let fx = Fx::new();
+    let wallet = fx.import(ABANDON).unwrap();
+    let words = fx.phrase_at(wallet, 1);
+    let separate = fx.import(&words).unwrap();
+    let below = fx.add(separate).unwrap();
+    let other = fx.import(LEGAL).unwrap();
+    assert_eq!(fx.recover(other, LEGAL).len(), 3);
+    assert_eq!(fx.import(ABANDON).unwrap(), wallet);
+    assert!(!fx.s.vault().has_wallet_secret(&below.0));
+    assert_eq!(fx.import(&words).unwrap(), separate);
+    assert!(fx.s.vault().has_wallet_secret(&below.0));
+    assert_eq!(fx.link(below), Some((separate, 1)));
+}
+
+/// What is used past a gap that stops a restore is no evidence: everything
+/// "Add account" offered on the first device is reached on the second.
+#[test]
+fn use_past_a_restores_reach_lets_nothing_more_be_added() {
+    let fx = Fx::new();
+    let wallet = fx.import(ABANDON).unwrap();
+    let words = fx.phrase_at(wallet, 6);
+    let far = fx.import(&words).unwrap();
+    fx.transaction(far, chain_locked());
+    let first = fx.add(wallet).unwrap();
+    fx.transaction(first, chain_locked());
+    let mut offered = vec![first];
+    offered.extend((0..3).map(|_| fx.add(wallet).unwrap()));
+    assert!(matches!(
+        fx.add(wallet),
+        Err(EngineError::AccountsNotSynced)
+    ));
+
+    let second = Fx::new();
+    assert_eq!(second.import(ABANDON).unwrap(), wallet);
+    for account in offered {
+        assert_eq!(second.add(wallet).unwrap(), account);
+        if account == first {
+            second.transaction(account, chain_locked());
+        }
+    }
+}
+
+/// Only a payment to an address that a restore watches from the start counts:
+/// one that a raised lookahead reached isn't found again.
+#[test]
+fn a_payment_past_a_restores_addresses_is_no_evidence() {
+    let fx = Fx::new();
+    let wallet = fx.import(ABANDON).unwrap();
+    let accounts: Vec<_> = (0..3).map(|_| fx.add(wallet).unwrap()).collect();
+    let gap = crate::keys::CORE_COMPAT_LOOKAHEAD;
+    fx.payment_at(accounts[0], gap, chain_locked());
+    assert!(matches!(
+        fx.add(wallet),
+        Err(EngineError::AccountsNotSynced)
+    ));
+    fx.payment_at(accounts[0], gap - 1, chain_locked());
+    assert_eq!(fx.add(wallet).unwrap(), fx.id_at(wallet, 4));
+}
+
+/// A recovery doesn't wait for the lock that adding a wallet holds, which
+/// would stall a network switch. An account whose wallet's phrase went with
+/// it isn't stored.
+#[test]
+fn a_recovery_waits_for_no_wallet_being_added() {
+    let fx = Fx::new();
+    let wallet = fx.import(ABANDON).unwrap();
+    let other = fx.import(LEGAL).unwrap();
+    let adding = fx.engine.block_on(fx.s.wallet_lifecycle.hold());
+    assert_eq!(fx.recover(other, LEGAL), [wallet.0]);
+    drop(adding);
+    assert!(matches!(fx.add(wallet), Err(EngineError::NoAccounts)));
 }

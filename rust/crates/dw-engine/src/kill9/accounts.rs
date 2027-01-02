@@ -36,19 +36,28 @@ fn wallet(engine: &Engine, session: &Arc<NetworkSession>) -> WalletId {
 }
 
 fn remove(engine: &Engine, session: &Arc<NetworkSession>, id: WalletId) -> Result<(), EngineError> {
-    let wipe = session
-        .vault()
+    let named = (session.wallet_infos().unwrap().iter())
+        .filter(|w| w.account.is_some_and(|of| of.wallet_id == id))
+        .map(|w| w.wallet_id)
+        .collect();
+    remove_naming(engine, session, id, named)
+}
+
+/// [`remove`], naming `accounts`.
+fn remove_naming(
+    engine: &Engine,
+    session: &Arc<NetworkSession>,
+    id: WalletId,
+    accounts: Vec<WalletId>,
+) -> Result<(), EngineError> {
+    let wipe = (session.vault())
         .authorize(
             GrantPurpose::Wipe,
             Some(&id.0),
             Credential::Passphrase(PASS),
         )
         .unwrap();
-    let named = (session.wallet_infos().unwrap().iter())
-        .filter(|w| w.account.is_some_and(|of| of.wallet_id == id))
-        .map(|w| w.wallet_id)
-        .collect();
-    engine.block_on(session.remove_wallet_and_accounts(id, wipe.id, named))
+    engine.block_on(session.remove_wallet_and_accounts(id, wipe.id, accounts))
 }
 
 /// The wallets listed, by account number (the wallet itself is 0).
@@ -213,4 +222,25 @@ fn kill9_account_add_killed_after_its_seed() {
 #[ignore = "H-03 kill -9 matrix (nightly)"]
 fn kill9_account_add_killed_after_registering() {
     add_killed_at(IMPORT_REGISTER);
+}
+
+/// Killed between the two, its keys are in the vault and it isn't in the list:
+/// its wallet goes only when it is named, and then nothing of either is left.
+#[test]
+#[ignore = "H-03 kill -9 matrix (nightly)"]
+fn kill9_account_add_killed_after_its_seed_then_its_wallet_removed() {
+    let (dir, _) = kill9::killed_at(ADD_CHILD, ADD_ROW, IMPORT_SECRET);
+    let (engine, session) = reopen(dir.path());
+    let id = session.wallet_infos().unwrap()[0].wallet_id;
+    let account = WalletId(session.vault().account_ids(&id.0).unwrap()[0]);
+    assert!(matches!(
+        remove(&engine, &session, id),
+        Err(EngineError::AccountUnfinished(1))
+    ));
+    assert_eq!(listed(&session), [(0, id)]);
+    assert!(session.vault().has_wallet_secret(&account.0));
+    remove_naming(&engine, &session, id, vec![account]).unwrap();
+    assert_eq!(listed(&session), []);
+    assert!(session.vault().status().wallets_with_secrets.is_empty());
+    assert_eq!(session.account_rows(id).unwrap(), []);
 }

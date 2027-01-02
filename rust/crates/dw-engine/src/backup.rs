@@ -1005,7 +1005,7 @@ impl NetworkSession {
             self.schedule_automatic_backup(id, false);
         }
         for restored in &done {
-            self.link_accounts(&held, restored.id).await;
+            self.give_accounts_keys(&held, restored.id).await;
         }
         Ok(done.into_iter().map(|r| r.id).collect())
     }

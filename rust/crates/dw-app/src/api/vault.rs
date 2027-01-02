@@ -55,7 +55,15 @@ pub(crate) const EXCLUDED: &[(&str, &str)] = &[
     ),
     (
         "Vault::account_ids",
-        "internal: the engine finds a wallet's accounts among the wallets here with it",
+        "internal: the engine finds the number of a wallet's next account with it",
+    ),
+    (
+        "Vault::store_account_secret",
+        "internal: `NetworkSession::add_account` stores the seed it derived with it",
+    ),
+    (
+        "Vault::recover_with_accounts",
+        "internal: `NetworkSession::recover_vault` keeps the keys of the wallet's accounts with it",
     ),
     (
         "Vault::wipe_account_secret",
@@ -1024,11 +1032,14 @@ async fn new_vault_phrase_backups(state: &AppState, session: &NetworkSession) ->
         .map_err(|e| EngineError::Storage(e).into())
 }
 
-/// The facts in force. An account has its wallet's: that wallet's phrase is what restores it, so what
-/// is stored for the account itself says nothing.
+/// The facts in force. An account is backed up when its own words were checked, or when its wallet is,
+/// whose phrase restores it. Its words say nothing about the wallet.
 fn phrase_facts(session: &NetworkSession) -> Result<crate::phrase_backup::Facts, String> {
     let mut facts = crate::phrase_backup::read(session.data_dir())?;
     for (account, wallet) in session.account_wallets().map_err(|e| e.to_string())? {
+        if facts.wallets.get(&account.to_string()) == Some(&PhraseBackup::Verified) {
+            continue;
+        }
         match facts.of(&wallet.to_string()) {
             Some(state) => facts.wallets.insert(account.to_string(), state),
             None => facts.wallets.remove(&account.to_string()),

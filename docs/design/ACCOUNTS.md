@@ -51,22 +51,18 @@ account (not one backup).
 | `settings_kv`, the account's local scope, `account.used` | `1`: it had evidence of use (§4) when it was closed |
 | `settings_kv`, the wallet's local scope, `account.birth_edited` | `1`: the user changed its birth height (§4) |
 
-A local scope is never in a backup. **The link is only ever derived, never read from a file:** `account.of` is written
-when this device has derived the account's id from the wallet's seed and found them equal, and at no other time. A
-backup that says "I am account 1 of that wallet" has nowhere to say it.
+A local scope is never in a backup. **The link is only made by "Add account"**, with the id this device just derived from
+the wallet's seed, and it is stored before the account is in the list: a stop in between leaves no account that looks
+like a wallet of its own.
 
-**Linking** runs whenever a wallet is added or gets its keys: an import, a restore, adding an account. ("Forgot
-passphrase" keeps the links there are, with the keys of the wallet's accounts; it makes none.) The
-ids of accounts 1 to 20 are derived for the wallet that came, and for each phrase wallet already there, and compared
-with the wallets registered:
+An account entered by its own 12 words, or restored from a backup of its own, stays a wallet of its own: its own phrase,
+its own backup status, its number taken. Nothing links it to the wallet it derives from, as nobody checked that the
+wallet's phrase brings all of it back: its history may not be read yet, it may have older payments, accounts of its own, or
+a number that a restore doesn't reach. Removing it and "Add account" nests it.
 
-- a match gets its `account.of`, so an account restored before its wallet nests once the wallet is there, and one added
-  by its own 12 words does too;
-- **not** one that the wallet's phrase would not bring back whole: one with accounts of its own, or with a transaction
-  from before `ACCOUNTS_FROM` (§4). It stays a wallet of its own, with its own phrase, and its number is taken;
-- one that fails, such as a closed account without keys, keeps none of the others from theirs;
-- a match without keys gets them, so the accounts of a wallet that lost its keys to another wallet's recovery can pay
-  again once the wallet's phrase is entered.
+When a wallet's phrase is entered again, or it is restored, its accounts that are here without their keys get them back. One
+that fails, as a closed one does, keeps none of the others from theirs. "Forgot passphrase" with the wallet's phrase keeps
+the keys of the accounts that have a row, and of no other wallet.
 
 Otherwise:
 
@@ -77,15 +73,19 @@ Otherwise:
 
 ## 4. Adding an account
 
-- **Which number:** the lowest one not registered here, or registered without its keys. So an account that was removed
-  comes back at its number, with its history.
+- **Which number:** the lowest one that isn't here, or whose account lost its keys. So an account that was removed comes
+  back at its number, with its history.
 - **How far:** at most three past the highest account with **permanent evidence** of use (`ACCOUNT_GAP`), so that
   adding them one by one after a restore reaches every account. Evidence is only what a restore's own sync finds again,
   whatever happened since:
-  - a transaction in a ChainLocked block from `ACCOUNTS_FROM` on: the restore scans those blocks;
+  - a payment in a ChainLocked block from `ACCOUNTS_FROM` on, to one of the first 1,000 receive or change addresses: the
+    restore scans those blocks for those addresses. One that only a raised lookahead or a Dash Core file reached is none;
   - an identity at an index the restore's search reaches from 0 (`takeover.rs`, `restorable`), one taken over included:
     it gets the key of slot 0 that the search asks for. Platform keeps the lookup by a key's hash also once the key is
     disabled.
+
+  It is counted from number 1 up and stops at the first gap of three: what is used past it, as by a wallet entered by its
+  own words, a restore would not get to.
 
   Nothing else is: an unconfirmed payment can vanish, a Platform balance can be spent without a trace we could prove, and
   that a restore's first pass marks a Shielded note that was spent before it isn't shown.
@@ -138,22 +138,27 @@ made on another one; "Add account" there brings it, with its history.
 - **A wallet with accounts:** one question that names every account with its balance. The caller hands over the accounts
   it named, and the engine refuses (`AccountsChanged`), before anything changes, unless they are exactly the ones it
   finds under the lifecycle lock: nobody's keys go unnamed, not by a screen that doesn't know accounts, nor an account
-  that appeared while the question was open. Everything else that can refuse a removal is checked for all of them next,
-  a hold on the wallet itself included. One `Wipe` grant for the wallet covers its accounts: the vault derives each
+  that appeared while the question was open. An account whose addition was stopped after its keys were stored isn't in the
+  list; it counts as well (`AccountUnfinished`, with its number). "Add account" ends the addition, and a caller that
+  names it has it removed with the rest. Everything else that can refuse a removal is checked for all of them next,
+  a hold on the wallet itself included, once no Shielded call of any of them runs: one under way is waited for, and a
+  grant that runs out meanwhile refuses the removal. One `Wipe` grant for the wallet covers its accounts: the vault derives each
   account's id from the wallet's seed before it accepts that. Accounts go first, the wallet last, so that a stop in
   between leaves the wallet, and with it the phrase, in place; removing it again goes on. What the app keeps of an
   account (WalletConnect sessions, the backup record) goes with each one that is gone, also when the rest failed.
-- **Delete All** removes a wallet after its accounts, whatever their order in the list.
+- **Delete All** removes a wallet after its accounts, whatever their order in the list. It stops at a wallet with an
+  unfinished account.
 
 ## 7. Recovery and backups
 
-- **Forgot passphrase, with the phrase:** the new vault keeps the wallet's keys and those of every account of it that
-  the old one held, in the same write.
+- **Forgot passphrase, with the phrase:** the new vault keeps the wallet's keys and those of every account added to it
+  that the old one held, in the same write.
 - **`.dwbackup`:** one file per account, as per wallet. Nothing in it, sealed or plain, names another account.
 - **Show recovery phrase** in an account shows its wallet's phrase and says that it restores every account of the wallet
   in this app.
-- **Backed up** is the wallet's: an account with an `account.of` has the state of its wallet. Nothing is stored for
-  the account itself, which an older build reads as not backed up.
+- **Backed up** is an account when its wallet is, or when its own 12 words were checked, which restore it too. Never the
+  other way round: its words say nothing about the wallet. Nothing is stored for the account when it is added, which an
+  older build reads as not backed up.
 - **Other wallets** given the phrase, the DashPay phone apps included, show the first account only. The app says so
   where an account is added.
 

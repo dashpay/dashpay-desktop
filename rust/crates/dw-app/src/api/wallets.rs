@@ -742,14 +742,13 @@ commands! {
             Some(left) => !left.iter().any(|w| w.wallet_id == id),
             None => result.is_ok(),
         };
-        for id in ids {
-            if gone(id) {
-                state.walletconnect.wallet_removed(&session, id).await;
-                let limit = state.device.pin_limit().await;
-                if let Err(e) = phrase_backup::forget(session.data_dir(), &id.to_string(), &limit) {
-                    tracing::warn!(error = %e, "the removed wallet's phrase backup record stays");
-                }
+        for id in ids.into_iter().filter(|id| gone(*id)) {
+            state.walletconnect.wallet_removed(&session, id).await;
+            let limit = state.device.pin_limit().await;
+            if let Err(e) = phrase_backup::forget(session.data_dir(), &id.to_string(), &limit) {
+                tracing::warn!(error = %e, "the removed wallet's phrase backup record stays");
             }
+            drop(limit);
             state.gift_cards.forget_wallet(session.network(), id).await;
         }
         result?;
