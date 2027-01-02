@@ -1,4 +1,6 @@
 import { expect, test, type Page } from "./base";
+import { IDENTITY } from "../../src/fixture/dashpay";
+import { LANGS } from "../languageFit";
 import { openPhone, settle } from "./phone";
 import { sendFromDash } from "../helpers";
 
@@ -282,10 +284,11 @@ test("at the PIN step the review closes by its ×, the scrim and system back; Se
 
 /** A payment's review on a PIN wallet without biometrics, at text size 1.3, with these coins: the mixed-coin
  * payment's (one 0.5 coin and twelve fully mixed ones), paid from mixed coins, gives the longest review. */
-async function longReview(page: Page, width: number, height: number, insets: string, system: "ios" | "android", how: { mixed?: boolean; payees?: string[]; amount?: string; payeeAmount?: string; scale?: string }) {
+async function longReview(page: Page, width: number, height: number, insets: string, system: "ios" | "android", how: { mixed?: boolean; payees?: string[]; amount?: string; payeeAmount?: string; scale?: string; username?: string; lang?: string }) {
   await page.setViewportSize({ width, height });
   await page.addInitScript(watchPad, safeArea(insets));
-  await openPhone(page, "funded", "light", `&unlock=pin-nobio${insets}&textScale=${how.scale ?? "1.3"}`, system);
+  await openPhone(page, how.username ? "dashpay-registered" : "funded", "light", `&unlock=pin-nobio${insets}&textScale=${how.scale ?? "1.3"}${how.lang ? `&lang=${how.lang}` : ""}`, system);
+  if (how.username) await page.evaluate(([id, username]) => void (window.__dwFixture!.world.dashpay.directory.find((d) => d.identity === id)!.username = username), [IDENTITY.mallory, how.username] as const);
   if (how.mixed) {
     await page.evaluate(`(() => {
       const f = window.__dwFixture;
@@ -306,7 +309,7 @@ async function longReview(page: Page, width: number, height: number, insets: str
   }
   await page.getByTestId("tab-money").tap();
   await page.getByTestId("money-send").tap();
-  await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+  await page.getByTestId("pay-address").fill(how.username ? `dashpay://user?id=${IDENTITY.mallory}&username=${how.username}` : "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
   await page.getByTestId("compact-title").tap();
   await sendFromDash(page);
   await page.getByTestId("pay-amount").tap().catch(() => undefined);
@@ -364,6 +367,72 @@ for (const [width, height, insets] of [[360, 640, "&safeTop=24&safeBottom=16"], 
     expect(frames.length, "frames with the pad").toBeGreaterThan(0);
     expect(frames.filter((f) => !f.whole || !f.facts).length, `frames without every key, who is paid and Total whole (scrolls ${frames.map((f) => f.scroll).join(",")})`).toBe(0);
     expect([...new Set(frames.flatMap((f) => f.cut))], `nothing cut where the review scrolls under its facts (scrolls ${[...new Set(frames.map((f) => f.scroll))].join(",")})`).toEqual([]);
+  });
+
+// A username paid at a public address: the review says so under their name, longest in French and for the longest name.
+for (const [width, height, insets] of SIZES)
+  for (const [name, username, lang] of [["a username", "mallory", "en"], ["the longest username, in French", "w".repeat(63), "fr"]] as const)
+    test(`${name} paid at a public address on a ${width} × ${height} phone at text size 1.3: Total and every key whole when the pad takes a digit`, async ({ page }, info) => {
+      await longReview(page, width, height, insets, os(info.project.name), { username, lang });
+      await expect(page.getByTestId("review-public-recipient")).toContainText(`@${username}`);
+      const body = page.getByTestId("pay-confirm-credential").locator("xpath=ancestor::div[contains(@class,'sheet-body')]");
+      await body.evaluate((b) => b.scrollTo({ top: b.scrollHeight }));
+      await page.waitForTimeout(400);
+      expect(await seen(page, ["pay-confirm-fee", "pay-confirm-total"])).toEqual({ "pay-confirm-fee": true, "pay-confirm-total": true });
+      expect(await ALL_KEYS(page, safeArea(insets)), "keys not whole or covered").toEqual([]);
+      const frames = await padFrames(page);
+      expect(frames.length, "frames with the pad").toBeGreaterThan(0);
+      expect(frames.filter((f) => f.someKey && !f.money).length, "frames with a key showing and Total or the fee not whole").toBe(0);
+    });
+
+// The same with the warning on the fees, which stands under the fee. Where the card then leaves no room for the pad, the
+// review opens at its top instead, the pad a scroll away.
+for (const [width, height, insets] of SIZES)
+  for (const scale of ["1", "1.3"])
+    for (const username of ["mallory", undefined])
+      test(`${username ? "a username paid at a public address" : "an address"} with a warning on the fees on a ${width} × ${height} phone at text size ${scale}: the facts and the warning in view at opening, the amount and the pad a scroll away at most`, async ({ page }, info) => {
+        await longReview(page, width, height, insets, os(info.project.name), { username, amount: "0.0007", scale });
+        const warning = page.getByTestId("pay-confirm-fee-warning");
+        await expect(warning).toHaveCount(1);
+        await expect(page.getByTestId("pay-confirm-fee").locator("dd")).toHaveText(/tDASH.*Fees are \d+% of this amount\.$/);
+        const facts = ["pay-confirm-total", "pay-confirm-fee", "pay-confirm-fee-warning", ...(username ? ["review-public-recipient"] : [])];
+        expect(await seen(page, facts)).toEqual(Object.fromEntries(facts.map((id) => [id, true])));
+        const opensAtPad = (await ALL_KEYS(page, safeArea(insets))).length === 0;
+        // Only a username's review on a narrow phone at the larger text has no room for both.
+        if (scale === "1" || width > 360 || !username) expect(opensAtPad, "keys not whole or covered").toBe(true);
+        else if (!opensAtPad) expect(await seen(page, ["pay-confirm-amount"])).toEqual({ "pay-confirm-amount": true });
+        const body = page.getByTestId("pay-confirm-credential").locator("xpath=ancestor::div[contains(@class,'sheet-body')]");
+        // A finger scrolls it: a scroll nobody touched is taken back while the sheet settles.
+        await body.evaluate((b) => {
+          b.dispatchEvent(new Event("touchstart"));
+          b.scrollTo({ top: 0 });
+        });
+        await page.waitForTimeout(1_000);
+        expect(await seen(page, ["pay-confirm-amount"])).toEqual({ "pay-confirm-amount": true });
+        await body.evaluate((b) => b.scrollTo({ top: b.scrollHeight }));
+        await page.waitForTimeout(400);
+        expect(await ALL_KEYS(page, safeArea(insets)), "keys not whole or covered").toEqual([]);
+        expect(await seen(page, ["pay-confirm-total", "pay-confirm-fee"])).toEqual({ "pay-confirm-total": true, "pay-confirm-fee": true });
+      });
+
+for (const [name, amount] of [["their share", "0.0007"], ["most of the payment", "0.0003"]] as const)
+  test(`the warning on the fees (${name}) is whole in every language at the largest text size on a 320 px phone`, async ({ page }, info) => {
+    test.slow();
+    await longReview(page, 320, 640, "&safeTop=24&safeBottom=16", os(info.project.name), { amount, scale: "1.5" });
+    for (const lang of ["en", ...LANGS]) {
+      await page.evaluate((tag) => window.__dwFixture!.setLanguage(tag), lang);
+      await expect(page.locator("html")).toHaveAttribute("lang", lang);
+      await settle(page);
+      const cut = await page.getByTestId("pay-confirm-fee-warning").evaluate((warning) => {
+        const card = warning.closest(".detail-list")!.getBoundingClientRect();
+        const words = document.createRange();
+        words.selectNodeContents(warning);
+        const box = warning.getBoundingClientRect();
+        const over = [...words.getClientRects()].filter((r) => r.left < box.left - 0.5 || r.right > box.right + 0.5 || r.top < box.top - 0.5 || r.bottom > box.bottom + 0.5);
+        return { text: warning.textContent !== "", outside: box.left < card.left || box.right > card.right, over: over.length, clipped: warning.scrollWidth > warning.clientWidth + 1 };
+      });
+      expect(cut, lang).toEqual({ text: true, outside: false, over: 0, clipped: false });
+    }
   });
 
 // What lies above the pad growing after the sheet settled (a note whose figures arrive late): the pad is fitted
