@@ -87,6 +87,8 @@ export interface FromInputs {
   shieldedMost?: number | null;
   /** What of Home's Dash figure `coreDuffs` leaves out, in words (format/spendable.ts `coreGapText`). */
   coreGap?: string | null;
+  /** What is held is among those words: a phone gives them a second line where they need one. */
+  coreHolds?: boolean;
   /** What is in CoinJoin ("2.22 in CoinJoin"), said apart from `coreGap` on a phone, beside its action. */
   coreGapCoinJoin?: string | null;
   /** The source chosen now: Mixed stays listed while it is the choice, even with nothing to spend. */
@@ -200,7 +202,7 @@ export function fromRows(i: FromInputs): FromRow[] {
     ? t("pay.contact.from.mixedAvailable", { amount: i.amount(i.mixedAvailable) })
     : undefined;
   return [
-    { source: "core", label: LABEL.core, balance: shown(i.coreDuffs), duffs: i.coreDuffs, reason: coreReason, ...(i.coreGap && { detail: i.coreGap }), ...(i.coreGapCoinJoin && { freeable: i.coreGapCoinJoin }), next: coreRoute.next },
+    { source: "core", label: LABEL.core, balance: shown(i.coreDuffs), duffs: i.coreDuffs, reason: coreReason, ...(i.coreGap && { detail: i.coreGap, ...(i.coreHolds && { wraps: true }) }), ...(i.coreGapCoinJoin && { freeable: i.coreGapCoinJoin }), next: coreRoute.next },
     ...(mixedListed(i) ? [{ source: "mixed" as const, label: LABEL.mixed, balance: shown(i.mixedDuffs), duffs: i.mixedAvailable, reason: mixedReason, detail: mixedDetail, next: mixedRoute.next }] : []),
     pool("shielded", i.shielded),
     pool("platform", i.platform),

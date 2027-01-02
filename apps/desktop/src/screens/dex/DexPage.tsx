@@ -40,6 +40,7 @@ import { useFiat, useRates } from "../../fiat/rates";
 import { duffsToMinor, formatMinor } from "../../format/fiat";
 import { display, useDisplay } from "../../format/display";
 import { pendingShortfall } from "../../format/spendable";
+import { useCoreHeld } from "../../payments/coreGap";
 import { t as tNow, useT, type Translate } from "../../i18n";
 import { Page } from "../Routes";
 import { ConfirmSheet } from "../pay/ConfirmSheet";
@@ -1150,6 +1151,7 @@ export function SellFlow({
   const joined = prefillBanner?.maxBudget == null;
   const funds = usePayFunds(walletId, choice, spendable, !wallet.watchOnly, joined);
   const pending = usePaymentPending(walletId).confirming;
+  const coreHeld = useCoreHeld(walletId);
   const [unit, setUnit] = useState<ExternalUnit>(prefillBanner?.externalAmount ? "asset" : "dash");
   const exactOutput = unit === "asset";
   const switcher = useDenominationSwitch();
@@ -1176,7 +1178,7 @@ export function SellFlow({
   // Typed and parsed in DASH to the duff (`dash`); the captions under the field in the short form.
   const decimalDigits = useUi((s) => s.prefs.decimalDigits);
   const caption = useMemo(() => display({ unit: "dash", decimalDigits }, network), [decimalDigits, network]);
-  const units = useExternalUnits({ unit, shown: dash, caption, pricing, assetReady, available: funds.available, pending, discreet, catalogPending, isMainnet: true });
+  const units = useExternalUnits({ unit, shown: dash, caption, pricing, assetReady, available: funds.available, pending, held: funds.choice === "shielded" ? 0 : coreHeld, discreet, catalogPending, isMainnet: true });
   /** A balance as From shows it: nothing while balances are hidden. */
   const held = (balance: number) => (discreet ? null : shown.briefWithUnit(balance));
   const duffs = exactOutput ? null : dashStringToDuffs(amountText);

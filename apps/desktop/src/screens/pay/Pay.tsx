@@ -46,7 +46,7 @@ import { BalancePaySheet, FromStep, SendAmount, UseAny, useBalancePay } from "./
 import { HeldPlatformSend, PayFromPlatform, platformSendMayLand } from "./PayFromPlatform";
 import { ShieldedMemo, useShieldedPay } from "./PayFromShielded";
 import { fundsRefusal, fundsRows, paidByText, paidParts, payerNames, useChosenFunds, usePayFunds, type FundsChoice, type PaidFrom } from "./payFunds";
-import { directWay, forItsBalance, mostOf, mostText, payerOf, shieldPaymentMax, useShieldedPays, type SendChoice } from "./sendFunds";
+import { directWay, forItsBalance, heldShort, mostOf, mostText, payerOf, shieldPaymentMax, useShieldedPays, type SendChoice } from "./sendFunds";
 import { CHECK_LIMIT_MS, comesWait, ShieldedComes, shieldedWaitWords, useLongWait, useShieldedComing } from "./shieldedComes";
 import { PRESS_WAITS_MS, useSteady } from "./steadyReview";
 import { paymentShortfall, type FundedEstimate } from "../giftCards/funding";
@@ -61,7 +61,7 @@ import { useNameStillTheirs, useReviewedPayee } from "./payeeName";
 import { amountLineOf, draftSpec, FormField, PayFooter, payFormKey, useAvailable, useAvailableRead, useEstimate, useMax, useMaxOrigin, usePayAmount, usePaySheets } from "./form";
 import { defaultSource, type SourceChoice } from "./defaultSource";
 import { chosenReason, coreRowDuffs, fromErrorText, fromRows, liveSources, plainOffer, shieldedMostKind, sourceLabel, type FromRow, type PaySource } from "./fromBalance";
-import { useCoreGap } from "../../payments/coreGap";
+import { useCoreGap, useCoreHeld } from "../../payments/coreGap";
 import { useCoinJoinFree } from "../../components/CoinJoinFree";
 import { addressProblem, confirmedOf, DEFAULT_ADVANCED, DEFAULT_TARGET_BLOCKS, isContact, multiRecipientPay, outpointOf, pendingLine, recipientOf, reviewBlockedReason, type Advanced, type PayForm } from "./model";
 import { editRecipient, parseRecipientInput, type RecipientEntry, type FoundHit, type AddressRecipient } from "./recipient";
@@ -644,6 +644,7 @@ export function Pay({
   const walletBalance = walletBalanceRead.data;
   const paymentPending = usePaymentPending(walletId);
   const pendingCore = paymentPending.confirming;
+  const heldCore = useCoreHeld(walletId);
   const coinjoinRead = useCoinJoinStatus(walletId);
   const coinjoin = coinjoinRead.data;
   const plainRead = usePlainSpendable(walletId);
@@ -772,7 +773,7 @@ export function Pay({
   // To a Platform address Shielded pays through Transfer's move first: no figure of one transition there.
   const shieldedMost = useShieldedMost(walletId, shieldedMostKind(contact !== null, address?.route), typeof pools.shielded === "number" && pools.shielded > 0 && !spendsOff && address?.route !== "platform");
   const rows = fromRows({
-    coreDuffs: coreRowFigure, coreGap: coreGapWords, coreGapCoinJoin: coinjoinPart, chosen: choice === "auto" ? "core" : choice, compact, mixedDuffs: core ? (typeof mixedDuffs === "number" ? mixedDuffs : 0) : undefined, mixedAvailable,
+    coreDuffs: coreRowFigure, coreGap: coreGapWords, coreHolds: captionParts.some((p) => p.kind === "held"), coreGapCoinJoin: coinjoinPart, chosen: choice === "auto" ? "core" : choice, compact, mixedDuffs: core ? (typeof mixedDuffs === "number" ? mixedDuffs : 0) : undefined, mixedAvailable,
     mixedFailed: mixedAvailableRead.failed, mixedHeld: coinjoin?.balances.heldFromMixing,
     payUser: tip && payable ? payable : undefined, directAddress: contact === null, recipientPool, dest: contact === null ? address?.route : undefined, shielded: pools.shielded, platform: pools.platform,
     amount: shown.briefWithUnit, discreet, acceptsToo: accepts, shieldedHold: pools.shieldedHold,
@@ -1228,13 +1229,15 @@ export function Pay({
   const tooMuch = !hold && estimate.isError && paymentShortfall(estimate.error, asked) !== null;
   // More than the Dash wallet holds, where it only pays because Shielded hasn't answered: Shielded may hold it.
   const shortUnread = shieldedUnread && choice === "core" && explicit === null && plainCoins && !onlyOne && tooMuch;
+  // More than the Dash wallet can pay while part of it is held: how much can go now and where the rest is, there too.
+  const dashShort = choice === "core" && advanced.coins === "any" && tooMuch ? heldShort(refused, { asked, most: dashOwn, parts: coreGapParts }, money) ?? undefined : undefined;
   const leftToWallet = shortUnread ? null : shared && choice === "auto" && tooMuch ? (
     // Refused for something else than what it holds, Shielded says so where it would have paid.
     (directRefusal !== null && !forItsBalance(directRefusal)
       ? (way === "contact" ? fromErrorText(directRefusal, String(BigInt(asked) * 1000n), routeWords.credits, null, routeWords) : routeErrorText(directRefusal, "start", routeWords, "shielded")) : null)
     ?? (anotherRoute && asked <= (shieldedHolds ?? 0) + (dashOwn ?? 0) ? t("pay.route.refused.open") : null)
     ?? (funds.any === undefined ? null : pendingShortfall(asked, funds.any, pendingCore, money) ?? mostText(money(funds.any), elsewhere))
-  ) : undefined;
+  ) : dashShort;
   const general = pickedWhy ?? (leftToWallet === undefined ? refused : leftToWallet);
   const fieldError: typeof refusedField = (f, index = 0) => (leftToWallet !== undefined && f === "amount" ? (index === 0 && leftToWallet !== null ? t("pay.amountLine.moreThanCanSend") : null) : refusedField(f, index));
   const fieldLine: typeof refusedLine = (index = 0) => (leftToWallet === undefined ? refusedLine(index) : leftToWallet !== null && index === 0 ? { line: t("pay.amountLine.moreThanCanSend"), hint: leftToWallet } : null);
@@ -1541,6 +1544,7 @@ export function Pay({
     waits: !!externalFunds.waiting && externalFunds.choice !== "core",
     address: external?.address ?? null,
     pending: pendingCore,
+    held: externalFunds.choice === "shielded" ? 0 : heldCore,
   });
   const externalHold = !external ? null
     : network.kind !== "mainnet" ? t("pay.external.mainnetOnly")
@@ -1803,6 +1807,7 @@ export function Pay({
                 error: fieldError("amount"),
                 available: shared ? funds.available : advanced.coins === "selected" && available === 0 ? undefined : dashOwn,
                 pending: choice !== "shielded" && advanced.coins === "any" ? pendingCore : 0,
+                held: choice !== "shielded" && advanced.coins === "any" ? heldCore : 0,
                 coins: shared ? "any" : advanced.coins,
                 subtractFee,
                 onSubtractFee: setSubtractFee,

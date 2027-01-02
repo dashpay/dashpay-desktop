@@ -14,7 +14,7 @@ const open = async (page: Page, project: string, scenario: string, extra: string
 const sheet = (page: Page) => page.getByTestId("transfer-sheet");
 
 const CASES = [
-  ["transfer-max-held-user", 360, 740, "1"], ["transfer-max-held-reserved", 360, 740, "1"], ["transfer-max-arriving-locked", 360, 740, "1"], ["not available now", 360, 740, "1"], ["transfer-max-held-denomination", 360, 740, "1"], ["coinjoin-held", 360, 740, "1"],
+  ["transfer-max-held-user", 360, 740, "1"], ["transfer-max-held-reserved", 360, 740, "1"], ["transfer-max-arriving-locked", 360, 740, "1"], ["not available now", 360, 740, "1"], ["transfer-max-held-denomination", 360, 740, "1"], ["coinjoin-held", 360, 740, "1"], ["pending-unproven", 360, 740, "1"],
   ["transfer-max-held-user", 360, 780, "1.3"], ["transfer-max-held-reserved", 360, 780, "1.3"], ["transfer-max-arriving-locked", 390, 844, "1.3"],
 ] as const;
 for (const [scenario, width, height, scale] of CASES)

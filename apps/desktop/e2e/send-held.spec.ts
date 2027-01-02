@@ -1,0 +1,121 @@
+import { expect, test, type Page } from "@playwright/test";
+import { seriousAxeViolations } from "./axe";
+import { fixtureUrl, FUNCTIONAL_THEMES, sendFromDash, trackPageErrors } from "./helpers";
+import { dashWalletHolds } from "./sendFunds";
+import { HELD, setCore, shot } from "./sendHeld";
+import { PAYEE } from "./wallet";
+
+// Part of the Dash wallet is held until its payment confirms: Send names it where it names what is pending, with
+// Home's word and figure, and Max leaves it out as before.
+
+const openSend = async (page: Page, query = "", theme: "light" | "dark" = "light") => {
+  await page.goto(`${fixtureUrl("pending-unproven", theme)}${query}`);
+  await expect(page.getByTestId("breakdown-core")).toContainText(HELD);
+  await page.getByTestId("sidebar-pay").click();
+  await page.getByTestId("pay-address").fill(PAYEE);
+  await page.getByTestId("pay-available").waitFor();
+};
+const line = (page: Page) => page.locator(".pay-amount-main .field-hint", { has: page.getByTestId("pay-available") });
+
+for (const theme of FUNCTIONAL_THEMES)
+  test(`the held part is named beside what is pending, and where an amount is too much (${theme})`, async ({ page }) => {
+    const errors = trackPageErrors(page);
+    await openSend(page, "", theme);
+    await expect(line(page)).toContainText("Available: 31.44 tDASH · 0.20 tDASH pending · 0.7499 tDASH held");
+    await shot(page, `window-any-${theme}`);
+    await page.getByTestId("pay-amount").fill("32");
+    const footer = page.locator(".pay-footer");
+    await expect(footer).toContainText("You can send up to 31.44223094 tDASH now. The rest: 0.20 tDASH pending · 0.7499 tDASH held · 0.40 tDASH in Platform balance.");
+    await shot(page, `window-any-too-much-${theme}`);
+
+    await page.getByTestId("pay-amount").fill("");
+    await sendFromDash(page);
+    await expect(page.getByTestId("pay-from-core-detail")).toHaveText("0.20 tDASH pending · 0.7499 tDASH held");
+    await expect(line(page)).toContainText("Available: 30.19 tDASH · 0.20 tDASH pending · 0.7499 tDASH held");
+    await page.getByTestId("pay-max").click();
+    await expect(page.getByTestId("pay-amount")).toHaveValue(/^30[.]19/);
+    await shot(page, `window-dash-${theme}`);
+    // More than can go now, and less than what is held would bring: the sentence says where the rest is.
+    await page.getByTestId("pay-amount").fill("30.9");
+    await expect(footer).toContainText(/You can send up to 30[.]19\d* tDASH now[.] The rest: 0[.]20 tDASH pending · 0[.]7499 tDASH held[.]/);
+    await expect(footer).not.toContainText("exceeds your balance");
+    await shot(page, `window-dash-too-much-${theme}`);
+    expect(await seriousAxeViolations(page)).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+test("with nothing held, Send says nothing of it", async ({ page }) => {
+  await openSend(page);
+  await setCore(page, { withheld: 0 });
+  await expect(line(page)).toHaveText(/0[.]20 tDASH pending$/);
+  await sendFromDash(page);
+  await expect(page.getByTestId("pay-from-core-detail")).toHaveText("0.20 tDASH pending");
+  await page.getByTestId("pay-amount").fill("999");
+  await expect(page.locator(".pay-footer")).toContainText("The amount exceeds your balance.");
+  await expect(page.locator(".pay-form")).not.toContainText("held");
+});
+
+test("an amount hidden on Home stays hidden here", async ({ page }) => {
+  await openSend(page);
+  await page.getByTestId("toolbar-discreet").click();
+  await expect(line(page)).toContainText("held");
+  await expect(line(page)).not.toContainText(HELD);
+});
+
+for (const lang of ["en", "de", "ru"])
+  test(`the line is whole in the smallest window, and nothing moves as the held part comes (${lang})`, async ({ page }) => {
+    await page.setViewportSize({ width: 920, height: 600 });
+    await openSend(page, `&lang=${lang}`);
+    await setCore(page, { withheld: 0 });
+    await expect(line(page)).not.toContainText(HELD.slice(2));
+    const from = page.getByTestId("pay-from");
+    const before = (await from.boundingBox())!.y;
+    await setCore(page, { withheld: 74_999_774 });
+    await expect(line(page)).toContainText(HELD.slice(2));
+    expect(Math.abs((await from.boundingBox())!.y - before), "From stays where it is").toBeLessThanOrEqual(0.5);
+    const cut = await line(page).evaluate((e) => e.scrollWidth - e.clientWidth);
+    expect(cut, "the line is whole").toBeLessThanOrEqual(0);
+    await shot(page, `window-narrow-${lang}`);
+  });
+
+// Where the same lines stand beside another payment, they name the held part too.
+test("a payment request the Dash wallet can't pay now says where the rest is", async ({ page }) => {
+  await page.goto(fixtureUrl("funded", "light"));
+  await page.getByTestId("hero").waitFor();
+  await dashWalletHolds(page, 10_000_000);
+  await setCore(page, { confirmed: 10_000_000, unconfirmed: 0, withheld: 50_000_000 });
+  await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "openUri" }));
+  await page.getByTestId("open-uri-input").fill("dash:?r=https://shop.example/pr/1042");
+  await page.getByTestId("open-uri-open").click();
+  await page.getByTestId("pay-from-core").click();
+  await expect(page.getByTestId("pay-request")).toContainText(/You can send up to 0[.]1\d* tDASH now[.] The rest: .*0[.]50 tDASH held/);
+  await expect(page.getByTestId("pay-request-review")).toBeDisabled();
+});
+
+test("Swap and a payment to another coin name it in their Available line", async ({ page }) => {
+  await page.goto(fixtureUrl("funded", "light", "&network=mainnet"));
+  await page.getByTestId("hero").waitFor();
+  await setCore(page, { withheld: 50_000_000 });
+  await page.getByTestId("sidebar-swap").click();
+  await page.getByTestId("dex-start-sell").click();
+  const swap = page.getByTestId("dex-sell-external-available");
+  await expect(swap).toContainText("0.50 DASH held");
+  await page.getByTestId("pay-from-shielded").click();
+  await expect(swap).not.toContainText("held");
+  await page.getByTestId("sidebar-pay").click();
+  await page.getByTestId("pay-address").fill("0x52908400098527886E0F7030069857D2E4169EE7");
+  await expect(page.getByTestId("pay-external-available")).toContainText("0.50 DASH held");
+});
+
+test("Transfer and a top-up name it under the Dash wallet", async ({ page }) => {
+  await page.goto(fixtureUrl("pending-unproven", "light"));
+  await page.getByTestId("hero").waitFor();
+  await page.getByTestId("shortcut-transfer").click();
+  await expect(page.getByTestId("transfer-from-gap")).toContainText("0.7499 tDASH held");
+  await page.goto(fixtureUrl("dashpay-registered", "light"));
+  await page.getByTestId("toolbar").waitFor();
+  await setCore(page, { withheld: 50_000_000 });
+  await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "profile" }));
+  await page.getByTestId("profile-top-up").click();
+  await expect(page.getByTestId("topup-source-core")).toContainText("0.50 tDASH held");
+});

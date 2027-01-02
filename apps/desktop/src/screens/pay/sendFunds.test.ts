@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { SHIELDED_CODES } from "../../api/pending";
 import { appError, WALLET_A } from "../../onboarding/testWorld";
-import { directWay, forItsBalance, mostOf, mostText, payerOf, shieldPaymentMax } from "./sendFunds";
+import { directWay, forItsBalance, heldShort, mostOf, mostText, payerOf, shieldPaymentMax } from "./sendFunds";
 
 const short = appError(SHIELDED_CODES.insufficientFunds, { kind: "credits", needed: "1000400000", available: "1000000000" });
 const tooMany = appError(SHIELDED_CODES.tooManyNotes, { kind: "spendNotes", notes: 9, max: 6, most: "1000" });
@@ -72,6 +72,22 @@ describe("the most that can go", () => {
     const quote = vi.fn(async (_wallet: string, _to: string, amount: number) => ({ totalDuffs: amount + (fee += 100) }) as never);
     const most = await shieldPaymentMax({ shieldPaymentQuote: quote }, WALLET_A, "tdash1z", 10_000);
     expect(most).toBe(10_000 - fee);
+  });
+
+  it("takes the place of \"exceeds your balance\" while part of the Dash wallet is held, and of nothing else", () => {
+    const plain = "The amount exceeds your balance.";
+    const held = { kind: "held", text: "60 held" } as const;
+    const locked = { kind: "locked", text: "20 locked" } as const;
+    const of = { asked: 150, most: 100, parts: [held, locked] };
+    const say = (refused: string | null, over: Partial<Parameters<typeof heldShort>[1]> = {}) => heldShort(refused, { ...of, ...over }, String);
+    expect(say(plain)).toBe("You can send up to 100 now. The rest: 60 held · 20 locked.");
+    expect(say(plain, { platform: "5 in Platform balance" })).toBe("You can send up to 100 now. The rest: 60 held · 20 locked · 5 in Platform balance.");
+    expect(say(plain, { parts: null })).toBeNull();
+    expect(say(plain, { parts: [locked] })).toBeNull();
+    expect(say(plain, { asked: 100 })).toBeNull();
+    expect(say(plain, { most: undefined })).toBeNull();
+    expect(say("Too small to send")).toBeNull();
+    expect(say(null)).toBeNull();
   });
 
   it("is said with where the rest is, when it is known", () => {

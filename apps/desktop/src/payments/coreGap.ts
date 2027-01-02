@@ -8,14 +8,26 @@ import { keys, useBackend, useBalance, useHeroSync, useUtxos } from "../api/quer
 import { useUi } from "../app/ui";
 import { useCoinJoinStatus } from "../coinjoin/queries";
 import { useDisplay } from "../format/display";
-import { homeBalance } from "../format/homeBalance";
-import { arrivingDuffs, coreGap, coreGapParts, coreGapText, type CoreGapPart } from "../format/spendable";
+import { homeBalance, homeCoreExcludedPending } from "../format/homeBalance";
+import { arrivingDuffs, coreGap, coreGapParts, coreGapText, showsAmount, type CoreGapPart } from "../format/spendable";
 import { COIN_FEE_DUFFS, type DashElsewhere } from "../dashpay/status";
 import { coinJoinMoney, inCoinJoinText } from "./coinJoinMoney";
 import { t } from "../i18n";
 
-/** What of Home's Dash figure `offered` leaves out, in parts (`coreGapParts`); `null` hides it (unread, or not
- * this source). The CoinJoin part is `coinJoinMoney`'s figure, with its action beside it where the screen offers it. */
+/** What Home says is held in the Dash wallet; 0 while the balance is unread. */
+export function useCoreHeld(walletId: string): number {
+  const balance = useBalance(walletId).data;
+  return balance ? homeCoreExcludedPending(balance) : 0;
+}
+
+/** `duffs` as Home says it ("0.75 held"), or `null` where there is nothing to say. */
+export function heldText(duffs: number, format: (duffs: number) => string): string | null {
+  const amount = duffs > 0 ? format(duffs) : "";
+  return amount !== "" && showsAmount(amount) ? t("home.core.pendingExcluded", { amount }) : null;
+}
+
+/** What of Home's Dash figure `offered` leaves out, in parts (`coreGapParts`), and what Home says is held beside
+ * it; `null` hides it (unread, or not this source). The CoinJoin part is `coinJoinMoney`'s figure, with its action beside it where the screen offers it. */
 export function useCoreGap(walletId: string, network: NetworkInfo, offered: number | null | undefined, source: "send" | "assetLock" = "assetLock"): CoreGapPart[] | null {
   const parts = useGap(walletId, network, offered, source).parts;
   return parts.length > 0 ? parts : null;
@@ -95,7 +107,12 @@ function useGap(walletId: string, network: NetworkInfo, offered: number | null |
   const coinjoinInHome = shown.phone && status?.state === "idle";
   const excludesDenominationsInHome = source !== "send" && coinjoinInHome;
   const gap = coreGap(home, offered, { balance, coins, coinjoin: money, excludesDenominationsInHome, coinjoinInHome });
-  return { gap, parts: coreGapParts(gap, amount), apart: money && !money.inHomeDash ? money.duffs : 0, status, amount, coins, read };
+  const parts = coreGapParts(gap, amount);
+  // Join weighs the parts against a cost (`DashElsewhere.held`): only what Home's figure holds.
+  const held = balance && typeof offered === "number" && source !== "join" ? heldText(homeCoreExcludedPending(balance), amount) : null;
+  // In Home's order: what is pending, then what is held.
+  if (held) parts.splice(parts[0]?.kind === "confirming" ? 1 : 0, 0, { kind: "held", text: held });
+  return { gap, parts, apart: money && !money.inHomeDash ? money.duffs : 0, status, amount, coins, read };
 }
 
 /** The same, as one line ("0.20 pending · 2.22 in CoinJoin"). */

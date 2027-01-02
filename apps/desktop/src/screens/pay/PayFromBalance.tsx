@@ -5,7 +5,7 @@
 
 import { summaryMark } from "../../components/stepSummary";
 import { leaveFinishedFlow } from "../../app/navigation";
-import { useEffect, useId, useState, useSyncExternalStore, type CSSProperties, type Ref } from "react";
+import { Fragment, useEffect, useId, useState, useSyncExternalStore, type CSSProperties, type Ref } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ContactPayQuoteInfo, PaymentSourceName } from "../../api/generated/types";
 import { hasCode } from "../../api/backend";
@@ -191,10 +191,12 @@ export function UseAny({ onClick }: { onClick(): void }) {
 }
 
 /** The chosen source on a phone's From row: its name, its figure and, for the Dash wallet, what of Home's figure
- * that leaves out. The row keeps that third line's room whatever is chosen, so nothing moves as it comes, goes
- * or changes (compact-money.css). */
+ * that leaves out and what is held beside it. The row keeps that third line's room whatever is chosen, so nothing
+ * moves as it comes, goes or changes (compact-money.css); only words with a held part too long for it take one line
+ * more. */
 function FromValue({ row, id }: { row: FromRow<string>; id: string }) {
   const detail = row.detail && (row.reason === null || row.source === "core") ? row.detail : null;
+  const parts = detail?.split(tNow("home.core.separator")) ?? [];
   return (
     <span className="pay-from-value" data-testid="pay-from-value">
       <span className="pay-from-value-name">{row.label}</span>
@@ -204,8 +206,8 @@ function FromValue({ row, id }: { row: FromRow<string>; id: string }) {
         </span>
       )}
       {detail && (
-        <span className={`pay-from-value-detail${row.wraps ? " is-payers" : ""}`} id={id} data-testid={`pay-from-${row.source}-detail`} title={detail}>
-          {detail}
+        <span className={`pay-from-value-detail${row.wraps ? (row.source === "core" ? " is-parts" : " is-payers") : ""}`} id={id} data-testid={`pay-from-${row.source}-detail`} title={detail}>
+          {row.source === "core" && row.wraps ? parts.map((part, i) => <Fragment key={i}>{i > 0 && tNow("home.core.separator")}<span>{part}</span></Fragment>) : detail}
         </span>
       )}
     </span>

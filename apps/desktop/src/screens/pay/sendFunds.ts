@@ -15,6 +15,7 @@ import type { OutPoint } from "../../api/generated/types";
 import { creditsToDuffs, creditsToDuffsUp, SHIELDED_CODES } from "../../api/pending";
 import { useShieldedStatus, useWalletScanned } from "../../api/queries";
 import { spendsUnread } from "../../dashpay/tips";
+import type { CoreGapPart } from "../../format/spendable";
 import { t } from "../../i18n";
 import { isCode } from "../../shielded/flow";
 import { lacksAmount } from "../../shielded/lessFee";
@@ -101,4 +102,12 @@ const MAX_ROUNDS = 5;
 /** What is said of an amount no balance pays, alone or together: how much can go now, and where the rest is. */
 export function mostText(most: string, elsewhere: readonly string[]): string {
   return elsewhere.length > 0 ? t("pay.funds.mostRest", { amount: most, rest: elsewhere.join(t("home.core.separator")) }) : t("pay.funds.most", { amount: most });
+}
+
+/** What is said in place of "The amount exceeds your balance." while part of the Dash wallet is held (one of `parts`) and
+ * `asked` is more than can go now (`most`): how much can, and where the rest is, the `platform` balance last where more
+ * than the Dash wallet was asked for it. `null`: what was said (`refused`) stays. */
+export function heldShort(refused: string | null, { asked, most, parts, platform }: { asked: number; most: number | undefined; parts: readonly CoreGapPart[] | null; platform?: string | null }, format: (duffs: number) => string): string | null {
+  if (!parts?.some((p) => p.kind === "held") || most === undefined || asked <= most || refused !== t("pay.error.exceedsBalance")) return null;
+  return mostText(format(most), [...parts.map((p) => p.text), ...(platform ? [platform] : [])]);
 }
