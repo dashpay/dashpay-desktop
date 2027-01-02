@@ -682,9 +682,10 @@ pub(crate) trait LockKind: Send + Sync {
         std::future::ready(Some(LockFinish::ProofWaiting))
     }
     /// What Platform proves of the lock at `outpoint`, read with no lease and
-    /// no signature while the kind reads [`Readiness::Ended`]: one proved used
-    /// has its records kept as after an apply answered "already consumed".
-    /// Unused by default.
+    /// no signature while the kind reads [`Readiness::Ended`], and after an
+    /// apply of a Checking one that signed nothing: one proved used has its
+    /// records kept as after an apply answered "already consumed". Unused by
+    /// default.
     fn used(&self, _outpoint: OutPoint) -> impl Future<Output = SpentRead> + Send {
         std::future::ready(SpentRead::Unspent)
     }
@@ -1128,24 +1129,15 @@ where
     {
         return Ok(Some(result));
     }
-    // Without an answer the lock's own state decides: an earlier finish of a
-    // Checking one may have been taken.
-    let unanswered = |error: String| match unfinished.state {
-        UnfinishedState::Checking => LockFinish::Checking,
-        _ => LockFinish::NotApplied { error },
-    };
     match readiness {
         Readiness::Ready => {}
         Readiness::Ended(code) => {
-            return Ok(Some(match kind.used(outpoint).await {
-                SpentRead::Consumed => LockFinish::ReportedUsed,
-                SpentRead::Unread => unanswered(code),
-                SpentRead::Unspent | SpentRead::Remaining { .. } => {
-                    LockFinish::NotApplied { error: code }
-                }
-            }));
+            let spent = kind.used(outpoint).await;
+            return Ok(Some(not_applied(unfinished.state, spent, code)));
         }
-        Readiness::Unread(code) => return Ok(Some(unanswered(code))),
+        Readiness::Unread(code) => {
+            return Ok(Some(not_applied(unfinished.state, SpentRead::Unread, code)));
+        }
         Readiness::NotActive(code) | Readiness::Held(code) => {
             return Ok(Some(LockFinish::NotApplied { error: code }));
         }
@@ -1210,11 +1202,28 @@ where
         }
         Err(e) => {
             tracing::warn!(%outpoint, error = %e, "a lock's apply was refused before its signature");
-            LockFinish::NotApplied {
-                error: e.code().into(),
+            let error = e.code().into();
+            match unfinished.state {
+                // An earlier one may have been taken.
+                UnfinishedState::Checking => {
+                    not_applied(unfinished.state, kind.used(outpoint).await, error)
+                }
+                _ => LockFinish::NotApplied { error },
             }
         }
     }))
+}
+
+/// How a finish that made no apply, for the refusal `error`, ends for a lock
+/// that stands at `state` and of which Platform proves `spent`. Without an
+/// answer the lock's own state decides: an earlier finish of a Checking one
+/// may have been taken.
+fn not_applied(state: UnfinishedState, spent: SpentRead, error: String) -> LockFinish {
+    match spent {
+        SpentRead::Consumed => LockFinish::ReportedUsed,
+        SpentRead::Unread if state == UnfinishedState::Checking => LockFinish::Checking,
+        _ => LockFinish::NotApplied { error },
+    }
 }
 
 /// Finishes every unfinished lock of `kind` under the bulk's `lease`, one

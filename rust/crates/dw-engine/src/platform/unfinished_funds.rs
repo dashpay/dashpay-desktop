@@ -160,9 +160,18 @@ impl<L: FundLib> LockKind for FundLocks<'_, L> {
         }
     }
 
+    /// A lock whose record is armed too: the app ended before the answer to
+    /// the apply that signed for it was recorded.
     async fn unknown_locks(&self) -> Marks {
+        let mut outpoints = self.marks(Mark::Unknown).await;
+        match platform_moves::signed_funds(self.session, self.wallet).await {
+            Ok(signed) => outpoints.extend(signed),
+            Err(e) => {
+                tracing::warn!(wallet_id = %self.wallet, error = %e, "could not read the funds signed for");
+            }
+        }
         Marks {
-            outpoints: self.marks(Mark::Unknown).await,
+            outpoints,
             txids: HashSet::new(),
         }
     }
@@ -187,7 +196,11 @@ impl<L: FundLib> LockKind for FundLocks<'_, L> {
             self.session.platform.ask_on_startup_hold(self.wallet, hold)
         };
         // A network's version never goes down: what is known to end it does,
-        // whether Platform answers or not.
+        // whether Platform answers or not. The SDK keeps the last version this
+        // build knows when Platform runs a newer.
+        if let Err(e) = self.session.rules_known() {
+            return Readiness::Ended(e.code().into());
+        }
         let ended = || {
             let known = PlatformVersion::get(self.lib.protocol_version()).ok()?;
             super::own_address_end::for_lock(known).err()

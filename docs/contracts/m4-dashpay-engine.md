@@ -5643,7 +5643,9 @@ renames or reshapes them takes the next version bump:
       `Incoming`. A fund waiting for its proof, refused before its signature or never tried absorbs nothing, with one
       exception: the arming is written just before the first lock-key signature, so a process that stops in that
       window (or an undo write that fails) leaves a fund armed that released none. Such a fund can take an incoming
-      payment to its address, up to the lock's credits, as its own; no coin moves and the totals stay right. The
+      payment to its address, up to the lock's credits, as its own; no coin moves and the totals stay right. While its
+      record is armed and no apply of it runs, the lock reads `checking`: an apply that ended without its outcome
+      recorded may have been taken. The
       credits shown are the proved gain, at most the lock's credits, so a payment arriving while an armed fund
       pends is misattributed by at most the lock's credits less the gain. Completed with the estimate after a
       smaller rise was read, the rest (Platform's fee above its minimum) comes off the next rise of the address.
@@ -6635,7 +6637,9 @@ section. The choice is kept in `<data root>/network.json` (`dw_engine::network_c
     Platform address for the profile are `platform.feature_off{platform_addresses}`, and finishing a `platform_fund` and
     `recover_transfer` answer `NotApplied{credits.preflight_refused}` with nothing signed and the lock as it was; one
     that Platform took before is settled first, and a fund then answers `AlreadyAdded`. A fund that may have been
-    applied and that Platform gives no answer for answers `ConsumptionUnknown`. A profile address is refused before the
+    applied (the app may have ended before the outcome was recorded) and that Platform gives no answer for answers
+    `ConsumptionUnknown`, at any version, also where a later apply signed nothing; one worth less than the minimum is
+    `NotApplied{credits.below_minimum}` as before. A profile address is refused before the
     grant is redeemed: the version is asked for, `platform.unavailable` without an answer, and looked at once more right
     before. A new
     `platform_fund`, of an amount as of a Max, and its quote are `platform.unavailable` while Platform does not answer.
@@ -6643,8 +6647,8 @@ section. The choice is kept in `<data root>/network.json` (`dw_engine::network_c
     Platform has answered that it credits what the fund pays; else the resume is `credits.preflight_refused` or
     `platform.unavailable`, its grant unused, and Activity offers no Resend. Where Platform is proved to run a version
     newer than this build knows, a new fund, its quote, finishing one, sending its lock and a profile address are
-    `credits.rules_unsupported` (Resend: `tx_action.refused{platformRules}`): the last version known does not say what it
-    credits. Such a version read under a key SPV has not verified counts as no answer. The network client repeats a
+    `credits.rules_unsupported` (a pressed Resend: `tx_action.refused{platformRules}`), also where the last version known credits no
+    old address: that version does not say what the newer one credits. Such a version read under a key SPV has not verified counts as no answer. The network client repeats a
     transaction it was handed until it is confirmed or the app restarts. A lock the network has is read as before,
     and Tools ▸ Repair brings back the coins of one that was never sent
     (`src/platform/own_address_end.rs`, which goes out as a whole with the new type).

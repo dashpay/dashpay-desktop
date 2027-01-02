@@ -2636,23 +2636,22 @@ impl NoSignature {
     }
 }
 
-/// A later apply that asks for a signature and gets none leaves the
-/// arming an earlier signed apply wrote: that signature may still
-/// execute, so the fund still absorbs the rise of its address.
 #[test]
-fn an_apply_that_signs_nothing_keeps_an_earlier_signatures_arming() {
-    for how in [NoSignature::OtherKey, NoSignature::VaultLocked] {
+fn a_press_that_signs_nothing_leaves_an_earlier_signed_apply_open() {
+    let hows = [NoSignature::OtherKey, NoSignature::VaultLocked];
+    let reads = [SpentRead::Unspent, SpentRead::Unread];
+    for (how, read) in (hows.into_iter()).flat_map(|how| reads.map(|read| (how, read))) {
         let (w, lib) = fund_world();
         let outpoint = own_checking_fund(&w.f, &lib);
         how.set(&lib);
+        lib.proves(outpoint, read);
         lib.answer(Answer::Failed);
-        assert!(
-            matches!(
-                resume_of(&w.f, &lib, outpoint).unwrap(),
-                PlatformFundState::NotApplied { .. }
-            ),
-            "{how:?}"
-        );
+        let state = resume_of(&w.f, &lib, outpoint).unwrap();
+        let told = match read {
+            SpentRead::Unread => state == PlatformFundState::ConsumptionUnknown,
+            _ => matches!(state, PlatformFundState::NotApplied { .. }),
+        };
+        assert!(told, "{how:?} {read:?}: {state:?}");
         assert_eq!(lib.signed.lock().unwrap().last(), Some(&false), "{how:?}");
         assert!(fund_record(&w.f, outpoint.txid).unwrap().armed, "{how:?}");
         w.net.fund(w.address(0), estimate());
@@ -3940,9 +3939,9 @@ fn the_background_check_ends_on_a_partly_used_fund_lock() {
     assert!(lib.applied().is_empty());
 }
 
-/// A restored fund lock with an activity record (an earlier finish here
-/// armed it, and may have signed) is never listed Ready, whatever Platform
-/// proves of it: proved unused, it stays Checking with Check again.
+/// A restored fund lock with an armed record (an earlier finish here may have
+/// signed) is never listed Ready, and the background does not read it: it
+/// stays Checking with Check again.
 #[test]
 fn the_background_check_keeps_an_unused_fund_lock_with_a_record_checking() {
     use super::unfinished_auto as auto;
@@ -3965,8 +3964,8 @@ fn the_background_check_keeps_an_unused_fund_lock_with_a_record_checking() {
             .of(wallet, LockKindId::PlatformAddress);
         auto::check_all(&FundLocks::new(&s, wallet, &*lib), &checks).await
     });
-    assert_eq!(read, [(at, SpentRead::Unread)]);
-    assert_eq!(lib.platform_reads.load(Ordering::SeqCst), 1);
+    assert!(read.is_empty(), "{read:?}");
+    assert_eq!(lib.platform_reads.load(Ordering::SeqCst), 0);
     assert_eq!(state_of(&fx, &lib), [(at, UnfinishedState::Checking)]);
     assert!(reported(&fx, &lib).is_empty());
     assert!(lib.applied().is_empty());
@@ -4176,13 +4175,85 @@ fn a_waiting_add_is_not_sent_again_for_an_address_platform_does_not_credit() {
     assert_eq!(waits(), 2);
 }
 
+/// The app ended after the apply of the fund lock at `outpoint` released its
+/// signature, with no outcome recorded.
+fn stopped_after_its_signature(fx: &Fixture, outpoint: OutPoint) {
+    let to = fund_record(fx, outpoint.txid).unwrap().address;
+    let (s, wallet) = (Arc::clone(&fx.s), fx.wallet);
+    (fx.engine)
+        .block_on(async move {
+            let lock = (outpoint, 1_000_000);
+            platform_moves::arm_fund(&s, wallet, lock, to, estimate(), None).await
+        })
+        .unwrap();
+}
+
+/// An Add cut off after its signature that Platform proves unused can still be
+/// added: Check again tries it once more, however often it did not work.
+#[test]
+fn an_add_cut_off_after_its_signature_and_not_used_is_added_by_check_again() {
+    let (mut w, lib) = fund_world();
+    let outpoint = own_open_fund(&w.f, &lib);
+    stopped_after_its_signature(&w.f, outpoint);
+    let rows = lib.tracked.lock().unwrap().clone();
+    drop(lib);
+    w.reopen();
+    let lib = Arc::new(FakeFund::new(&w.f));
+    *lib.tracked.lock().unwrap() = rows;
+    let listed = || {
+        states_of(&w.f, &lib)
+            .into_iter()
+            .map(|l| l.1)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(), [UnfinishedState::Checking]);
+    lib.proves(outpoint, SpentRead::Unspent);
+    let key = lib.key.lock().unwrap().clone();
+    NoSignature::OtherKey.set(&lib);
+    lib.answer(Answer::Failed);
+    let state = resume_of(&w.f, &lib, outpoint).unwrap();
+    assert!(
+        matches!(state, PlatformFundState::NotApplied { .. }),
+        "{state:?}"
+    );
+    assert_eq!(listed(), [UnfinishedState::Checking]);
+    *lib.key.lock().unwrap() = key;
+    lib.answer(Answer::Done(Some(estimate())));
+    assert_eq!(
+        resume_of(&w.f, &lib, outpoint).unwrap(),
+        PlatformFundState::Applied {
+            credits: estimate()
+        }
+    );
+    assert!(listed().is_empty());
+    assert_eq!(lib.applied(), [outpoint; 2], "the same lock");
+    w.net.fund(w.address(0), estimate());
+    counted_once(&w, estimate(), false);
+}
+
+/// An Add whose apply runs is not listed as one that may have been taken.
+#[test]
+fn a_running_add_does_not_read_checking() {
+    let fx = Fixture::new(0);
+    let lib = Arc::new(FakeFund::new(&fx));
+    let outpoint = own_open_fund(&fx, &lib);
+    let to = fund_record(&fx, outpoint.txid).unwrap().address;
+    let (s, wallet) = (Arc::clone(&fx.s), fx.wallet);
+    let hold = (fx.engine).block_on(platform_moves::hold_fund(&s, wallet, to));
+    stopped_after_its_signature(&fx, outpoint);
+    assert_eq!(states_of(&fx, &lib)[0].1, UnfinishedState::Ready);
+    drop(hold);
+    assert_eq!(states_of(&fx, &lib)[0].1, UnfinishedState::Checking);
+}
+
 /// Check again on an Add that may have been taken before Platform stopped
 /// crediting P2PKH addresses, or before it took up rules this build does not
 /// know, whose answer was lost: no grant is redeemed and nothing signed. One
 /// that Platform took is settled, and the press says that it is there. One it
 /// did not take waits, and the press says why it is not applied. Without an
 /// answer the press says neither, whether this session knows of the change or
-/// not; an Add that was never applied is not applied then either.
+/// not, also where the app ended before any outcome was recorded; an Add that
+/// was never applied is not applied then either.
 #[test]
 fn check_again_after_the_change_says_what_platform_proves() {
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -4197,6 +4268,15 @@ fn check_again_after_the_change_says_what_platform_proves() {
         /// Platform answers, the wallet is still syncing.
         Syncing,
         Newer,
+        /// As [`Self::Newer`], proved by a session that knew of the change.
+        EndedThenNewer,
+    }
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Before {
+        Untried,
+        Unanswered,
+        /// The app ended after the signature.
+        Stopped,
     }
     let reads = [SpentRead::Consumed, SpentRead::Unspent, SpentRead::Unread];
     let cases = [
@@ -4206,18 +4286,26 @@ fn check_again_after_the_change_says_what_platform_proves() {
         Now::SilentSyncing,
         Now::Syncing,
         Now::Newer,
+        Now::EndedThenNewer,
     ]
     .into_iter()
     .flat_map(|now| reads.map(|read| (now, read)))
-    .flat_map(|(now, read)| [(now, read, true), (now, read, false)]);
-    for (now, read, tried) in cases {
+    .flat_map(|(now, read)| {
+        [Before::Untried, Before::Unanswered, Before::Stopped].map(|b| (now, read, b))
+    });
+    for (now, read, before) in cases {
         let fx = Fixture::new(0);
         let lib = Arc::new(FakeFund::new(&fx));
         let outpoint = own_open_fund(&fx, &lib);
-        if tried {
-            lib.answer(Answer::Failed);
-            resume_of(&fx, &lib, outpoint).unwrap();
+        match before {
+            Before::Untried => {}
+            Before::Unanswered => {
+                lib.answer(Answer::Failed);
+                resume_of(&fx, &lib, outpoint).unwrap();
+            }
+            Before::Stopped => stopped_after_its_signature(&fx, outpoint),
         }
+        let tried = before != Before::Untried;
         let stands = match tried {
             true => UnfinishedState::Checking,
             false => UnfinishedState::Ready,
@@ -4229,6 +4317,12 @@ fn check_again_after_the_change_says_what_platform_proves() {
             Now::Ended | Now::EndedSilent => lib.risen.store(ended, Ordering::SeqCst),
             Now::Silent | Now::SilentSyncing | Now::Syncing => {}
             Now::Newer => lib.newer.store(true, Ordering::SeqCst),
+            Now::EndedThenNewer => {
+                lib.risen.store(ended, Ordering::SeqCst);
+                lib.newer.store(true, Ordering::SeqCst);
+                let latest = dpp::version::PlatformVersion::latest().protocol_version;
+                fx.s.platform.protocol.record(latest + 1, true);
+            }
         }
         let silent = matches!(now, Now::EndedSilent | Now::Silent | Now::SilentSyncing);
         lib.silent.store(silent, Ordering::SeqCst);
@@ -4245,13 +4339,13 @@ fn check_again_after_the_change_says_what_platform_proves() {
             Now::Ended | Now::EndedSilent => "credits.preflight_refused",
             Now::Silent => "platform.unavailable",
             Now::SilentSyncing | Now::Syncing => "platform.context_unavailable",
-            Now::Newer => "credits.rules_unsupported",
+            Now::Newer | Now::EndedThenNewer => "credits.rules_unsupported",
         };
         let read = match now {
             Now::Silent | Now::SilentSyncing | Now::Syncing => SpentRead::Unread,
             _ => read,
         };
-        let case = format!("{now:?} {read:?} tried {tried}");
+        let case = format!("{now:?} {read:?} {before:?}");
         assert_eq!(
             out.unwrap().state,
             match read {

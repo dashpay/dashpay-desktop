@@ -709,14 +709,21 @@ fn assert_nothing_sends(fx: &Fx) {
 }
 
 /// Under rules this build does not know an Add's lock that the network does
-/// not have stays here, at a connection and at a press: the version the SDK
-/// still holds credits what it pays, and is not asked.
-#[test]
-fn an_adds_lock_is_not_sent_under_rules_this_build_does_not_know() {
-    let fx = Fx::new(Kind::PlatformAddress);
+/// not have stays here, at a connection and at a press, and the press names the
+/// update: the version the SDK still holds, whether it credits what the lock
+/// pays or not, is not asked.
+fn not_sent_under_rules_this_build_does_not_know(credited_last: bool) {
+    let mut fx = Fx::new(Kind::PlatformAddress);
+    if !credited_last {
+        fx.sdk = sdk_refusing_old_addresses();
+        fx.restart();
+    }
     let newer = dpp::version::PlatformVersion::latest().protocol_version + 1;
     let fetch = crate::platform::protocol::tests::verified_fetch(newer);
     *fx.session.platform.protocol.test_fetch.lock().unwrap() = Some(fetch);
+    if !credited_last {
+        fx.session.platform.protocol.record(newer, true);
+    }
     fx.connect();
     std::thread::sleep(std::time::Duration::from_secs(3));
     assert_eq!(fx.peer.got(), [], "sent by the connection");
@@ -746,6 +753,16 @@ fn an_adds_lock_is_not_sent_under_rules_this_build_does_not_know() {
     let newer = CreditsError::Platform(PlatformError::RulesUnsupported);
     assert_eq!(waited, Err(FundError::Held(Box::new(newer))));
     assert_eq!(fx.peer.got(), [], "sent by a press");
+}
+
+#[test]
+fn an_adds_lock_is_not_sent_under_rules_this_build_does_not_know() {
+    not_sent_under_rules_this_build_does_not_know(true);
+}
+
+#[test]
+fn a_held_back_adds_lock_names_the_update_once_the_rules_are_newer_still() {
+    not_sent_under_rules_this_build_does_not_know(false);
 }
 
 /// Repair's way from the stop to the payment that sends the lock's coins

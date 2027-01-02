@@ -56,9 +56,9 @@ export type MoveResult = "done" | "pending" | "broadcast" | "refused" | "unprove
 export type FundResult = "done" | "proofWaiting" | "checking" | "notApplied" | "approvalEnded";
 
 /** What the next `resume_platform_fund` comes to: applied, proved taken before (`alreadyAdded`), or, the
- * lock still waiting, refused `platform.needs_grant` before its apply (`needsGrant`) or not applied under
- * rules this version does not know (`rulesUnsupported`). */
-export type ResumeResult = "done" | "alreadyAdded" | "needsGrant" | "rulesUnsupported";
+ * lock still waiting, refused `platform.needs_grant` before its apply (`needsGrant`), not applied under
+ * rules this version does not know (`rulesUnsupported`) or without an answer of Platform (`unanswered`). */
+export type ResumeResult = "done" | "alreadyAdded" | "needsGrant" | "rulesUnsupported" | "unanswered";
 
 /** The step of the add `fundUnknown` leaves possibly sent. */
 export const FUND_STEP = "paddr/0/funding";
@@ -1139,6 +1139,9 @@ const buildPendingHandlers = (): Record<string, PendingHandler> => ({
     // As the engine: one that waits to be sent is refused before anything goes out, one the network has is not applied.
     if (p.oldAddressesEnded && !fund.proved) preCheck(p, "refused");
     if (p.oldAddressesEnded) return { txid, state: { kind: "notApplied", error: "credits.preflight_refused" } };
+    // Both are read before the approval is used: no answer leaves one that may have been added as it was.
+    if (p.nextResume === "rulesUnsupported") return { txid, state: { kind: "notApplied", error: "credits.rules_unsupported" } };
+    if (p.nextResume === "unanswered") return { txid, state: { kind: "consumptionUnknown" } };
     const g = checkGrant(world, grant, walletId, ["platformOp"]);
     if (g?.grant.purpose.kind !== "platformOp" || g.grant.purpose.maxDuffs < 1) throw fail("platform.grant_invalid", "grant invalid");
     useGrant(world, grant);
@@ -1147,12 +1150,16 @@ const buildPendingHandlers = (): Record<string, PendingHandler> => ({
       p.nextResume = "done";
       throw fail("platform.needs_grant", "needs a grant", { kind: "needsGrant", purpose: "funding" });
     }
-    if (p.nextResume === "rulesUnsupported") return { txid, state: { kind: "notApplied", error: "credits.rules_unsupported" } };
     const credits = fundCredits(fund.duffs);
     p.nextFund = "done";
+    if (p.nextResume === "alreadyAdded") {
+      // The balance had it already: the lock leaves the list and its row ends, at the estimate.
+      p.funds = p.funds.filter((f) => f.txid !== txid);
+      p.activity = p.activity.map((a) => (a.id === `fund-${txid}` ? { ...a, state: "done" as const, estimated: true } : a));
+      return { txid, state: { kind: "alreadyAdded" } };
+    }
     moveStage?.("creditPlatform");
     applyFund(p, txid, credits);
-    if (p.nextResume === "alreadyAdded") return { txid, state: { kind: "alreadyAdded" } };
     return { txid, state: { kind: "applied", credits: String(credits) } };
   },
   platform_move_to_core_quote: ({ walletId, amount }: { walletId: string; amount: WithdrawAmount }, ctx: Ctx) => quote(ctx, walletId, amount),

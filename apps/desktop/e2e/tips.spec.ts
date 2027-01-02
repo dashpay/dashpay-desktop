@@ -97,6 +97,19 @@ for (const theme of FUNCTIONAL_THEMES) {
     await shot(page, theme, "removed");
   });
 
+  test(`a Platform address under rules this version doesn't know is not published, and the update is named · ${theme}`, async ({ page }) => {
+    await open(page, "profile", theme);
+    await page.getByTestId("profile-tips").click();
+    await page.evaluate(() => (window.__dwFixture!.world.pending.platform!.preCheck = "rulesUnsupported"));
+    const row = page.getByTestId("tip-platform");
+    await row.getByRole("button", { name: "Publish" }).click();
+    await authorize(page, page.getByTestId("tip-confirm"));
+    await expect(page.getByTestId("tip-sheet").getByRole("alert")).toHaveText("Dash Platform has newer rules than this version knows. Update DashPay Desktop.");
+    await expect(row.getByRole("button", { name: "Publish" })).toBeVisible();
+    expect((await published(page, "alice"))?.platform ?? null).toBeNull();
+    expect(await seriousAxeViolations(page)).toEqual([]);
+  });
+
   test(`the wallet's own news leaves the published addresses' buttons usable · ${theme}`, async ({ page }) => {
     await open(page, "profile", theme);
     await page.getByTestId("profile-tips").click();
