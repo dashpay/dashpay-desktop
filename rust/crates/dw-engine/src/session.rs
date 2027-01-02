@@ -2040,6 +2040,12 @@ impl NetworkSession {
                 }
             });
             let hub = Arc::downgrade(&self.hub);
+            live.store.notify_cut(move |wallet, height, before| {
+                if let Some(hub) = hub.upgrade() {
+                    hub.cut_in_store(wallet, height, before);
+                }
+            });
+            let hub = Arc::downgrade(&self.hub);
             live.store.notify_core(move |wallet| {
                 if let Some(hub) = hub.upgrade() {
                     hub.look_for_returned(wallet);

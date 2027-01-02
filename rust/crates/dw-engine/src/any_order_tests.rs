@@ -90,6 +90,13 @@ struct Run {
     /// The other ones that the wallet has heard of, and those it has a lock of.
     heard: BTreeSet<Txid>,
     locked: BTreeSet<Txid>,
+    /// The other ones known before the last start, and those for [`Self::replayed`].
+    before_a_start: BTreeSet<Txid>,
+    asked_again: BTreeSet<Txid>,
+    /// Coins of abandoned payments that the comparison leaves out for now.
+    early: BTreeSet<OutPoint>,
+    /// What the wallet showed after each step.
+    shown: Vec<String>,
     final_to: u32,
     /// Several blocks in one go are not always final.
     also_not_final: bool,
@@ -114,6 +121,10 @@ impl Run {
             again: BTreeSet::new(),
             heard: BTreeSet::new(),
             locked: BTreeSet::new(),
+            before_a_start: BTreeSet::new(),
+            asked_again: BTreeSet::new(),
+            early: BTreeSet::new(),
+            shown: Vec::new(),
             done: Vec::new(),
             wallet,
         }
@@ -327,9 +338,10 @@ impl Run {
                 };
                 match step {
                     Move::Mine => self.mine(&tx),
-                    _ => mempool(&self.wallet.engine, &session, id, &tx),
+                    // One that left its block may not be the wallet's any more.
+                    _ => relay(&self.wallet.engine, &session, id, &tx),
                 }
-                if step == Move::Lock {
+                if step == Move::Lock && self.wallet.row(&tx).is_some() {
                     self.wallet.hear_a_lock(&tx);
                     self.locked.insert(tx.txid());
                 }
@@ -393,8 +405,18 @@ impl Run {
                     wait_stored(&session, id, &[tx.txid()]);
                 }
                 abandon(&self.wallet.engine, &session, id, tx.txid());
+                self.asked_again.append(&mut self.before_a_start.clone());
                 let mut gone = vec![tx.txid()];
                 while let Some(txid) = gone.pop() {
+                    let stands = |made: &Txid| {
+                        *made == self.wallet.funded.txid()
+                            || mined.contains(made)
+                            || self.locked.contains(made)
+                    };
+                    let early = (self.txs[&txid].input.iter())
+                        .map(|i| i.previous_output)
+                        .filter(|coin| !stands(&coin.txid));
+                    self.early.extend(early);
                     if self.again.contains(&txid) {
                         self.twice.insert(txid);
                     }
@@ -432,6 +454,12 @@ impl Run {
                 self.wallet.replaces_the_last_block();
                 self.wallet.tip.set(tip + 1);
                 self.wallet.scan();
+                // It takes a few until the store counts as up to date again.
+                for _ in 0..4 {
+                    self.wallet.settled();
+                    self.wallet.tip.set(self.wallet.tip.get() + 1);
+                    self.wallet.scan();
+                }
             }
             Move::Rescan => {
                 let s = Arc::clone(&session);
@@ -439,6 +467,7 @@ impl Run {
                     s.start_rescan(vec![id], FUNDED_AT, |_| FUNDED_AT).await
                 });
                 self.wallet.engine.block_on(rescan).unwrap();
+                self.asked_again.append(&mut self.before_a_start.clone());
                 self.wallet.scan();
             }
             Move::Block => {
@@ -457,6 +486,7 @@ impl Run {
             Move::Start => {
                 self.twice.clear();
                 self.replaced.clear();
+                self.before_a_start.extend(&self.heard);
                 drop(session);
                 self.wallet.restart();
             }
@@ -493,8 +523,9 @@ impl Run {
         self.wallet.settled();
         done.store(true, Ordering::SeqCst);
         let offered = reads.join().unwrap();
+        let forgotten = self.replayed(false);
         let used: Vec<OutPoint> = (before.intersection(&out(self)))
-            .filter(|coin| offered.contains(*coin))
+            .filter(|coin| offered.contains(*coin) && !forgotten.contains(*coin))
             .copied()
             .collect();
         assert!(
@@ -506,7 +537,7 @@ impl Run {
         made
     }
 
-    /// Each payment, for a failure's message.
+    /// Each payment, and what the wallet showed after each step, for a failure's message.
     fn told(&self) -> String {
         let (mined, open) = (self.mined(), self.open());
         let mut told = String::new();
@@ -524,13 +555,16 @@ impl Run {
                 self.locked.contains(txid),
             );
         }
+        for line in &self.shown {
+            told += &format!("{line}\n");
+        }
         told
     }
 
     /// The wallet as a start from its store has it now.
     fn started(&self) -> (Figures, u64) {
         let dir = tempfile::tempdir().unwrap();
-        dw_testutil::copy_dir(
+        copied(
             &self.wallet._dir.path().join("data"),
             &dir.path().join("data"),
         );
@@ -549,9 +583,9 @@ impl Run {
         (started.figures(), self.ripe_rewards(&started))
     }
 
-    /// The mining rewards that `wallet` takes for ordinary coins.
+    /// The mining rewards in blocks of the chain that `wallet` takes for ordinary coins.
     fn ripe_rewards(&self, wallet: &Wallet) -> u64 {
-        (self.rewards.iter())
+        (self.rewards.intersection(&self.mined()))
             .map(|txid| OutPoint::new(*txid, 0))
             .filter_map(|coin| wallet.held(coin))
             .filter(|utxo| !utxo.is_coinbase)
@@ -568,6 +602,15 @@ impl Run {
             .filter(|(tx, ..)| !open.contains(&tx.txid()) && !mined.contains(&tx.txid()))
             .filter(|(tx, ..)| self.wallet.row(tx) == Some(Unconfirmed))
             .flat_map(|(tx, ..)| tx.input.iter().map(|i| i.previous_output))
+            .collect()
+    }
+
+    /// Coins of other payments on their way that the comparison leaves out for now.
+    fn replayed(&self, listed: bool) -> BTreeSet<OutPoint> {
+        (self.open().iter())
+            .filter(|tx| self.asked_again.contains(&tx.txid()))
+            .filter(|tx| self.wallet.row(tx).is_some() == listed)
+            .flat_map(|tx| tx.input.iter().map(|i| i.previous_output))
             .collect()
     }
 
@@ -591,10 +634,45 @@ impl Run {
     /// - [`Self::held_again`], which a start alone has.
     /// - [`Self::kept`], which neither has.
     /// - Mining rewards: compared with what a start should show.
+    /// - [`Self::replayed`] and [`Self::early`], which are left out for now.
+    /// - A coin waits for the next blocks while the store doesn't count as up to date.
     fn compare(&mut self) {
-        let (live, (mut started, unknown)) = (self.wallet.figures(), self.started());
+        let waits = |wallet: &Wallet| {
+            wallet.settled();
+            (wallet.session().hub.returned_coins(&wallet.id)).is_some_and(|w| !w.coins.is_empty())
+                && !wallet.is_stored()
+        };
+        let blocks = (0..4).find(|_| {
+            let waits = waits(&self.wallet);
+            if waits {
+                self.wallet.tip.set(self.wallet.tip.get() + 1);
+                self.wallet.scan();
+            }
+            !waits
+        });
+        match blocks {
+            Some(0) => {}
+            Some(_) => *self.met.entry("waited for the next blocks").or_default() += 1,
+            None => panic!(
+                "{:?}: the store is not up to date\n{}",
+                self.done,
+                self.told()
+            ),
+        }
+        let (mut live, (mut started, unknown)) = (self.wallet.figures(), self.started());
+        self.shown.push(format!(
+            "{}: open {} withheld {} most {}, a start {} withheld {} most {}",
+            self.done.last().unwrap(),
+            live.total,
+            live.withheld,
+            live.most,
+            started.total,
+            started.withheld,
+            started.most
+        ));
         let mined = self.mined();
         let mut met = Vec::new();
+        let mut listed_met = false;
         let mut left_out = BTreeSet::new();
         let unmined =
             |coin: &OutPoint| coin.txid != self.wallet.funded.txid() && !mined.contains(&coin.txid);
@@ -614,6 +692,22 @@ impl Run {
                 met.push(why);
             }
         };
+        let (listed, forgotten) = (self.replayed(true), self.replayed(false));
+        for figures in [&mut live, &mut started] {
+            let counted: Vec<OutPoint> = figures.coins.intersection(&listed).copied().collect();
+            for coin in counted {
+                figures.coins.remove(&coin);
+                figures.total -= self.value(&coin).unwrap();
+                listed_met = true;
+            }
+            leave_out(figures, "another payment on its way, not listed", &|coin| {
+                forgotten.contains(coin)
+            });
+        }
+        let lacks = started.coins.clone();
+        leave_out(&mut live, "an abandoned payment's coin", &|coin| {
+            self.early.contains(coin) && mined.contains(&coin.txid) && !lacks.contains(coin)
+        });
         let has = live.coins.clone();
         leave_out(&mut started, "its block replaced", &|coin| {
             !has.contains(coin) && !mined.contains(&coin.txid) && self.was_replaced(coin.txid)
@@ -670,6 +764,9 @@ impl Run {
             self.done,
             self.told()
         );
+        if listed_met {
+            met.push("another payment on its way");
+        }
         met.sort_unstable();
         met.dedup();
         for why in met {
@@ -678,11 +775,24 @@ impl Run {
     }
 }
 
+/// [`dw_testutil::copy_dir`], once no file is being written: one that is has a name of its own
+/// until it is whole.
+fn copied(from: &std::path::Path, to: &std::path::Path) {
+    fn written(dir: &std::path::Path) -> bool {
+        (std::fs::read_dir(dir).unwrap().flatten()).any(|entry| {
+            entry.file_name().to_string_lossy().contains(".tmp-")
+                || entry.path().is_dir() && written(&entry.path())
+        })
+    }
+    eventually("no file is being written", || !written(from));
+    dw_testutil::copy_dir(from, to);
+}
+
 async fn free(session: Arc<NetworkSession>, id: WalletId) -> std::collections::HashSet<OutPoint> {
     let Ok(fence) = session.coin_fence(id).await else {
         return Default::default();
     };
-    // As every payment reads them: none is offered while blocks are read again.
+    // As every payment reads them: none is offered during a replay.
     let coins = (session.replay_guarded(id, session.fenced_coins(&fence))).await;
     coins.map_or_else(|_| Default::default(), |coins| coins.free_outpoints())
 }

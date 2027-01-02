@@ -247,6 +247,9 @@ fn at(kind: Paid, steps: &[Step]) -> (Figures, Figures, u64, Vec<String>) {
             }
         }
     }
+    if steps.contains(&Step::Replaced) {
+        wallet.until_stored();
+    }
     let live = wallet.figures();
     let listed = |when: &str| {
         (txs.iter())

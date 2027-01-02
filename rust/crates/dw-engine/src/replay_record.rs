@@ -877,6 +877,12 @@ impl ReplayRecords {
             }))
     }
 
+    /// Whether it can't be told any more this session which blocks the store of `wallet` has,
+    /// and whether nothing was told of it yet.
+    pub(crate) fn is_lost_or_untold(&self, wallet: WalletId) -> (bool, bool) {
+        self.scan(wallet, |s| (s.lost, s.stored.is_none()))
+    }
+
     fn scan<T>(&self, wallet: WalletId, f: impl FnOnce(&mut Scan) -> T) -> T {
         let mut scans = self.scans.lock().unwrap_or_else(|p| p.into_inner());
         f(scans.entry(wallet).or_default())

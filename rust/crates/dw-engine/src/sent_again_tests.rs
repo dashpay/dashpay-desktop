@@ -10,6 +10,8 @@ mod contact_lock_tests;
 mod other_coins_tests;
 #[path = "returned_coins_tests.rs"]
 mod returned_coins_tests;
+#[path = "unfinished_rescan_tests.rs"]
+mod unfinished_rescan_tests;
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -188,6 +190,12 @@ impl Wallet {
     /// The scan goes on to the tip, with the headers up to there.
     pub(super) fn scan(&self) {
         let session = self.session();
+        if let Ok(live) = session.live() {
+            self.engine.block_on(async {
+                live.replay.scan_starts(&live.manager).await;
+                session.follow_forks(&live.manager).await;
+            });
+        }
         let chain: Vec<_> = (FUNDED_AT..=self.tip.get())
             .map(|height| (height, super::block_with(self.block(height)).block_hash()))
             .collect();
@@ -198,6 +206,46 @@ impl Wallet {
             mined(&self.engine, &session, self.id, height, self.block(height));
         }
         session.hub.settle_rereads();
+    }
+
+    /// Whether the store counts as up to date. It is a moment behind each block.
+    pub(super) fn is_stored(&self) -> bool {
+        let (session, id) = (self.session(), self.id);
+        let is_stored = || {
+            session.hub.settle_rereads();
+            let live = session.live().unwrap();
+            self.engine.block_on(async {
+                live.replay.settled().await;
+                let wm = live.manager.wallet_manager_arc();
+                let wm = wm.read().await;
+                let core = &wm.get_wallet_info(&id.0).unwrap().core_wallet;
+                live.replay.is_through(id, core).await.unwrap()
+            })
+        };
+        (0..40).any(|_| {
+            let is_stored = is_stored();
+            if !is_stored {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            is_stored
+        })
+    }
+
+    /// Goes on for the blocks it takes until the store counts as up to date, which is a few once
+    /// some were replaced. Coins that are free wait for that.
+    pub(super) fn until_stored(&self) {
+        let (session, id) = (self.session(), self.id);
+        for _ in 0..6 {
+            if self.is_stored() || !session.hub.rescan_held(&id).is_empty() {
+                session.hub.look_for_returned(id);
+                super::own_spend_balance_tests::reconciles_done(&self.engine, &session);
+                return;
+            }
+            self.tip.set(self.tip.get() + 1);
+            self.scan();
+            super::own_spend_balance_tests::reconciles_done(&self.engine, &session);
+        }
+        panic!("the store is not up to date");
     }
 
     pub(super) fn restart(&self) {

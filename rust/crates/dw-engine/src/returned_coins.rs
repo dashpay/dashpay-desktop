@@ -3,7 +3,7 @@
 //! any more, for an abandon, and for a rescan.
 //!
 //! The wallet may have read blocks while it lacked a coin. Then the coin is held as an abandon's
-//! is (`crate::rescan_hold`) while those are read once more, which takes it out if one spends it.
+//! is (`crate::rescan_hold`) during a replay, which takes it out if one of them spends it.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -38,15 +38,51 @@ const LOOKS: u32 = 10;
 /// From which look on that can't tell Home names what it knows of them.
 const SHOWN_FROM: u32 = 3;
 
+/// Up to where a wallet had read all blocks when a coin became free: until then it watched who
+/// spends it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Watched {
+    /// No block above this height was read then.
+    pub to: u32,
+    /// A replay starts above this one, if other blocks were read since.
+    pub from: u32,
+}
+
+impl Watched {
+    /// `read`: the height up to which the wallet had read every block.
+    pub(crate) fn to(read: u32) -> Self {
+        Self {
+            to: read,
+            from: read,
+        }
+    }
+
+    /// The coin became free in the block at `height`.
+    pub(crate) fn in_block(height: u32, read: u32) -> Self {
+        let from = height.saturating_sub(1).min(read);
+        Self {
+            to: if from + 1 == height { height } else { from },
+            from,
+        }
+    }
+
+    fn lower(self, other: Self) -> Self {
+        Self {
+            to: self.to.min(other.to),
+            from: self.from.min(other.from),
+        }
+    }
+}
+
 /// The coins of a wallet that are free again, until the wallet has them.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Returned {
     pub coins: BTreeSet<OutPoint>,
     /// The payments the store drops before it has the coins unspent.
     pub dropped: BTreeSet<Txid>,
-    /// The height of the last block read when each became free, where that is known.
-    pub read_to: BTreeMap<OutPoint, u32>,
-    /// The blocks above this height are to be read again for coins that are held.
+    /// Up to where the wallet watched each, where that is known.
+    pub watched: BTreeMap<OutPoint, Watched>,
+    /// Above this height a replay is due for coins that are held.
     pub again: Option<u32>,
     /// What the history knows of the coins' amounts.
     pub amounts: BTreeMap<OutPoint, u64>,
@@ -55,15 +91,14 @@ pub(crate) struct Returned {
 }
 
 impl Returned {
-    /// `read_to`: the height of the last block read when they became free.
     pub(crate) fn of(
         coins: BTreeSet<OutPoint>,
         dropped: BTreeSet<Txid>,
-        read_to: Option<u32>,
+        watched: Option<Watched>,
     ) -> Self {
         Self {
-            read_to: (read_to.into_iter())
-                .flat_map(|height| coins.iter().map(move |coin| (*coin, height)))
+            watched: (watched.into_iter())
+                .flat_map(|watched| coins.iter().map(move |coin| (*coin, watched)))
                 .collect(),
             coins,
             dropped,
@@ -74,10 +109,10 @@ impl Returned {
     pub(crate) fn add(&mut self, more: Self) {
         for coin in &more.coins {
             let known = self.coins.contains(coin);
-            match (self.read_to.get(coin), more.read_to.get(coin)) {
-                (Some(before), Some(now)) => self.read_to.insert(*coin, *before.min(now)),
-                (None, Some(now)) if !known => self.read_to.insert(*coin, *now),
-                _ => self.read_to.remove(coin),
+            match (self.watched.get(coin), more.watched.get(coin)) {
+                (Some(before), Some(now)) => self.watched.insert(*coin, before.lower(*now)),
+                (None, Some(now)) if !known => self.watched.insert(*coin, *now),
+                _ => self.watched.remove(coin),
             };
         }
         self.coins.extend(more.coins);
@@ -89,8 +124,8 @@ impl Returned {
 
     /// The blocks above `height` are replaced: others are read there.
     pub(crate) fn replaced_above(&mut self, height: u32) {
-        for read_to in self.read_to.values_mut() {
-            *read_to = (*read_to).min(height);
+        for watched in self.watched.values_mut() {
+            *watched = watched.lower(Watched::to(height));
         }
     }
 
@@ -100,18 +135,18 @@ impl Returned {
         self.amounts.retain(|coin, _| !coins.contains(coin));
     }
 
-    /// The amount of the coins that the store does not tell of yet, once it is known that they
+    /// The amounts of the coins that the store does not tell of yet, once it is known that they
     /// take longer. Only of those that are free for sure: no block above `processed`, the height
     /// of the last one read, was read since.
-    pub(crate) fn late(&self, processed: u32) -> u64 {
+    pub(crate) fn late(&self, processed: u32) -> BTreeMap<OutPoint, u64> {
         if self.looks < SHOWN_FROM {
-            return 0;
+            return BTreeMap::new();
         }
         let sure = |coin| {
-            self.coins.contains(coin) && self.read_to.get(coin).is_some_and(|to| processed <= *to)
+            self.coins.contains(coin) && self.watched.get(coin).is_some_and(|w| processed <= w.to)
         };
         let late = self.amounts.iter().filter(|(coin, _)| sure(*coin));
-        late.map(|(_, amount)| amount).sum()
+        late.map(|(coin, amount)| (*coin, *amount)).collect()
     }
 
     /// Takes in what a look found. Whether the log should say that coins still wait.
@@ -374,7 +409,7 @@ impl NetworkSession {
         lacks.retain(|coin| !had.contains(coin));
         let out: Vec<&OutPoint> = had.difference(&here).collect();
         if !out.is_empty() {
-            tracing::info!(wallet = %id, coins = ?out, "coins that were held are not back: the blocks that were read again took them out");
+            tracing::info!(wallet = %id, coins = ?out, "coins that were held are not back: the replay took them out");
         }
         self.hub
             .note_returned(id, Returned::of(lacks, BTreeSet::new(), None));
@@ -419,9 +454,8 @@ impl NetworkSession {
         self.read_again(&live, id).await;
     }
 
-    /// Lowers the scan of wallet `id` to where the blocks are to be read again
-    /// ([`Returned::again`]). Whether nothing is left to read again; the next look tries once
-    /// more.
+    /// Lowers the scan of wallet `id` to where the replay is to start ([`Returned::again`]).
+    /// Whether none is due any more; the next look tries once more.
     async fn read_again(&self, live: &Live, id: WalletId) -> bool {
         loop {
             let Some(from) = self.hub.returned_coins(&id).and_then(|r| r.again) else {
@@ -478,10 +512,8 @@ impl NetworkSession {
                 .collect()
         });
         // Their coins were claimed until now, so no block's spend of one went unseen.
-        let read_to = self.hub.wallet_state(&id).map(|s| s.processed_height);
         self.hub.sends_over(&id, over.iter().copied());
-        self.hub
-            .note_returned(id, Returned::of(coins, BTreeSet::new(), read_to));
+        (self.hub).note_free(id, coins, BTreeSet::new(), Watched::to);
         self.reread_balances(id).await;
     }
 
@@ -492,9 +524,16 @@ impl NetworkSession {
         id: WalletId,
         core: &ManagedWalletInfo,
     ) -> Result<bool, EngineError> {
-        let replaying =
-            (self.hub.wallet_state(&id)).is_none_or(|s| s.replaying_at(core.synced_height()));
-        Ok(!replaying && live.replay.is_through(id, core).await?)
+        let Some(state) = self.hub.wallet_state(&id) else {
+            return Ok(false);
+        };
+        // Nothing was stored yet in this session: then the wallet has to be as it was read first.
+        let (lost, untold) = live.replay.is_lost_or_untold(id);
+        let changed = state.first_generation != Some(core.account_generation());
+        Ok(
+            !(state.replaying_at(core.synced_height()) || !lost && untold && changed)
+                && live.replay.is_through(id, core).await?,
+        )
     }
 
     async fn read_from_store(
@@ -584,8 +623,10 @@ impl NetworkSession {
             if !through || !stored.is_as_far(heights) {
                 break;
             }
-            let read_to =
-                (self.hub.returned_coins(&id)).map_or_else(BTreeMap::new, |now| now.read_to);
+            // Which blocks the store has can't be told: each coin from its own block on.
+            let unsure = live.replay.is_lost_or_untold(id).0;
+            let watched = (self.hub.returned_coins(&id).filter(|_| !unsure))
+                .map_or_else(BTreeMap::new, |now| now.watched);
             look.settled.append(&mut stored.gone);
             self.leave_used(
                 id,
@@ -595,12 +636,12 @@ impl NetworkSession {
                 &lost,
                 &mut look,
             );
-            // Blocks were read since: they are read again with the coin in the wallet. None of
-            // those spends a coin whose own transaction is in no block.
-            let missed = |coin: &OutPoint, utxo: &Utxo| match read_to.get(coin) {
+            // Blocks were read since: a replay goes over them with the coin in the wallet. None
+            // of those spends a coin whose own transaction is in no block.
+            let missed = |coin: &OutPoint, utxo: &Utxo| match watched.get(coin) {
                 _ if !utxo.is_confirmed => None,
-                Some(height) if heights.0 <= *height => None,
-                Some(height) => Some(height.saturating_sub(1)),
+                Some(watched) if heights.0 <= watched.to => None,
+                Some(watched) => Some(watched.from),
                 None => Some(utxo.height.saturating_sub(1)),
             };
             let late: BTreeMap<OutPoint, (Utxo, u32)> = (stored.free.iter())
@@ -641,11 +682,11 @@ impl NetworkSession {
         Ok(Some(look))
     }
 
-    /// Puts the coins of `late` in the wallet, held until the blocks above the height of each are
-    /// read again. Returns those that are left when the wallet has been locked for long enough.
+    /// Puts the coins of `late` in the wallet, held until a replay from the height of each is
+    /// done. Returns those that are left when the wallet has been locked for long enough.
     ///
     /// One that such a block spends is out already, and the store does not know that: it is told
-    /// as the block is read again. That is asked for once.
+    /// by the replay. That is asked for once.
     async fn hold_late(
         &self,
         id: WalletId,
@@ -700,7 +741,7 @@ impl NetworkSession {
             .collect())
     }
 
-    /// Holds `coins` of wallet `id` until the blocks above `from` are read again.
+    /// Holds `coins` of wallet `id` until a replay from `from` is done.
     /// They stay held when that can't be stored, and the next look tries once more.
     async fn hold(
         &self,
@@ -722,7 +763,7 @@ impl NetworkSession {
         (self.hub.history).with_wallet(id, |h| h.rescan_holds.extend(holds(target)));
         self.write_marks(id, crate::rescan_hold::hold_marks(&holds(target)))
             .await?;
-        tracing::info!(wallet = %id, coins = coins.len(), from, "coins that are free again are held until the blocks since are read again");
+        tracing::info!(wallet = %id, coins = coins.len(), from, "coins that are free again are held until a replay is done");
         Ok(())
     }
 

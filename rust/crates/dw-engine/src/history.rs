@@ -2268,9 +2268,27 @@ impl WalletHistory {
     /// The heights of the blocks with another payment of a coin that a payment out of a block
     /// spends.
     pub(crate) fn rival_blocks(&self) -> BTreeSet<u32> {
+        let mut open: HashMap<OutPoint, BTreeSet<Txid>> = HashMap::new();
+        for (txid, e) in self.open_payments() {
+            for input in &e.tx.input {
+                let by = open.entry(input.previous_output).or_default();
+                by.insert(*txid);
+            }
+        }
         let mut heights = rival_heights(&self.txs);
-        heights.extend(self.block_spends.values().map(|s| s.height));
+        // A payment's own block stays noted here once it is in it.
+        heights.extend(
+            (self.block_spends.iter())
+                .filter(|(coin, spend)| {
+                    (open.get(coin)).is_some_and(|by| by.iter().any(|t| *t != spend.spender_txid))
+                })
+                .map(|(_, spend)| spend.height),
+        );
         heights
+    }
+
+    fn open_payments(&self) -> impl Iterator<Item = (&Txid, &TxEntry)> {
+        (self.txs.iter()).filter(|(_, e)| e.context.block_info().is_none())
     }
 
     /// The payments out of a block that can't go through any more: another payment of one of
@@ -2296,9 +2314,7 @@ impl WalletHistory {
                 taken.entry(*coin).or_default().insert(spend.spender_txid);
             }
         }
-        let open: Vec<(&Txid, &TxEntry)> = (self.txs.iter())
-            .filter(|(_, e)| e.context.block_info().is_none())
-            .collect();
+        let open: Vec<(&Txid, &TxEntry)> = self.open_payments().collect();
         let mut lost: BTreeSet<Txid> = (open.iter())
             .filter(|(txid, e)| {
                 (e.tx.input.iter()).any(|i| {

@@ -4552,7 +4552,6 @@ impl NetworkSession {
             self.spends
                 .release(&wallet, crate::send::SpendOwner::Tx(*t));
         }
-        self.hub.note_given_back(wallet, released);
         Ok(abandoned)
     }
 
@@ -6197,7 +6196,6 @@ impl NetworkSession {
             self.spends
                 .release(&wallet, crate::send::SpendOwner::Tx(*t));
         }
-        self.hub.note_given_back(wallet, plan.freed);
         self.finish_abandons(manager, wallet, &abandoned, checkpoint)
             .await?;
         tracing::info!(%wallet, dropped = ?abandoned, ?winner, "dropped transactions that can never confirm");

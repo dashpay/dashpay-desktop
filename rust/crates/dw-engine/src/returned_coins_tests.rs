@@ -1,6 +1,13 @@
 //! Coins that are free again are back in the open wallet as a start has them, once and only if
 //! nothing uses them.
 
+#[path = "freed_coin_heights_tests.rs"]
+mod freed_coin_heights_tests;
+#[path = "freed_coins_tests.rs"]
+mod freed_coins_tests;
+#[path = "library_rules_tests.rs"]
+mod library_rules_tests;
+
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -12,7 +19,7 @@ use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoIn
 use super::super::own_spend_disk_tests::{rival, spendable_for};
 use super::other_coins_tests::{DENOM, coinjoin_address, found_now};
 use super::*;
-use crate::returned_coins::Returned;
+use crate::returned_coins::{Returned, Watched};
 use crate::send::SpendOwner;
 
 /// A wallet that found its coins in this session, final since: no scan gives them again.
@@ -87,7 +94,7 @@ impl Wallet {
         }
     }
 
-    fn with_core<T: Send + 'static>(
+    pub(super) fn with_core<T: Send + 'static>(
         &self,
         f: impl FnOnce(&mut ManagedWalletInfo) -> T + Send + 'static,
     ) -> T {
@@ -123,7 +130,7 @@ impl Wallet {
 
     fn free_again(&self, coins: &[OutPoint]) {
         let coins = coins.iter().copied().collect();
-        let returned = Returned::of(coins, BTreeSet::new(), Some(self.tip.get()));
+        let returned = Returned::of(coins, BTreeSet::new(), Some(Watched::to(self.tip.get())));
         self.session().hub.note_returned(self.id, returned);
         self.settled();
     }
@@ -280,7 +287,11 @@ fn a_coin_in_use_stays_out() {
     let wallet = Wallet::new();
     let (session, id, coin) = (wallet.session(), wallet.id, wallet.coins[0]);
     let out = |what: &str| {
-        let returned = Returned::of(BTreeSet::from([coin]), BTreeSet::new(), Some(u32::MAX));
+        let returned = Returned::of(
+            BTreeSet::from([coin]),
+            BTreeSet::new(),
+            Some(Watched::to(u32::MAX)),
+        );
         session.hub.note_returned(id, returned);
         super::super::own_spend_balance_tests::reconciles_done(&wallet.engine, &session);
         assert!(session.hub.returned_coins(&id).is_some(), "{what}");
@@ -706,6 +717,7 @@ fn a_coin_that_goes_while_it_waits_stays_out() {
         let hub = &wallet.session().hub;
         hub.returned_unread.store(false, Ordering::SeqCst);
         hub.returned_stays.store(false, Ordering::SeqCst);
+        wallet.until_stored();
         wallet.another_block();
         for when in ["open", "after a start"] {
             let figures = wallet.figures();
@@ -780,7 +792,7 @@ fn a_coin_of_no_account_stays_out() {
     }
 }
 
-/// No block is read again when none was read since.
+/// No replay is due when no block was read since.
 #[test]
 fn a_coin_that_is_free_again_is_back_at_once() {
     for way in [Way::Mined, Way::Locked] {
@@ -791,7 +803,7 @@ fn a_coin_that_is_free_again_is_back_at_once() {
             wallet.scan();
         }
         wallet.settled();
-        assert_eq!(reads(), before, "{way:?}: no block is read again");
+        assert_eq!(reads(), before, "{way:?}: no replay");
         assert_eq!(wallet.total(), 2 * COIN + COIN / 2 - 1_000, "{way:?}");
         assert!(spendable(
             &wallet.engine,
@@ -802,7 +814,7 @@ fn a_coin_that_is_free_again_is_back_at_once() {
     }
 }
 
-/// A payment that was reviewed before the blocks are read again is sent as it was approved: it
+/// A payment that was reviewed before a replay is sent as it was approved: it
 /// has its own coins. Another one can be prepared once that is done.
 #[test]
 fn a_signed_payment_is_sent_as_it_was_approved() {
@@ -820,7 +832,7 @@ fn a_signed_payment_is_sent_as_it_was_approved() {
     wallet.in_the_next_block(&gone);
     wallet.reads_in_one_go(true);
     let session = wallet.session();
-    eventually("the blocks are read again", || {
+    eventually("the replay runs", || {
         super::super::own_spend_balance_tests::reconciles_done(&wallet.engine, &session);
         synced(&wallet.engine, &session, wallet.id) < wallet.tip.get()
     });
@@ -912,7 +924,7 @@ impl Draft {
 }
 
 /// Has the wallet read the blocks up to the tip with the second coin free again, and waits until
-/// it is held. Then the blocks are read again, unless `stays`.
+/// it is held. Then the replay starts, unless `stays`.
 fn holds_the_second_coin(wallet: &Wallet, stays: bool, is_final: bool) {
     let session = wallet.session();
     session.hub.returned_stays.store(stays, Ordering::SeqCst);
@@ -922,7 +934,7 @@ fn holds_the_second_coin(wallet: &Wallet, stays: bool, is_final: bool) {
         (session.hub.rescan_held(&wallet.id)).contains(&wallet.coins[1])
     });
     if !stays {
-        eventually("the blocks are read again", || {
+        eventually("the replay runs", || {
             super::super::own_spend_balance_tests::reconciles_done(&wallet.engine, &session);
             synced(&wallet.engine, &session, wallet.id) < wallet.tip.get()
         });
@@ -1009,7 +1021,7 @@ fn the_other_coin_of_a_signed_payment_is_free_again() {
         let elsewhere = wallet.leaves_nothing(wallet.coins[2]);
         let sent = if sent_first {
             session.hub.look_for_returned(wallet.id);
-            eventually("the blocks are read again", || {
+            eventually("the replay runs", || {
                 super::super::own_spend_balance_tests::reconciles_done(&wallet.engine, &session);
                 synced(&wallet.engine, &session, wallet.id) < wallet.tip.get()
             });
@@ -1043,7 +1055,7 @@ fn the_other_coin_of_a_signed_payment_is_free_again() {
     }
 }
 
-/// Until the blocks are read again the coin is in no figure and in no list, and nothing takes it;
+/// Until the replay is done the coin is in no figure and in no list, and nothing takes it;
 /// also in a wallet that is opened anew, without a network.
 #[test]
 fn a_coin_counts_once_the_wallet_is_up_to_date() {
@@ -1138,6 +1150,36 @@ fn locked_change_is_back_after_an_abandon() {
     assert_eq!(wallet.figures(), figures);
 }
 
+/// The same when it can't be told any more which blocks the store has: with the next block.
+#[test]
+fn locked_change_is_back_with_the_next_block_at_the_latest() {
+    for unsure in [false, true] {
+        let wallet = Wallet::new();
+        let (engine, id) = (&wallet.engine, wallet.id);
+        let source = CoinSource::Outpoints(vec![wallet.coins[0]]);
+        let first = wallet.out_again(source, COIN / 2, false, false);
+        wallet.hear_a_lock(&first);
+        wait_stored(&wallet.session(), id, &[first.txid()]);
+        wallet.restart();
+        let own = own_scripts(engine, &wallet.session(), id);
+        let change = super::super::own_spend_disk_tests::change_of(&first, &own);
+        let before = wallet.figures();
+        let source = CoinSource::Outpoints(vec![change]);
+        let second = wallet.out_again(source, COIN / 4, false, false);
+        wait_stored(&wallet.session(), id, &[second.txid()]);
+        if unsure {
+            wallet.session().live().unwrap().replay.lose_scan(id);
+        }
+        abandon(engine, &wallet.session(), id, second.txid());
+        wallet.settled();
+        if !wallet.figures().coins.contains(&change) {
+            assert!(unsure);
+            wallet.another_block();
+        }
+        assert_eq!(wallet.figures(), before, "unsure {unsure}");
+    }
+}
+
 /// The same with a coin in a block beside it: one scan is enough for both.
 #[test]
 fn locked_change_is_back_with_another_coin() {
@@ -1202,13 +1244,52 @@ fn coins_of_several_payments_are_back_together() {
     wallet.tip.set(wallet.tip.get() + 1);
     wallet.reads_in_one_go(true);
     super::super::own_spend_balance_tests::reconciles_done(engine, &wallet.session());
-    eventually("the blocks are read again", || {
+    eventually("the replay runs", || {
         synced(engine, &wallet.session(), id) < wallet.tip.get()
     });
     assert_eq!(synced(engine, &wallet.session(), id), first - 1);
     wallet.scan();
     wallet.settled();
     assert_eq!(wallet.total(), 3 * COIN + 2 * (COIN / 2 - 1_000));
+}
+
+/// A rescan of two wallets that can't start for the second one reads no blocks of it again, and
+/// brings the first one's coin.
+#[test]
+fn a_rescan_that_fails_for_one_wallet_leaves_it_as_it_is() {
+    let wallet = with_final_coins();
+    let (session, id) = (wallet.session(), wallet.id);
+    let other = super::super::own_spend_disk_tests::second_wallet(&wallet.engine, &session);
+    let tip = wallet.tip.get();
+    super::super::deliver(&wallet.engine, &session, other, move |wm| {
+        Box::pin(async move {
+            use platform_wallet::key_wallet_manager::WalletInterface;
+            wm.update_wallet_synced_height(&other.0, tip);
+        })
+    });
+    super::super::own_spend_balance_tests::reconciles_done(&wallet.engine, &session);
+    wallet.lacks(&wallet.coins[..1]);
+    let db = rusqlite::Connection::open(session.data_dir().join(dw_appdb::APP_DB_FILE)).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TRIGGER refuses BEFORE INSERT ON settings_kv \
+         WHEN NEW.scope = '{other}' AND NEW.key = 'replay' \
+         BEGIN SELECT RAISE(ABORT, 'test: not stored'); END;"
+    ))
+    .unwrap();
+    let s = Arc::clone(&session);
+    let rescan = session.on_runtime(async move {
+        let from = move |wallet: &WalletId| if *wallet == other { 1 } else { FUNDED_AT };
+        s.start_rescan(vec![id, other], 1, from).await
+    });
+    assert!(wallet.engine.block_on(rescan).is_err());
+    db.execute_batch("DROP TRIGGER refuses;").unwrap();
+    assert!(session.hub.returned_coins(&other).is_none());
+    super::super::own_spend_balance_tests::reconciles_done(&wallet.engine, &session);
+    assert_eq!(synced(&wallet.engine, &session, other), tip);
+    wallet.scan();
+    wallet.settled();
+    assert_eq!(wallet.total(), 3 * COIN);
 }
 
 /// A rescan takes a coin out that a block had spent and the store has unspent.
@@ -1247,7 +1328,7 @@ fn the_lowest_height_counts() {
     assert!(session.hub.returned_coins(&id).is_none());
 }
 
-/// The blocks can't be read again at first: the coin stays held, and that is tried again.
+/// The replay can't start at first: the coin stays held, and that is tried again.
 #[test]
 fn a_coin_counts_at_the_next_try() {
     let (wallet, _) = second_coin_goes(Way::Mined);

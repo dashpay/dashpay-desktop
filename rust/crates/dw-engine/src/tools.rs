@@ -1065,9 +1065,9 @@ impl NetworkSession {
             }
         }
         let mut fork_rescans = Vec::new();
-        let mut taken_in = BTreeSet::new();
         let mut failed = None;
         for id in wallets {
+            let mut taken_in = BTreeSet::new();
             if self.upgrade_replay(id).await.is_some() {
                 self.set_upgrade_replay(id, None).await;
             }
