@@ -1075,9 +1075,11 @@ impl Vault {
         }
         if matches!(file::read(&self.shared.dir), Ok(Some(there)) if there == *next) {
             tracing::warn!("the vault file landed, though each of its writes failed");
-            let dir = self.shared.dir.clone();
+            let (dir, vault) = (self.shared.dir.clone(), Arc::downgrade(&self.shared));
             std::thread::spawn(move || {
-                file::sync_again(&file::SYNC_AGAIN_AFTER, || file::sync_dir(&dir));
+                let open = || vault.strong_count() > 0;
+                let sync = || file::sync_dir(&dir);
+                file::sync_again(&file::SYNC_AGAIN_AFTER, Duration::from_secs(1), open, sync);
             });
             return Ok(());
         }

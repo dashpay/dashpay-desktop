@@ -343,29 +343,35 @@ pub(crate) fn sync_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The waits before each further sync of a folder whose sync failed.
-pub(crate) const SYNC_AGAIN_AFTER: [Duration; 4] = [
-    Duration::from_secs(1),
-    Duration::from_secs(10),
-    Duration::from_secs(60),
-    Duration::from_secs(600),
-];
+/// The seconds before each further sync of a folder whose sync failed.
+pub(crate) const SYNC_AGAIN_AFTER: [u32; 4] = [1, 10, 60, 600];
 
-/// Syncs again after each of `waits` until that holds, and says in the log
-/// whether it did.
-pub(crate) fn sync_again(waits: &[Duration], sync: impl Fn() -> std::io::Result<()>) -> bool {
-    for (n, wait) in waits.iter().enumerate() {
-        std::thread::sleep(*wait);
+/// Syncs again after each of `waits` (in `tick`s) until that holds, and says in
+/// the log whether it did. It ends once the vault is not `open` any more.
+pub(crate) fn sync_again(
+    waits: &[u32],
+    tick: Duration,
+    open: impl Fn() -> bool,
+    sync: impl Fn() -> std::io::Result<()>,
+) -> bool {
+    let mut last = None;
+    for wait in waits {
+        for _ in 0..*wait {
+            std::thread::sleep(tick);
+            if !open() {
+                return false;
+            }
+        }
         match sync() {
             Ok(()) => {
                 tracing::info!("the vault folder is synced after all");
                 return true;
             }
-            Err(e) if n + 1 == waits.len() => {
-                tracing::warn!(error = %e, "the vault folder was not synced: a power cut may undo the last change");
-            }
-            Err(_) => {}
+            Err(e) => last = Some(e),
         }
+    }
+    if let Some(e) = last {
+        tracing::warn!(error = %e, "the vault folder was not synced: a power cut may undo the last change");
     }
     false
 }
@@ -618,23 +624,28 @@ mod tests {
         assert_eq!(read(dir).unwrap().unwrap(), a_vault_file(2));
     }
 
-    /// A folder whose sync failed is synced again until that holds, or the last wait is over.
+    /// A folder whose sync failed is synced again until that holds, the last wait is over or the
+    /// vault is closed.
     #[test]
     fn a_folder_is_synced_again_until_it_holds() {
-        let run = |holds_at: usize| {
+        let run = |holds_at: usize, closed_after: usize| {
             let syncs = std::cell::Cell::new(0);
-            let synced = sync_again(&[Duration::from_millis(1); 4], || {
+            let sync = || {
                 syncs.set(syncs.get() + 1);
                 match syncs.get() >= holds_at {
                     true => Ok(()),
                     false => Err(std::io::Error::other("busy")),
                 }
-            });
+            };
+            let open = || syncs.get() < closed_after;
+            let synced = sync_again(&[1; 4], Duration::from_millis(1), open, sync);
             (synced, syncs.get())
         };
-        assert_eq!(run(1), (true, 1));
-        assert_eq!(run(3), (true, 3));
-        assert_eq!(run(5), (false, 4));
+        assert_eq!(run(1, 9), (true, 1));
+        assert_eq!(run(3, 9), (true, 3));
+        assert_eq!(run(5, 9), (false, 4));
+        assert_eq!(run(3, 2), (false, 2), "the vault is closed meanwhile");
+        assert_eq!(run(1, 0), (false, 0));
     }
 
     /// Only the move's own `Ok` ends in a save that worked, and only a file held open is tried again.
