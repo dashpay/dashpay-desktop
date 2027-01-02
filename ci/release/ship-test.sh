@@ -177,7 +177,7 @@ way() {
   check "with all of them green the version is Latest, and the update tests with the real feed start" \
     'says 10 "v1.0.1 is released" && [[ $(latest) == v1.0.1 && "$(last linux-smoke.yml .display_title)" == "Linux update test from v1.0.0 to v1.0.1" && "$(last macos-qa.yml .display_title)" == "macOS update test from v1.0.0 to v1.0.1" && $(last macos-qa.yml .inputs.sha) == $(git rev-parse v1.0.0) ]]'
   ended linux-smoke.yml success; ended macos-qa.yml success; ship
-  check "and at the end it says that the version is out, and what is left to do by hand" 'says 0 "v1.0.1 is released, and v1.0.0 updates to it" && grep -q "the update on Windows" "$work/out"'
+  check "and at the end it says that the version is out, and what is left to do by hand" 'says 0 "v1.0.1 is released, and v1.0.0 updates to it" && grep -q "To start by hand: the update test on Windows" "$work/out"'
   n=$(state '[.runs[] | length] | add'); ship
   check "called once more it changes nothing" '[[ $rc -eq 0 && $(state "[.runs[] | length] | add") -eq $n ]]'
 
