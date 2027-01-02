@@ -23,10 +23,6 @@ pub const P2PKH_OUTPUT_SIZE: usize = 34;
 /// Version and type (4) plus lock time (4).
 const TX_OVERHEAD: usize = 8;
 
-/// Dash Core's default discard rate (`DEFAULT_DISCARD_FEE`, 10000 duffs/kB):
-/// a remainder below the dust threshold at this rate goes to the fee.
-pub const DISCARD_FEE_PER_KB: u64 = 10_000;
-
 /// Serialized size of a compact-size integer.
 pub fn compact_size_len(n: usize) -> usize {
     match n {
@@ -42,10 +38,11 @@ pub fn fee_for_size(fee_per_kb: u64, size: usize) -> u64 {
     (fee_per_kb * size as u64).div_ceil(1000)
 }
 
-/// `IsDust` of a P2PKH output at the discard rate: below the cost of
-/// spending it (output + input size at that rate).
-pub fn is_dust(value: u64) -> bool {
-    value < fee_for_size(DISCARD_FEE_PER_KB, P2PKH_OUTPUT_SIZE + P2PKH_INPUT_SIZE)
+/// Whether what is left of a transaction's coins goes to its fee: it is no more
+/// than making a change output and spending it cost. Dash Core keeps more, down
+/// to what both cost at a tenth of this rate (`DEFAULT_DISCARD_FEE`).
+fn goes_to_the_fee(left: u64, fee_per_kb: u64) -> bool {
+    left <= fee_for_size(fee_per_kb, P2PKH_OUTPUT_SIZE + P2PKH_INPUT_SIZE)
 }
 
 /// The transaction builder's arithmetic for one tally item (coins of one
@@ -113,8 +110,8 @@ impl TxBudget {
         self.outputs.len()
     }
 
-    /// The plan when committed: a remainder that is dust goes to the fee
-    /// (no change output), otherwise it becomes change and pays for the
+    /// The plan when committed: a small remainder goes to the fee (no change
+    /// output), otherwise it becomes change and pays for the
     /// change output's size (`CTransactionBuilder::Commit`).
     pub fn finish(self) -> TxPlan {
         let left = self.amount_left();
@@ -129,7 +126,7 @@ impl TxBudget {
         }
         let left = left as u64;
         let base_fee = fee_for_size(self.fee_per_kb, self.size_with(0));
-        if is_dust(left) {
+        if goes_to_the_fee(left, self.fee_per_kb) {
             TxPlan {
                 fee: base_fee + left,
                 change: None,
@@ -311,7 +308,7 @@ pub fn plan_collaterals(tally: &Tally, try_denominated: bool, fee_per_kb: u64) -
     }
     let plan = b.finish();
     // The builder spent everything: no change (Core asserts the remainder
-    // is dust here).
+    // is worth none here).
     (plan.change.is_none() && !plan.invalid).then_some(plan)
 }
 
@@ -341,22 +338,21 @@ pub fn min_value_to_mix(has_collateral_inputs: bool) -> u64 {
 mod tests {
     use super::*;
 
-    const FEE: u64 = 1_000;
+    const FEE: u64 = 100_000;
 
     #[test]
     fn budget_matches_core_size_arithmetic() {
-        // 1 input, 2 outputs: 8 + 1 + 148 + 1 + 68 = 226 bytes, 226 duffs.
+        // 1 input, 2 outputs: 8 + 1 + 148 + 1 + 68 = 226 bytes.
         let mut b = TxBudget::new(1_000_000, 1, FEE);
         assert!(b.add(400_000));
         assert!(b.add(400_000));
-        assert_eq!(b.amount_left(), 1_000_000 - 800_000 - 226);
+        assert_eq!(b.amount_left(), 1_000_000 - 800_000 - 22_600);
         let plan = b.finish();
         // Change pays for its own 34 bytes.
-        assert_eq!(plan.fee, 260);
-        assert_eq!(plan.change, Some(1_000_000 - 800_000 - 260));
+        assert_eq!(plan.fee, 26_000);
+        assert_eq!(plan.change, Some(1_000_000 - 800_000 - 26_000));
         assert_eq!(fee_for_size(1_000, 225), 225);
         assert_eq!(fee_for_size(1_500, 1), 2);
-        assert!(is_dust(1_819) && !is_dust(1_820));
     }
 
     #[test]
@@ -515,6 +511,70 @@ mod tests {
             )
             .is_some()
         );
+    }
+
+    /// What no output takes is change only where it is worth more than making
+    /// and spending the change costs: 34 and 148 bytes.
+    #[test]
+    fn a_rest_is_change_only_above_what_change_costs() {
+        const OUTPUT: u64 = 3_400;
+        // One input and one output of the smallest denomination: 192 bytes.
+        let bare = SMALLEST_DENOMINATION + 19_200;
+        for rest in [0, 1_819, 1_820, 3_399, 3_400, 3_401, 18_200] {
+            let mut b = TxBudget::new(bare + rest, 1, FEE);
+            assert!(b.add(SMALLEST_DENOMINATION));
+            let plan = b.finish();
+            assert_eq!((plan.change, plan.fee), (None, 19_200 + rest), "{rest}");
+        }
+        let mut b = TxBudget::new(bare + 18_201, 1, FEE);
+        assert!(b.add(SMALLEST_DENOMINATION));
+        let plan = b.finish();
+        assert_eq!(plan.change, Some(18_201 - OUTPUT));
+        assert_eq!(plan.fee, 19_200 + OUTPUT);
+    }
+
+    /// Whatever the coins, a plan adds up, and pays the rate for its largest size
+    /// and at most one rest more.
+    #[test]
+    fn every_plan_pays_the_rate_and_adds_up() {
+        let mut seed = 11u64;
+        let mut next = |below: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) % below
+        };
+        let (mut made, mut kept) = (0, 0);
+        for _ in 0..4_000 {
+            let most = 10u64.pow(4 + next(6) as u32);
+            let tally = Tally {
+                amount: 1 + next(most),
+                inputs: 1 + next(20) as usize,
+            };
+            let target = next(tally.amount) as i64 + 1;
+            let plans = [
+                plan_denominations(&tally, target, next(2) == 1, [0; 5], 50, 300, FEE),
+                plan_collaterals(&tally, next(2) == 1, FEE),
+            ];
+            for plan in plans.into_iter().flatten() {
+                let case = format!("{tally:?}: {plan:?}");
+                assert!(!plan.invalid, "{case}");
+                let out = plan.outputs.iter().sum::<u64>() + plan.change.unwrap_or(0);
+                assert_eq!(out + plan.fee, tally.amount, "{case}");
+                let outputs = plan.outputs.len() + usize::from(plan.change.is_some());
+                let size = TX_OVERHEAD
+                    + compact_size_len(tally.inputs)
+                    + tally.inputs * P2PKH_INPUT_SIZE
+                    + compact_size_len(outputs)
+                    + outputs * P2PKH_OUTPUT_SIZE;
+                let least = fee_for_size(FEE, size);
+                assert!(
+                    (least..=least + 18_200).contains(&plan.fee),
+                    "{least}: {case}"
+                );
+                made += 1;
+                kept += usize::from(plan.change.is_some());
+            }
+        }
+        assert!(made > 500 && kept > 50, "{made} {kept}");
     }
 
     #[test]
