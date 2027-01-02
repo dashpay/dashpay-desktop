@@ -495,6 +495,8 @@ pub struct RefusedScreen {
     /// [`ProvedState::unchanged`].
     pub unchanged: Line,
     pub way_out_line: Line,
+    /// A second way out, where the first may lead nowhere.
+    pub other_way_out: Option<Line>,
     pub buttons: Vec<Button>,
     /// [`ISSUES_HINT`], under the buttons with Report a problem.
     pub hint: Option<Line>,
@@ -515,6 +517,7 @@ impl RefusedScreen {
                 None => REFUSED_KEEP,
             },
             way_out_line: way_out.line(),
+            other_way_out: None,
             buttons: way_out.buttons(),
             hint: way_out.reports().then_some(ISSUES_HINT),
         }
@@ -526,6 +529,14 @@ impl RefusedScreen {
             let at = (self.buttons.iter().position(|b| *b == RESTORE)).map_or(0, |i| i + 1);
             self.buttons.insert(at, RECOVER);
         }
+    }
+
+    /// The ways out of a damaged file beside the screen's own: nobody can tell
+    /// which version opens this data, and there may be none.
+    pub fn offer_to_start_over(&mut self) {
+        self.other_way_out = Some(WayOut::Damaged.line());
+        self.buttons = WayOut::Damaged.buttons();
+        self.hint = Some(ISSUES_HINT);
     }
 
     pub fn offers_recover(&self) -> bool {
@@ -540,13 +551,17 @@ impl RefusedScreen {
         self.offer_recover();
     }
 
+    /// Its lines in their order: intro, detail, unchanged, and each way out.
+    pub fn lines(&self) -> Vec<Line> {
+        let lines = [self.intro, self.detail, self.unchanged, self.way_out_line];
+        lines.into_iter().chain(self.other_way_out).collect()
+    }
+
     /// "{intro}: {detail} {unchanged} {wayOut}" with `{folder}` filled in.
     pub fn text(&self, folder: &str) -> String {
-        format!(
-            "{}: {} {} {}",
-            self.intro.text, self.detail.text, self.unchanged.text, self.way_out_line.text
-        )
-        .replace("{folder}", folder)
+        let lines: Vec<&str> = self.lines().iter().map(|l| l.text).collect();
+        let (intro, rest) = (lines[0], lines[1..].join(" "));
+        format!("{intro}: {rest}").replace("{folder}", folder)
     }
 
     /// Title, text, buttons, hint: what the screen shows.

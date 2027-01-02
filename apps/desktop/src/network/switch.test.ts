@@ -113,10 +113,11 @@ describe("switchOutcome", () => {
     data: { kind: "networkBusy", flows, mixing, broadcast, stalled: false, draining: false, ...more },
   });
 
-  it("keeps the damaged target's recovery screen", () => {
-    const refusal = STORE_SCREENS.damaged("/data/testnet");
-    expect(switchOutcome(storeRefusedError(refusal), "testnet", "mainnet")).toEqual({ recovery: refusal });
-  });
+  for (const name of ["damaged", "eitherWayOut"] as const)
+    it(`keeps the target's recovery screen: ${name}`, () => {
+      const refusal = STORE_SCREENS[name]("/data/testnet");
+      expect(switchOutcome(storeRefusedError(refusal), "testnet", "mainnet")).toEqual({ recovery: refusal });
+    });
 
   it("says what a busy network waits for", () => {
     expect(switchOutcome(busy(["registration"], false, false), "mainnet", "testnet")).toEqual({

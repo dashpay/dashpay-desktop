@@ -39,7 +39,7 @@ function leaveSwitchNote(note: string) {
  * encrypted, so the user can lock it (which ends a flow's lease). */
 export function switchOutcome(e: unknown, target: ChosenNetwork, from: ChosenNetwork, canLock = false): { problem: string } | { reboot: string } | { recovery: StoreRefusedData } {
   const refusal = storeRefusal(e);
-  if (refusal?.screen.textKey === "storeUpgrade.refused.wayOut.damaged") return { recovery: refusal };
+  if (refusal?.screen.lines.some((l) => l.key === "storeUpgrade.refused.wayOut.damaged")) return { recovery: refusal };
   const refused = closeRefusal(e, canLock);
   if (refused !== null) return { problem: refused };
   if (isAppError(e)) {

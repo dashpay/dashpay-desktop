@@ -178,6 +178,8 @@ dw-vault = { workspace = true, features = ["insecure-test-kdf", "fault-inject"] 
 dw-engine = { workspace = true, features = ["test-support"] }
 # What a closed session stored in app.sqlite (ipc_tests.rs).
 dw-appdb = { workspace = true }
+# A stored value of a closed network that does not read (ipc_tests.rs).
+rusqlite = { version = "0.41", features = ["bundled"] }
 # private_tempdir(): engine data roots that pass the storage permission check under any umask.
 dw-testutil = { workspace = true }
 # A real between-state store for openNetwork's upgrade notice.

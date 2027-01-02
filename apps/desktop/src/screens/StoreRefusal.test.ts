@@ -159,6 +159,7 @@ describe("the store refusal screen", () => {
       "storeUpgrade.refused.wayOut.restore",
       "storeUpgrade.refused.wayOut.damaged",
       "storeUpgrade.refused.wayOut.retired",
+      "storeUpgrade.refused.wayOut.newer",
     ]);
   });
 
@@ -1294,11 +1295,12 @@ describe("Set up from recovery phrase (Q107 C1)", () => {
   const buttonKeys = (html: string) => [...html.matchAll(/data-testid="store-refused-button-([^"]+)"/g)].map((m) => m[1]);
   const CONFIRM_TEXT = "DashPay Desktop restarts with a new, empty data folder. Reconnect your hardware wallet or restore a software wallet from its recovery phrase. Never type your device’s recovery words here. Nothing in {folder} will change.";
 
-  it("shows recovery on the damaged and retired-backup screens when the engine offers it", () => {
+  it("shows recovery on the screens whose refusal offers it", () => {
     for (const [name, refusal] of FIXTURES) expect(button(renderRefusal(refusal), recoverButton) !== null, name).toBe(refusal.screen.buttons.some((b) => b.key === RECOVER));
     expect(FIXTURES.filter(([, r]) => r.screen.buttons.some((b) => b.key === RECOVER)).map(([, r]) => r.screen.textKey)).toEqual([
       "storeUpgrade.refused.wayOut.damaged",
       "storeUpgrade.refused.wayOut.retired",
+      "storeUpgrade.refused.wayOut.newer",
     ]);
     for (const cause of ["Unexpected", "SchemaHistoryMismatch", "RetiredPoolWithoutAdopter"])
       expect(button(renderRefusal({ ...damaged, cause, screen: { ...damaged.screen, buttons: damaged.screen.buttons.filter((b) => b.key !== RECOVER) } }), recoverButton), cause).toBeNull();
@@ -1322,6 +1324,16 @@ describe("Set up from recovery phrase (Q107 C1)", () => {
       expectNoWalletFallthrough(html);
       expectStyledClasses(html);
     });
+
+  it("gives both ways out, in the language, where nobody can tell which version opens the data", () => {
+    const either = STORE_SCREENS.eitherWayOut(FOLDER);
+    const ways = [en.storeUpgrade.refused.wayOut.newer, en.storeUpgrade.refused.wayOut.damaged].map((w) => w.replaceAll("{folder}", FOLDER));
+    const html = renderRefusal(either);
+    expect(html).toContain(escaped(ways.join(" ")));
+    expect(buttonKeys(html)).toEqual([RECOVER, "storeUpgrade.refused.report", "storeUpgrade.refused.quit"]);
+    ui.set({ prefs: { ...DEFAULT_PREFS, language: "en-XA" } });
+    for (const way of ways) expect(renderRefusal(either)).not.toContain(escaped(way));
+  });
 
   it("carries the crate's damaged-store lines word for word", () => {
     const keyed = (key: string, text: string) => new RegExp(`"${key.replace(/\./g, "\\.")}",\\s*"${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`);

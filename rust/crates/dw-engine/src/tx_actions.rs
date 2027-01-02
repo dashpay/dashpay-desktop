@@ -1298,19 +1298,20 @@ pub(crate) fn forget_swept(
     }
 }
 
-/// Whether `wallet` keeps a sent mark of `txid` (its coins or its copy).
+/// Whether `wallet` keeps a sent mark of `txid` (its coins or its copy), also one that does
+/// not read: it was sent all the same.
 pub(crate) fn has_sent_mark(
     appdb: &AppDb,
     wallet: WalletId,
     txid: Txid,
 ) -> Result<bool, dw_appdb::AppDbError> {
     let scope = wallet.to_string();
-    Ok(appdb
-        .setting_lossy(&scope, &format!("{SENT_PREFIX}{txid}"))?
-        .is_some()
-        || appdb
-            .setting_lossy(&scope, &format!("{SENT_TX_PREFIX}{txid}"))?
-            .is_some())
+    for prefix in [SENT_PREFIX, SENT_TX_PREFIX] {
+        if (appdb.setting_kept(&scope, &format!("{prefix}{txid}"))?).is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// A test's fault point on the sent-mark read of an abandon's stops.

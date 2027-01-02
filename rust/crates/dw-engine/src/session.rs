@@ -708,13 +708,30 @@ impl NetworkSession {
     }
 
     /// Opens the session. Must run on the engine runtime: the manager spawns
-    /// its persistence adapter task with `tokio::spawn`.
+    /// its persistence adapter task with `tokio::spawn`. A failed open is
+    /// closed again, and only then says so ([`crate::stored_value`]).
     pub(crate) async fn open(
         network: DashNetwork,
         data_dir: PathBuf,
         sink: Arc<dyn EventSink>,
         opts: SessionOptions,
         vault_config: VaultConfig,
+    ) -> Result<Arc<Self>, EngineError> {
+        let start = Arc::new(crate::stored_value::Start::default());
+        let dir = data_dir.clone();
+        match Self::open_stores(network, data_dir, sink, opts, vault_config, &start).await {
+            Ok(session) => Ok(session),
+            Err(failed) => Err(start.told(&dir, failed).await),
+        }
+    }
+
+    async fn open_stores(
+        network: DashNetwork,
+        data_dir: PathBuf,
+        sink: Arc<dyn EventSink>,
+        opts: SessionOptions,
+        vault_config: VaultConfig,
+        start: &Arc<crate::stored_value::Start>,
     ) -> Result<Arc<Self>, EngineError> {
         let opened = Instant::now();
         let rt = Handle::current();
@@ -793,8 +810,14 @@ impl NetworkSession {
         }
 
         let dir = data_dir.clone();
-        let (appdb, names) = tokio::task::spawn_blocking(move || open_app_db(&dir)).await??;
+        let (appdb, names, newer) = tokio::task::spawn_blocking(move || {
+            let (appdb, names) = open_app_db(&dir)?;
+            let newer = crate::stored_value::opened_by_this_version(&appdb);
+            Ok::<_, EngineError>((appdb, names, newer))
+        })
+        .await??;
         let appdb = Arc::new(appdb);
+        start.newer(newer);
         // Before the persister holds wallet.sqlite and once app.sqlite,
         // where its records go, is open: no other writer can touch the
         // store, and the load reads what was dropped (#739, Q112).
@@ -920,11 +943,13 @@ impl NetworkSession {
             })
             .await??;
         }
-        let dir = data_dir.clone();
+        let (dir, opening) = (data_dir.clone(), Arc::clone(start));
         let (persister, persister_opened) = tokio::task::spawn_blocking(move || {
-            crate::store_upgrade::open_persister(&dir, persister_config)
+            let failed = |e: &dw_store_upgrade::StoreUpgradeError| opening.file_refused(e);
+            crate::store_upgrade::open_persister(&dir, persister_config, failed)
         })
         .await??;
+        start.reads_wallets();
         let persister_opened = Arc::new(persister_opened);
         // Every wallet of the file, before any loads, so a closed one is
         // checked too.

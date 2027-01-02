@@ -45,8 +45,8 @@ export function offersEarlierRestore(refusal: StoreRefusedData): boolean {
   return refusal.screen.buttons.some(({ key }) => key === refused("restore"));
 }
 
-type Detail = "contactsTable" | "shapeMismatch" | "devBuild" | "damaged" | "historyMismatch";
-type WayOut = "previous" | "support" | "restore" | "damaged" | "retired";
+type Detail = "contactsTable" | "shapeMismatch" | "devBuild" | "damaged" | "historyMismatch" | "tooNew";
+type WayOut = "previous" | "support" | "restore" | "damaged" | "retired" | "newer";
 
 /** `screen_for`'s screen for a refusal with `detail`, a file this start changed nothing in, and `wayOut`:
  * its buttons Set up from recovery phrase (damaged or retired), Restore earlier data (restore only), Report a
@@ -214,15 +214,25 @@ export function sampleError(cls: ErrorClass): AppError {
   return { code, message: `fixture: ${code} (${cls})`, data };
 }
 
+/** A file that nobody can tell which version opens: the newer version's way out, then the damaged file's. */
+const eitherWayOut = (folder: string): StoreRefusedData => {
+  const newer = refusedScreen(folder, "StoredValueUnread", "tooNew", "newer");
+  const { lines, buttons } = refusedScreen(folder, "StoredValueUnread", "damaged", "damaged").screen;
+  const start = lines[3];
+  return { ...newer, screen: { ...newer.screen, text: `${newer.screen.text} ${start.text}`, lines: [...newer.screen.lines, start], buttons } };
+};
+
 /** `screen_for`'s screens, each with the variant that gives it: a fork file this build can't read yet, for
  * the version before (Quit only); one whose layout is off (Report a problem); a migrated file with a
- * verified backup (Restore earlier data); and a damaged store or retired backup (Set up from recovery phrase). */
+ * verified backup (Restore earlier data); a damaged store or retired
+ * backup (Set up from recovery phrase); and a stored value that does not read, of whatever version. */
 export const STORE_SCREENS = {
   refusedPrevious: (folder: string) => refusedScreen(folder, "RetiredPoolWithoutAdopter", "contactsTable", "previous"),
   refusedSupport: (folder: string) => refusedScreen(folder, "ForkStoreShapeMismatch", "shapeMismatch", "support"),
   refusedRestore: (folder: string) => refusedScreen(folder, "PreHistoryFork", "devBuild", "restore"),
   damaged: (folder: string) => refusedScreen(folder, "SnapshotSourceDamaged", "damaged", "damaged"),
   retiredBackup: (folder: string) => refusedScreen(folder, "SchemaHistoryMismatch", "historyMismatch", "retired"),
+  eitherWayOut,
 };
 
 export type StoreScreenName = keyof typeof STORE_SCREENS;

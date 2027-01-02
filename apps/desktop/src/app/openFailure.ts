@@ -17,7 +17,7 @@ import {
 import { t } from "../i18n";
 
 /** What shows instead of the wallet when opening the network fails:
- * - `refused`: the engine refused the wallet data and changed nothing (`storage_refused`); its own screen;
+ * - `refused`: the engine refused the wallet data (`storage_refused`), and its own screen says whether it changed any;
  * - `inUse`: the session before still holds it (`storage_in_use`); its own screen, with Try again only when
  *   `retryable`;
  * - `restore`: a restore the user asked for stopped the open (`storage_restore`); its state's screen;

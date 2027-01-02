@@ -174,6 +174,8 @@ pub mod signers;
 mod startup;
 mod startup_status;
 mod status;
+#[cfg(test)]
+mod table_rules_tests;
 mod tokens;
 mod tokens_net;
 #[cfg(test)]

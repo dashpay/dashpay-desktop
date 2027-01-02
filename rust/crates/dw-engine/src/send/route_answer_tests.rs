@@ -2280,6 +2280,21 @@ impl Fixture {
     }
 }
 
+/// A payment that is put away leaves the mark of a second step, also where its sent mark
+/// does not read.
+#[test]
+fn a_payment_put_away_leaves_its_mark_where_its_sent_mark_does_not_read() {
+    let f = fixture(true);
+    let (record, txid) = f.answered(Ok(()));
+    let f = f.reopen();
+    f.mined_in_chain(6, f.sent_tx(&record.id));
+    f.noted_in_a_block(&record.id, txid);
+    crate::mempool_sync_tests::sent_marks_do_not_read(&f.session, f.wallet, txid);
+    f.dismiss(&record.id).unwrap();
+    assert!(f.shows_none());
+    assert!(f.setting(&step_key(txid)).is_some());
+}
+
 /// A payment that was put away is forgotten, and the next one to its recipient still
 /// asks about it while it may go through: in no block, and without an answer since.
 #[test]

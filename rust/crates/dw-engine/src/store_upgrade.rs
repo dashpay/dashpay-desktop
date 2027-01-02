@@ -41,7 +41,8 @@ pub enum StoreUpgradeStage {
     Open,
 }
 
-/// A store-upgrade refusal: nothing in `folder` was changed.
+/// A store-upgrade refusal: nothing in `folder` was changed. Also a start that a stored value
+/// stopped ([`crate::stored_value`]), which had written to it by then.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoreRefusal {
     /// `copy::screen_for(e, ProvedState::read(folder, wrote))`, `{folder}`
@@ -254,14 +255,17 @@ pub(crate) fn stores_opening(network_dir: &Path) {
 }
 
 /// Step 4: the persister, opened only through the crate's token, which the
-/// caller keeps as long as the persister.
+/// caller keeps as long as the persister. `failed` is told the error.
 pub(crate) fn open_persister(
     network_dir: &Path,
     config: SqlitePersisterConfig,
+    failed: impl FnOnce(&StoreUpgradeError),
 ) -> Result<(Arc<SqlitePersister>, PersisterOpened), EngineError> {
     order::record(network_dir, order::Step::Persister);
-    PersisterOpened::open(config)
-        .map_err(|e| map_error(network_dir, StoreUpgradeStage::Open, e, false))
+    PersisterOpened::open(config).map_err(|e| {
+        failed(&e);
+        map_error(network_dir, StoreUpgradeStage::Open, e, false)
+    })
 }
 
 /// Whether `network_dir`'s wallet data is a restore the engine has not yet

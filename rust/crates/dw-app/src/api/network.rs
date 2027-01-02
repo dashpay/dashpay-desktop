@@ -473,7 +473,7 @@ commands! {
                             true
                         };
                         if matches!(&e.data, Some(ErrorData::StoreRefused { screen, .. })
-                            if screen.text_key == dw_engine::store_upgrade::copy::WayOut::Damaged.line().key)
+                            if screen.lines.iter().any(|l| l.key == dw_engine::store_upgrade::copy::WayOut::Damaged.line().key))
                         {
                             return Err(e);
                         }

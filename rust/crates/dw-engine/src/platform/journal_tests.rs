@@ -68,7 +68,7 @@ pub(super) fn request(sender: u8, recipient: u8, created_at: u64) -> ContactRequ
     )
 }
 
-fn identity(n: u8, index: Option<u32>, names: &[(&str, Option<u64>)]) -> IdentityEntry {
+pub(super) fn identity(n: u8, index: Option<u32>, names: &[(&str, Option<u64>)]) -> IdentityEntry {
     IdentityEntry {
         id: id(n),
         balance: 0,
@@ -93,7 +93,7 @@ fn identity(n: u8, index: Option<u32>, names: &[(&str, Option<u64>)]) -> Identit
     }
 }
 
-fn identities(entries: Vec<IdentityEntry>) -> PlatformWalletChangeSet {
+pub(super) fn identities(entries: Vec<IdentityEntry>) -> PlatformWalletChangeSet {
     PlatformWalletChangeSet {
         identities: Some(IdentityChangeSet {
             identities: entries.into_iter().map(|e| (e.id, e)).collect(),

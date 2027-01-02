@@ -2841,6 +2841,57 @@ fn a_damaged_switch_target_offers_recovery_for_that_network() {
     assert_eq!(demo.active(), "mainnet");
 }
 
+/// So does one with a stored value that does not read, also where nobody can tell which version
+/// wrote it. The window stays on the network it left, which opens as before.
+#[test]
+fn a_switch_target_with_an_unread_value_offers_recovery_for_that_network() {
+    let demo = launched_on_mainnet();
+    demo.ok("open_network", json!({}));
+    demo.ok("switch_network", json!({ "network": "testnet" }));
+    demo.ok("create_vault", json!({ "passphrase": null }));
+    let wallet = demo.ok("create_wallet", json!({ "wordCount": 12 }))["walletId"].clone();
+    demo.ok("switch_network", json!({ "network": "mainnet" }));
+    let root = demo.data_root();
+    let target = root.join("testnet");
+    let wallets = rusqlite::Connection::open(target.join("wallet.sqlite")).unwrap();
+    wallets
+        .execute(
+            "INSERT INTO core_instant_locks (wallet_id, txid, islock_blob, verified) \
+             VALUES (?1, ?2, x'00', 1)",
+            rusqlite::params![hex::decode(wallet.as_str().unwrap()).unwrap(), [7u8; 32]],
+        )
+        .unwrap();
+    drop(wallets);
+
+    for (unread_version, way_out) in [(false, "damaged"), (true, "newer")] {
+        if unread_version {
+            let db = dw_appdb::AppDb::open(&target.join(dw_appdb::APP_DB_FILE)).unwrap();
+            db.set_setting(dw_appdb::GLOBAL_SCOPE, "opened-by:newest", Some("?"))
+                .unwrap();
+        }
+        let refused = demo.err(
+            "switch_network",
+            json!({ "network": "testnet" }),
+            "storage_refused",
+        );
+        let screen = &refused["data"]["screen"];
+        let way_out = format!("storeUpgrade.refused.wayOut.{way_out}");
+        assert_eq!(screen["textKey"], way_out, "{refused}");
+        assert_eq!(refused["data"]["folder"], target.to_str().unwrap());
+        assert_eq!(demo.active(), "mainnet");
+        assert_eq!(
+            demo.ok("get_network_choice", json!({}))["chosen"],
+            "mainnet"
+        );
+        demo.err("recover_in_fresh_folder", json!({}), "invalid_argument");
+        demo.ok("list_wallets", json!({}));
+    }
+    demo.ok("recover_in_fresh_folder", json!({ "network": "testnet" }));
+    assert!(root.join("testnet-recovered-1").is_dir());
+    assert!(target.join("wallet.sqlite").is_file());
+    assert_eq!(demo.active(), "mainnet");
+}
+
 #[test]
 fn recovery_for_a_damaged_switch_can_retry_saving_the_network() {
     let demo = launched_on_mainnet();

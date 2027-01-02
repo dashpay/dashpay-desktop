@@ -72,6 +72,8 @@ mod status_recheck_tests;
 mod store_repair_legacy_tests;
 #[path = "store_repair_tests.rs"]
 mod store_repair_tests;
+#[path = "stored_value_tests.rs"]
+mod stored_value_tests;
 #[path = "stored_verdict_tests.rs"]
 mod stored_verdict_tests;
 #[path = "stuck_lock_repair_tests.rs"]
@@ -212,6 +214,20 @@ fn reopen(engine: &Engine, session: Arc<NetworkSession>) -> Arc<NetworkSession> 
             .unwrap()
     );
     open(engine)
+}
+
+/// The sent marks of `txid`, its coins and its copy, are there and don't read.
+pub(crate) fn sent_marks_do_not_read(session: &NetworkSession, id: WalletId, txid: dashcore::Txid) {
+    use crate::tx_actions::{SENT_PREFIX, SENT_TX_PREFIX};
+    let db = rusqlite::Connection::open(session.data_dir().join(dw_appdb::APP_DB_FILE)).unwrap();
+    for prefix in [SENT_PREFIX, SENT_TX_PREFIX] {
+        let changed = db.execute(
+            "INSERT INTO settings_kv (scope, key, value) VALUES (?1, ?2, CAST(x'ff' AS TEXT)) \
+             ON CONFLICT (scope, key) DO UPDATE SET value = excluded.value",
+            [id.to_string(), format!("{prefix}{txid}")],
+        );
+        assert_eq!(changed.unwrap(), 1);
+    }
 }
 
 /// Runs `op` on the session's wallet manager as dash-spv does, then hands

@@ -6216,7 +6216,7 @@ export type StoreLine = { key: string, text: string, };
 export type StoreScreen = { titleKey: string, title: string, textKey: string, text: string,
 /**
  * The text's lines by their keys, so a language can show each its own
- * way: intro, detail, unchanged, way out.
+ * way: intro, detail, unchanged, way out, and a second way out where there is one.
  */
 lines: Array<StoreLine>, buttons: Array<StoreButton>,
 /**

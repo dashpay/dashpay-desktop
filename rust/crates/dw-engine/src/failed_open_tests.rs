@@ -397,6 +397,7 @@ fn the_refusal_clears_once_the_held_database_is_released() {
     let (holder, _) = crate::store_upgrade::open_persister(
         &data_dir,
         crate::store_upgrade::persister_config(&data_dir),
+        |_| (),
     )
     .unwrap();
     engine.block_on(crate::session::release_after_failed_open(
