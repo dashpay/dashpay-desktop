@@ -359,8 +359,20 @@ export function PurchasePane({
 
   const [mode, setMode] = useState<"fixed" | "custom">(() => (hasFixed ? "fixed" : "custom"));
   const userPickedMode = useRef(false);
-  const [fixedCents, setFixedCents] = useState<number | null>(null);
-  const [customInput, setCustomInput] = useState("");
+  const [fixedCents, setFixedValue] = useState<number | null>(null);
+  const [customInput, setCustomValue] = useState("");
+  // One amount at a time: a seller that fails can take its amounts or a mode away, and no other amount steps in.
+  const amountSet = useRef(false);
+  const setFixedCents = (value: number) => {
+    amountSet.current = true;
+    setFixedValue(value);
+    setCustomValue("");
+  };
+  const setCustomInput = (text: string) => {
+    amountSet.current = true;
+    setCustomValue(text);
+    setFixedValue(null);
+  };
   const [step, setStep] = useState<ProviderId | null>(null);
   const joinable = piggySignedIn || !piggyAccount ? [] : (signInOffers ?? []);
   const [error, setError] = useState<string | null>(null);
@@ -379,12 +391,10 @@ export function PurchasePane({
   }, [hasFixed, hasRange, discounts.fixedMaxBps, discounts.rangeMaxBps]);
 
   useEffect(() => {
-    if (mode === "fixed" && options.fixedValues.length === 1) {
-      setFixedCents(options.fixedValues[0]);
-    } else if (mode === "fixed" && fixedCents !== null && !options.fixedValues.includes(fixedCents)) {
-      setFixedCents(null);
-    }
-  }, [mode, options.fixedValues, fixedCents]);
+    if (mode !== "fixed" || loading) return;
+    if (options.fixedValues.length === 1 && !amountSet.current) setFixedCents(options.fixedValues[0]);
+    else if (fixedCents !== null && !options.fixedValues.includes(fixedCents)) setFixedValue(null);
+  }, [mode, loading, options.fixedValues, fixedCents]);
 
   const activeMode = hasFixed && hasRange ? mode : hasFixed ? "fixed" : "custom";
   const cents = activeMode === "fixed" ? fixedCents : parseCents(customInput);
@@ -453,7 +463,7 @@ export function PurchasePane({
     null;
   const pickedProvider = chosen?.provider ?? firstChoice;
   const expectedProvider = preferredProvider ?? firstChoice;
-  const passedOver = chosen !== null && !sellable.some((o) => o.provider === expectedProvider) ? expectedProvider : null;
+  const passedOver = chosen !== null && expectedProvider !== null && !noPrice(expectedProvider) && !sellable.some((o) => o.provider === expectedProvider) ? expectedProvider : null;
   const listed = [...new Set([...merchantProviders(merchant), ...joinable.map((o) => o.provider), ...(unpriced ? [unpriced.provider] : [])])];
   const sellers: Seller[] = [
     ...catalogs.map((catalog) => ({ provider: catalog.provider, catalog, noPrice: noPrice(catalog.provider), signInNeeded: signInNeeded(catalog.provider) })),
@@ -486,8 +496,9 @@ export function PurchasePane({
   const pickProvider = (provider: ProviderId) => {
     setPreferredChoice({ key: merchant.key, provider });
     setShown(null);
+    // Only PiggyCards sells several at once.
     const offer = offers.find((o) => o.provider === provider);
-    if (offer && !sellsAsMany(offer)) setWanted(null);
+    if (provider !== "piggy" || (offer && !sellsAsMany(offer))) setWanted(null);
     setError(null);
     askAgain(provider);
   };
@@ -527,7 +538,10 @@ export function PurchasePane({
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (blocked || working.current) return;
-    if (unanswered) return askAgain(pickedProvider);
+    if (unanswered) {
+      setError(null);
+      return askAgain(pickedProvider);
+    }
     if (!chosen || !withAccount(chosen)) setStep(pickedProvider);
     else void order(chosen.provider);
   };
@@ -619,7 +633,7 @@ export function PurchasePane({
     <p className="form-problem" role="alert">{t(PROVIDER_ERROR[pickedProvider])}</p>
   ) : null;
   // Only PiggyCards sells several at once; where it may, the row is there before the amount is.
-  const sellsSeveral = (products ?? []).some((p) => p.maxQuantity > 1);
+  const sellsSeveral = (piggyProducts.data ?? []).some((p) => p.maxQuantity > 1);
   const discountBps = chosen?.discountBps ?? null;
   const noStock =
     !loading &&
@@ -710,7 +724,12 @@ export function PurchasePane({
                 className="segment gift-mode-segment"
                 aria-pressed={activeMode === "fixed"}
                 data-testid="gift-mode-fixed"
-                onClick={() => { userPickedMode.current = true; setMode("fixed"); setError(null); }}
+                onClick={() => {
+                  userPickedMode.current = true;
+                  setMode("fixed");
+                  if (options.fixedValues.length === 1) setFixedCents(options.fixedValues[0]);
+                  setError(null);
+                }}
               >
                 <span>{t("giftCards.fixedAmount")}</span>
                 {discounts.modeDiscountsVary && discounts.fixedMaxBps > 0 && (
