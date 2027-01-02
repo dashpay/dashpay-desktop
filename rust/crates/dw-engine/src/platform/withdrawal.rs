@@ -972,7 +972,8 @@ pub(super) async fn nonce_for(
             }
         }
     }
-    // Also by what was learned of the rows just now.
+    // Asked again: another wallet of the app with this identity has its own write lock, and
+    // may have learned of a used nonce since.
     let known = nonces.known(id).map_or(0, |(known, _)| known);
     let behind = behind || used_nonce::merged(known, state) != state;
     let unseen = nonces.unseen(id, state);

@@ -5864,7 +5864,8 @@ renames or reshapes them takes the next version bump:
     never told as done for what that did, with one exception: an equal withdrawal, of as much to the same address. Its
     document is looked for before a withdrawal is signed, also beside a stored write of the wallet's that is another one,
     and a nonce that has it is used; where that read is as old,
-    the withdrawal is told as done for the earlier one's. All wallets of the app that hold the identity share what they know. A success alone keeps no nonce as used: where no answer shows it yet, the
+    the withdrawal is told as done for the earlier one's. All wallets of the app that hold the identity share what they know, and each has its own write lock: whether an
+    answer is from before is asked again after the stored writes are read. A success alone keeps no nonce as used: where no answer shows it yet, the
     withdrawal's row stays and says that it was told, so that it is neither told again nor taken for a later one's result;
     on an answer that shows its nonce open the next withdrawal signs past it, and a transfer, a change of the keys and
     what would sign at a held nonce wait, for as long as an answer can be from before it (an hour).
