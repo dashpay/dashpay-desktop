@@ -5950,14 +5950,16 @@ fn a_move_made_before_a_restart_was_seen_keeps_its_nonce() {
 /// at the same nonce and on the same terms.
 #[test]
 fn an_old_chains_payment_is_no_retrys() {
-    let mut old = record("old", 1, &[("a", 1)]);
+    let sent = |id, at| MoveRecord {
+        kind: MoveKind::Transfer,
+        ..record(id, at, &[("a", 1)])
+    };
+    let mut old = sent("old", 1);
     old.done(&seen(5_000, &[("a", Some(1))]));
-    let mut held = record("held", 2, &[("a", 1)]);
+    let mut held = sent("held", 2);
     held.state = PlatformActivityState::Failed;
     held.can_land = false;
-    let amount = WithdrawAmount::Credits {
-        credits: held.credits,
-    };
+    let amount = WithdrawAmount::Credits { credits: 1 };
     let to = held.to.clone();
     let mut moves = vec![old, held];
     let decided = |moves: &[MoveRecord]| {
