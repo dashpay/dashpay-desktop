@@ -888,6 +888,94 @@ fn a_payout_stays_open_when_only_its_document_read_did_not_verify() {
     assert_eq!(f.check_again(&net, BOB), LockResolution::NotSent);
 }
 
+/// #577: a payout's way out is offered once verified reads show its nonces unused:
+/// before, it is pending and nothing else is signed, and the contact stays locked.
+#[test]
+fn a_payouts_way_out_waits_for_verified_reads() {
+    let f = fixture(false);
+    let (net, _) = f.funded(DASH);
+    net.then(Act::Lost);
+    let out = f.paid(&net, BOB, PAY, &f.op_grant(debit())).unwrap();
+    f.allow_unverified_reads();
+    net.set_unverified(true);
+    let read_twice = || {
+        for _ in 0..2 {
+            net.tick();
+            f.platform_activity(&net);
+        }
+        let records = f.move_records();
+        assert!(records[0].holds());
+        records[0].state
+    };
+    assert_eq!(read_twice(), PlatformActivityState::Pending);
+    let grant = f.op_grant(DASH);
+    let refused = f.move_home(&net, &grant).unwrap_err();
+    assert_eq!(refused.code(), "credits.move_pending");
+    assert!(f.unused_grant(&grant));
+    assert!(f.lock(BOB).is_some());
+
+    net.set_unverified(false);
+    assert_eq!(read_twice(), PlatformActivityState::Failed);
+    let moved = f.move_home(&net, &grant).unwrap();
+    assert_eq!(moved.state, PlatformActivityState::Done);
+    assert!(f.lock(BOB).is_none());
+    assert_eq!(f.payout_states(), [(out.reference, "not_sent".into())]);
+}
+
+/// #577: a payout's verified document proves that it was sent, but not its fee,
+/// which is an estimate unless the balances read with it verified too.
+#[test]
+fn a_sent_payouts_fee_is_an_estimate_unless_its_balances_verified() {
+    for verified in [true, false] {
+        let f = fixture(false);
+        let (net, _) = f.funded(DASH);
+        net.set_fee(2 * estimate());
+        net.then(Act::Lost);
+        let out = f.paid(&net, BOB, PAY, &f.op_grant(debit())).unwrap();
+        assert!(net.execute_sent(0));
+        f.allow_unverified_reads();
+        if !verified {
+            net.unverify_next_read();
+        }
+        assert_eq!(f.check_again(&net, BOB), LockResolution::Sent);
+        assert!(f.lock(BOB).is_none());
+        assert_eq!(f.payout_states(), [(out.reference, "sent".into())]);
+        let rows = f.platform_activity(&net);
+        let paid = (rows.iter())
+            .find(|r| r.kind == PlatformActivityKind::ContactPayment)
+            .unwrap();
+        assert_eq!(paid.state, PlatformActivityState::Done);
+        assert_eq!(paid.estimated, !verified);
+        assert_eq!(
+            rows.len(),
+            1,
+            "the fee above the estimate is its own: {rows:?}"
+        );
+    }
+}
+
+/// A payment to a contact is quoted and planned only on balances verified as
+/// its payee is: refused before anything is taken or signed. Mutant: plan on
+/// any balances.
+#[test]
+fn a_payout_is_planned_on_verified_balances_only() {
+    let f = fixture(false);
+    let (net, _) = f.funded(DASH);
+    f.allow_unverified_reads();
+    net.set_unverified(true);
+    let refused = f.platform_quote(&net, PAY).unwrap_err();
+    assert_eq!(refused.code(), "platform.context_unavailable");
+    let grant = f.op_grant(debit());
+    let refused = f.paid(&net, BOB, PAY, &grant).unwrap_err();
+    assert_eq!(refused.code(), "platform.context_unavailable");
+    assert!(f.unused_grant(&grant));
+    assert!(f.lock(BOB).is_none() && net.sent().is_empty());
+
+    net.set_unverified(false);
+    let paid = f.paid(&net, BOB, PAY, &grant).unwrap();
+    assert_eq!(paid.state, PayoutState::Sent);
+}
+
 /// #577: a node's error after every signature of a held payout's exit proves
 /// nothing either. The exit keeps holding, and once its document is proved it
 /// is the one done, the payout not sent.
