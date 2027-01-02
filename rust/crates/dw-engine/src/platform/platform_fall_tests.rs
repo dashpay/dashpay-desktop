@@ -333,6 +333,8 @@ fn a_move_open_at_an_update_is_read_by_this_version() {
             assert_eq!(rows_of(&w, a), (listed, 0), "{rule}, {balance_on_record}");
             w.net.tick();
         }
+        let now = if balance_on_record { FALL_RULE } else { rule };
+        assert_eq!(w.moves()[0].rule, now, "{rule}, {balance_on_record}");
     }
 }
 

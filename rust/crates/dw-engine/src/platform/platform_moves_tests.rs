@@ -2496,6 +2496,11 @@ fn a_fall_is_added_back_by_what_the_balances_show() {
     for (is, undone) in [(10, 990), (300, 1_000), (1_100, 1_100)] {
         assert_eq!(open.undone(is, 0, (0, 0, true)), undone, "open, {is}");
     }
+    let beside = open.undone(300, 0, (500, 20, true));
+    assert_eq!(
+        beside, 980,
+        "open, what it was planned on shows more than a fund"
+    );
 }
 
 /// The app is closed after a fund that landed before the move was proved and
