@@ -25,6 +25,7 @@ import { TextRow } from "./RedeemCard";
 import { merchantProviders, ProviderIdentity, ProviderPicker, QuoteProviderRow, useProviderName, WorksIn, type Seller } from "./ProviderIdentity";
 import { SellerStepSheet } from "./SellerStepSheet";
 import {
+  accountsFirst,
   alsoAt,
   asSeveralCards,
   amountProblem,
@@ -468,12 +469,11 @@ export function PurchasePane({
   const shownKey = `${merchant.key} ${cents} ${wantedCards}`;
   const shownProvider = shown?.key === shownKey ? shown.provider : null;
   const sellable = offers.filter(sellsAsMany);
-  const accountsFirst = (providers: ProviderId[]) => [...providers.filter((p) => signedIn[p]), ...providers.filter((p) => !signedIn[p])];
-  const everListed = accountsFirst(providerCatalogs(ctxListed, productsListed, bitrefillListed, cardsrelayListed).map((c) => c.provider));
+  const everListed = accountsFirst(providerCatalogs(ctxListed, productsListed, bitrefillListed, cardsrelayListed).map((c) => c.provider), signedIn);
   const { offer: chosen, waiting: unpriced } = sellerFor(sellable, {
     shown: shownProvider,
     preferred: preferredProvider,
-    others: cents !== null ? accountsFirst(listedForOne.filter(sellsAsMany).map((o) => o.provider)) : catalogs.length === 0 ? everListed : [],
+    others: cents !== null ? accountsFirst(listedForOne.filter(sellsAsMany).map((o) => o.provider), signedIn) : catalogs.length === 0 ? everListed : [],
     noPrice,
     accountUnread,
   });
@@ -481,7 +481,7 @@ export function PurchasePane({
   const firstChoice =
     unpriced?.provider ??
     catalogs.find((c) => c.provider === preferredProvider)?.provider ??
-    (cents === null ? catalogs.find((c) => c.provider === shownProvider)?.provider : undefined) ??
+    (cents === null ? catalogs.find((c) => c.provider === shownProvider)?.provider : everListed.find((p) => signedIn[p])) ??
     (catalogs.find((c) => signedIn[c.provider]) ?? catalogs.find((c) => !accountUnread(c.provider)) ?? catalogs[0])?.provider ??
     everListed[0] ??
     null;

@@ -8,7 +8,7 @@ import { BackendContext, keys } from "../../api/queries";
 import { ConfirmSheet } from "../pay/ConfirmSheet";
 import { confirmedOf, type Advanced, type Sending } from "../pay/model";
 import type { DraftApi, DraftSpec } from "../pay/useDraft";
-import { asSeveralCards, cardsrelayTexts, chooseOffer, invoiceRecipient, mergeMerchants, mostCards, offerForCards, pickOffersForAmount, providerCatalogs, quoteBlocker, sellerFor, withAccount, type NoPrice, type ProviderId, type ProviderOffer, type UnifiedMerchant } from "./model";
+import { accountsFirst, asSeveralCards, cardsrelayTexts, chooseOffer, invoiceRecipient, mergeMerchants, mostCards, offerForCards, pickOffersForAmount, providerCatalogs, quoteBlocker, sellerFor, withAccount, type NoPrice, type ProviderId, type ProviderOffer, type UnifiedMerchant } from "./model";
 import { canPick, merchantProviders, ProviderIdentity, ProviderPicker, QuoteProviderRow, SellerOffer, type Seller } from "./ProviderIdentity";
 import { placeGiftOrder } from "./PurchasePane";
 
@@ -238,6 +238,12 @@ describe("gift card provider offers", () => {
         expect(at(2500, { others: ["ctx", "piggy"], noPrice: { ctx: noPrice } })).toBe("piggy");
       }
       expect(at(100, { others: [], noPrice: { ctx: "failed" } })).toBe(null);
+    });
+
+    it("is, with every price failed, the one signed in to before one that saves more", () => {
+      const others = accountsFirst(["cardsrelay", "ctx", "piggy"], { ctx: true, piggy: false, bitrefill: false, cardsrelay: false });
+      expect(others).toEqual(["ctx", "cardsrelay", "piggy"]);
+      expect(at(2500, { others, noPrice: { ctx: "failed", piggy: "failed", cardsrelay: "failed" } })).toEqual({ provider: "ctx", noPrice: "failed" });
     });
 
     it("is one whose account isn't read only when no other sells the amount", () => {

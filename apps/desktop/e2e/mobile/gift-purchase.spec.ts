@@ -471,6 +471,19 @@ for (const { name, seller, total, ready } of READS) {
   });
 }
 
+test("a seller picked in the list marks no amount under it", async ({ page }) => {
+  await openCard(page, "light");
+  await page.getByTestId("gift-mode-fixed").tap();
+  await page.getByTestId("gift-amount-1000").tap();
+  await page.getByTestId("gift-provider-picker").tap();
+  await page.getByTestId("gift-offer-bitrefill").tap();
+  await expect(page.getByTestId("gift-provider-picker")).toHaveAttribute("data-provider", "bitrefill");
+  const border = (amount: string) => page.getByTestId(`gift-amount-${amount}`).evaluate((el) => getComputedStyle(el).borderTopColor);
+  await page.waitForTimeout(300);
+  expect(await border("5000")).toBe("rgba(0, 0, 0, 0)");
+  expect(await border("1000")).toBe("rgba(0, 0, 0, 0)");
+});
+
 test("with every price failed the seller signed in to stays, whatever amount is typed and whoever answers first", async ({ page }) => {
   await openCard(page, "light");
   const picker = page.getByTestId("gift-provider-picker");
@@ -493,7 +506,18 @@ test("with every price failed the seller signed in to stays, whatever amount is 
   }
   await expect(buy).toHaveText("Try again");
 
+  await typed.fill("3");
   await page.evaluate(() => window.__dwFixture!.fail("bitrefill_gift_card_merchant", null));
+  const reads = () => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "bitrefill_gift_card_merchant").length);
+  const before = await reads();
+  await comeBack(page);
+  await expect.poll(reads).toBeGreaterThan(before);
+  await page.waitForTimeout(300);
+  await expect(picker).toHaveAttribute("data-provider", "ctx");
+  await typed.fill("50");
+  await expect(picker).toHaveAttribute("data-provider", "ctx");
+  await expect(buy).toHaveText("Try again");
+
   const ctx = await nextPrices(page, "ctx", false);
   await comeBack(page);
   const answer = await ctx();

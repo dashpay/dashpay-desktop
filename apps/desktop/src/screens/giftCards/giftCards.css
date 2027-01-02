@@ -740,9 +740,11 @@
   padding: 6px var(--dw-space-xs);
 }
 
-.gift-chip-btn:hover {
-  background: var(--dw-role-accent-tint);
-  border-color: var(--dw-role-accent);
+@media (hover: hover) {
+  .gift-chip-btn:hover {
+    background: var(--dw-role-accent-tint);
+    border-color: var(--dw-role-accent);
+  }
 }
 
 .gift-chip-btn.is-selected {
@@ -810,7 +812,14 @@
   transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
 }
 
-.gift-preset-btn:hover,
+@media (hover: hover) {
+  .gift-preset-btn:hover {
+    border-color: var(--dw-role-accent);
+    background: var(--dw-role-accent-tint);
+    color: var(--dw-role-text-link);
+  }
+}
+
 .gift-preset-btn.is-selected {
   border-color: var(--dw-role-accent);
   background: var(--dw-role-accent-tint);

@@ -939,6 +939,10 @@ export function asSeveralCards(cents: number, offer: ProviderOffer | null, produ
 /** Whether the buyer has an account with the offer's seller, signed in. */
 export const withAccount = (offer: ProviderOffer): boolean => (offer.provider === "bitrefill" ? offer.accountSignedIn : offer.signedIn);
 
+/** `providers` in their order, those the buyer is signed in to first. */
+export const accountsFirst = (providers: readonly ProviderId[], signedIn: Record<ProviderId, boolean>): ProviderId[] =>
+  [...providers].sort((a, b) => Number(signedIn[b]) - Number(signedIn[a]));
+
 /** The offer the purchase uses: the user's pick when that provider sells this amount, else the best of the
  * sellers the buyer is signed in to, else the best of all. `offers` comes sorted best first from
  * `pickOffersForAmount`. */
