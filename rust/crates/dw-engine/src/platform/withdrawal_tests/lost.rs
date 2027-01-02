@@ -85,6 +85,19 @@ fn a_lost_disconnect_goes_with_the_write_that_took_its_nonce() {
     }
 }
 
+/// Keys enabled at its nonce, which leave the app's alone: it is dropped once a read shows
+/// that nonce used, and the app is not taken for disconnected. Mutant: keep it.
+#[test]
+fn a_lost_disconnect_goes_with_keys_enabled_at_its_nonce() {
+    use super::super::super::flows::KEY_UPDATE_CREDITS;
+    let w = World::of(Fixture::with_keys(keys(false), 10 * DASH), 10 * DASH);
+    w.f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
+    w.lost_disconnect(5, now() - WAIT);
+    w.f.enable_keys(&w.f.grant(KEY_UPDATE_CREDITS)).unwrap();
+    assert_eq!(*w.f.net.add_keys_nonces.lock().unwrap(), [5]);
+    assert!(!w.has_lost_disconnect());
+}
+
 /// On an answer from before what is known nothing is signed at its nonce, though that shows
 /// it open; on a current one it is. Mutant: take it on any answer.
 #[test]

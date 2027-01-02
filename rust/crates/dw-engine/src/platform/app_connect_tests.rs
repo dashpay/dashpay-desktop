@@ -6009,9 +6009,11 @@ fn a_fall_of_the_balance_is_a_disconnects_fee_only_if_it_can_be() {
     }
 }
 
-/// Another app is approved at its nonce, for the same next revision, and either of the two
-/// arrives first. The Disconnect counts as done only where its own keys are disabled, not
-/// for the moved revision. Mutants: sign the approval past it; go by the revision.
+/// A newer sign-in of the same app is approved at its nonce, for the same next revision, and
+/// either of the two arrives first. The approval replaces the older keys by itself, so the
+/// app stays connected by the newer ones, and nothing is left to disconnect of the older;
+/// where the Disconnect ran, its own keys say so. Mutants: sign the approval past it; go by
+/// the revision.
 #[test]
 fn an_approval_at_a_lost_disconnects_nonce_is_no_disconnect() {
     for disconnect_first in [false, true] {
@@ -6045,12 +6047,12 @@ fn an_approval_at_a_lost_disconnects_nonce_is_no_disconnect() {
         } else {
             approved.unwrap();
             assert_eq!(lost.platform_nonce(), lost.nonce);
+            assert!(lost.record().pending_disconnect.is_none());
             assert!(lost.arrives().is_err());
-            assert_eq!(lost.listed(), lost.quote.keys, "still connected");
             let q = f.disconnect_quote(&lost.me, &lost.app).unwrap();
-            assert!(q.fee > 0 && !q.prior_attempt_conflict);
-            assert_eq!(lost.again().unwrap().keys_disabled, lost.quote.keys);
-            assert_eq!(lost.signed(), 2);
+            assert_eq!((q.fee, q.prior_attempt_conflict), (0, false));
+            assert!(lost.again().unwrap().keys_disabled.is_empty());
+            assert_eq!(lost.signed(), 1);
         }
         assert!(lost.listed().is_empty());
         assert_eq!(f.list_apps(&lost.me).unwrap().apps.len(), 1);
