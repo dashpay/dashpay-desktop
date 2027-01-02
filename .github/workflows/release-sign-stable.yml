@@ -6,9 +6,9 @@
 #   gate   no environment and no secret: ci/release/stable-gate.sh decides whether the tag may be signed.
 #   sign   the only job that sees signing credentials, through the `stable-signing` environment. That environment takes main
 #          only, so the workflow and scripts that run here are main's reviewed ones, never the tag's. It needs an
-#          approval from an account that did not start the run. The job builds nothing. It verifies the attested build
-#          and both platform signatures before it imports the key, and it cannot write to the repository. Azure uses the
-#          same approval and GitHub OIDC. A supplied windows_sig_ref keeps the hardware-token path available.
+#          approval from the owner (PastaPastaPasta), and no agent gives it. The job builds nothing. It verifies the
+#          attested build and both platform signatures before it imports the key, and it cannot write to the repository.
+#          Azure uses the same approval and GitHub OIDC. A supplied windows_sig_ref keeps the hardware-token path available.
 #   stage  no environment and no secret: puts the detached signatures on detached-sigs/<tag> and the signed .dmg in a
 #          draft release, where release-publish-signed.yml takes them.
 #
