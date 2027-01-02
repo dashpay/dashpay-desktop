@@ -924,6 +924,33 @@ fn a_saved_success_wins_over_an_answer_from_before_it() {
     }
 }
 
+/// A key change waits for that no longer than an answer can be old: where Platform still
+/// shows the number open after an hour, it takes it. Mutant: wait for good.
+#[test]
+fn a_saved_success_holds_a_key_change_an_hour_at_most() {
+    for network in [crate::DashNetwork::Mainnet, crate::DashNetwork::Testnet] {
+        for (secs, waits) in [(HOUR - 60, true), (HOUR, false)] {
+            let w = World::on(network.clone(), 20 * DASH);
+            let before = w.net.snapshot();
+            drop(w.undelivered(false));
+            let k = nonce_of(&w.net.sent()[0]);
+            w.age(secs);
+            restart(&w);
+            let owner = ownership(&w.f.s, w.f.wallet, id(ME), before.0);
+            let want = if waits {
+                NonceOwner::Behind
+            } else {
+                NonceOwner::Open(k)
+            };
+            assert_eq!(
+                w.f.engine.block_on(owner).unwrap(),
+                want,
+                "{network:?} {secs}"
+            );
+        }
+    }
+}
+
 /// One that went through on a test network that was started over since is forgotten, and
 /// nothing is told of it; on mainnet, and where it may only be an old answer, it is told.
 /// Mutant: tell it always.

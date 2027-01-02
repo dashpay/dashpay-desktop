@@ -371,7 +371,8 @@ pub(super) async fn ownership(
     let tip = state & IDENTITY_NONCE_VALUE_FILTER;
     let mut owner = NonceOwner::Free;
     for row in unconfirmed::rows(session, wallet, id).await? {
-        let from_before = row.done().is_some() && !started_over(session, &row);
+        // Only for as long as an answer can be from before it ran.
+        let from_before = row.done().is_some() && !row.is_old();
         if takes(state, row.nonce, id) && from_before {
             return Ok(NonceOwner::Behind);
         }

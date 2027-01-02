@@ -7503,7 +7503,11 @@ remainingCredits: string | null,
 /**
  * The withdrawal's document (Base58), as `creditsWithdrawals` lists it.
  */
-withdrawal: string, };
+withdrawal: string,
+/**
+ * What `creditsWithdrawalReceived` takes once the page has this answer.
+ */
+receipt: string, };
 
 /**
  * What a withdrawal takes and pays out.
@@ -7523,7 +7527,11 @@ remainingCredits: string | null,
 /**
  * Platform's hash of the transition (hex).
  */
-transition: string, };
+transition: string,
+/**
+ * What `creditsWithdrawalReceived` takes once the page has this answer.
+ */
+receipt: string, };
 
 /**
  * What moving credits to the wallet's own Platform address takes.

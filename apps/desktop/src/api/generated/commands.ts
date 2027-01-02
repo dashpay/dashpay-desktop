@@ -2866,6 +2866,14 @@ export function creditsWithdraw(walletId: string, identity: string, to: string, 
 }
 
 /**
+ * The page has the answer with `receipt`: a withdrawal, or a transfer to an own
+ * Platform address, that went through. Until then the next start tells it once.
+ */
+export function creditsWithdrawalReceived(walletId: string, receipt: string): Promise<null> {
+  return invoke<null>("credits_withdrawal_received", { walletId, receipt });
+}
+
+/**
  * What moving credits to the wallet's own Platform address takes.
  */
 export function creditsWithdrawToPlatformQuote(walletId: string, identity: string, amount: WithdrawAmount): Promise<WithdrawToPlatformQuote> {
@@ -6277,6 +6285,7 @@ export type CommandArgs = {
   credits_resolve_top_up: { walletId: string; txid: string };
   credits_withdraw_quote: { walletId: string; identity: string; amount: WithdrawAmount };
   credits_withdraw: { walletId: string; identity: string; to: string; amount: WithdrawAmount; grant: string };
+  credits_withdrawal_received: { walletId: string; receipt: string };
   credits_withdraw_to_platform_quote: { walletId: string; identity: string; amount: WithdrawAmount };
   credits_withdraw_to_platform: { walletId: string; identity: string; to: string; amount: WithdrawAmount; grant: string };
   credits_top_up_from_platform_quote: { walletId: string; identity: string; amount: WithdrawAmount };
@@ -6947,6 +6956,7 @@ export type CommandResults = {
   credits_resolve_top_up: null;
   credits_withdraw_quote: WithdrawQuote;
   credits_withdraw: WithdrawOutcome;
+  credits_withdrawal_received: null;
   credits_withdraw_to_platform_quote: WithdrawToPlatformQuote;
   credits_withdraw_to_platform: WithdrawToPlatformOutcome;
   credits_top_up_from_platform_quote: TopUpFromPlatformQuote;
@@ -7619,6 +7629,7 @@ export const COMMANDS: Record<CommandName, string> = {
   credits_resolve_top_up: "identity",
   credits_withdraw_quote: "identity",
   credits_withdraw: "identity",
+  credits_withdrawal_received: "identity",
   credits_withdraw_to_platform_quote: "identity",
   credits_withdraw_to_platform: "identity",
   credits_top_up_from_platform_quote: "identity",
@@ -8496,6 +8507,7 @@ export const LOCKED_COMMANDS: readonly CommandName[] = [
   "close_draft",
   "trezor_cancel",
   "bitrefill_gift_card_cancel_sign_in",
+  "credits_withdrawal_received",
   "start_spv",
   "sync_wait",
   "answer_wifi",
