@@ -326,6 +326,45 @@ fn a_recovery_with_the_wallets_phrase_keeps_its_accounts() {
     assert!(!fx.s.wallet_info(&account).unwrap().watch_only);
 }
 
+/// A recovery waits for an account being added, and an account added after it
+/// needs the wallet's phrase in the new vault: none is ever stored beside
+/// another wallet's keys with its own wallet's gone.
+#[test]
+fn a_recovery_and_an_added_account_take_turns() {
+    let fx = Fx::new();
+    let wallet = fx.import(ABANDON).unwrap();
+    let other = fx.import(LEGAL).unwrap();
+    let words = |w: &str| Zeroizing::new(w.as_bytes().to_vec());
+    let held = fx.engine.block_on(fx.s.wallet_lifecycle.hold());
+    let s = Arc::clone(&fx.s);
+    let recovery = fx.engine.block_on(async {
+        tokio::spawn(async move {
+            s.recover_vault(other.0, words(LEGAL), words(""), words("new"))
+                .await
+        })
+    });
+    kill9::eventually("the recovery waits", || fx.s.wallet_lifecycle.waiting() > 0);
+    assert!(fx.s.vault().has_wallet_mnemonic(&wallet.0));
+    drop(held);
+    let lost = fx.engine.block_on(recovery).unwrap().unwrap();
+    assert_eq!(lost, [wallet.0]);
+    assert!(matches!(fx.add(wallet), Err(EngineError::NoAccounts)));
+}
+
+/// Only an account's own number is its default name: a wallet the user called
+/// "Account 2" before names were marked as chosen keeps it as theirs.
+#[test]
+fn an_accounts_number_is_a_default_name_only_for_that_account() {
+    let fx = Fx::new();
+    let wallet = fx.import(ABANDON).unwrap();
+    let account = fx.add(wallet).unwrap();
+    let db = Arc::clone(&fx.s.live().unwrap().appdb);
+    let chosen = |id, name| crate::wallets::infer_custom_name(&db, &id, name);
+    assert_eq!(chosen(account, "Account 2"), None);
+    assert_eq!(chosen(account, "Account 3").as_deref(), Some("Account 3"));
+    assert_eq!(chosen(wallet, "Account 2").as_deref(), Some("Account 2"));
+}
+
 /// Released rows are read by every later version.
 #[test]
 fn the_stored_link_is_pinned() {

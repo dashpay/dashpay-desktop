@@ -77,16 +77,13 @@ pub struct WalletInfo {
     pub balances: Option<WalletBalances>,
 }
 
-/// Whether `name` matches an engine-generated default name (`"Wallet N"`,
-/// `"Account N"` or `"Wallet <id8>"`).
+/// Whether `name` matches an engine-generated default name (`"Wallet N"` or
+/// `"Wallet <id8>"`).
 pub(crate) fn is_default_wallet_name(name: &str, id: &WalletId) -> bool {
     if name == "Wallet" || name == default_name_for(id) {
         return true;
     }
-    let Some(rest) = name
-        .strip_prefix("Wallet ")
-        .or_else(|| name.strip_prefix("Account "))
-    else {
+    let Some(rest) = name.strip_prefix("Wallet ") else {
         return false;
     };
     !rest.is_empty() && !rest.starts_with('0') && rest.bytes().all(|b| b.is_ascii_digit())
@@ -105,7 +102,12 @@ pub(crate) fn infer_custom_name(
         .flatten()
         .as_deref()
         == Some(stored_name);
-    (explicit || !is_default_wallet_name(stored_name, id)).then(|| stored_name.to_string())
+    let default = is_default_wallet_name(stored_name, id)
+        || crate::accounts::account_of(db, *id)
+            .ok()
+            .flatten()
+            .is_some_and(|of| crate::accounts::default_name(of.index) == stored_name);
+    (explicit || !default).then(|| stored_name.to_string())
 }
 
 /// A bidi formatting character: the Arabic letter mark, the left-to-right and

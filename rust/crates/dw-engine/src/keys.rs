@@ -834,6 +834,9 @@ impl NetworkSession {
     {
         let this = Arc::clone(self);
         self.on_runtime(async move {
+            // No wallet is added meanwhile: an account derived from a wallet
+            // of the old vault would be stored in the new one.
+            let _lifecycle = this.wallet_lifecycle.hold().await;
             let _auth = this.payment_auth.lock().await;
             let old_id = this.vault().vault_id();
             let asks = match &old_id {
