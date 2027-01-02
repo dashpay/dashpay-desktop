@@ -777,7 +777,7 @@ impl Rules {
             available: balance,
         };
         match amount {
-            WithdrawAmount::All => {
+            WithdrawAmount::All | WithdrawAmount::QuotedAll { .. } => {
                 let free = balance.saturating_sub(self.fee);
                 let credits = (free - free % CREDITS_PER_DUFF).min(self.max);
                 if credits < self.min {
@@ -1026,6 +1026,7 @@ pub(crate) async fn withdraw(
     let version = net.version();
     let expected = expected_duffs(credits, version)?;
     let quote = credits + rules.fee;
+    amount.check_quoted(credits, quote)?;
     let nonces = &session.withdrawal_nonces;
     let (nonce, _) = nonce_for(net, session, wallet_id, id, false).await?;
     let signs = (index, &me);

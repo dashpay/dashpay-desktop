@@ -16,7 +16,7 @@ import type { Ctx, Handlers } from "./handlers";
 import { fundable, lockPaidBy } from "./registration";
 import type { FixtureGrant, FixtureWallet, World } from "./scenarios";
 import type { PlatformAddressRow, TopUpFromPlatformOutcome } from "../api/generated/types";
-import { nextRowAt, preCheck, type PlatformWorld } from "./pending";
+import { asQuoted, nextRowAt, preCheck, type PlatformWorld } from "./pending";
 import { isHeldOp } from "../platform/move";
 import { PLATFORM_ADDRESS_SENDS } from "../platform/mainnetOff";
 import { EXP, experimentalOverride } from "../settings/experimental";
@@ -113,7 +113,7 @@ function derivedContest(dp: DashPayWorld, identity: string, label: string): Cont
  * duffs, capped at the maximum; an explicit amount must lie in the range and leave the fee. */
 function withdrawPlan(balance: bigint, amount: WithdrawAmount): bigint {
   const R = WITHDRAW_RULES;
-  if (amount.kind === "all") {
+  if (amount.kind !== "credits") {
     const free = balance > R.fee ? balance - R.fee : 0n;
     const whole = free - (free % 1000n);
     const credits = whole < R.max ? whole : R.max;
@@ -149,7 +149,7 @@ function fromPlatformPlan(addresses: readonly PlatformAddressRow[], amount: With
   const R = FROM_PLATFORM_RULES;
   const ordered = [...addresses].sort((a, b) => (a.address < b.address ? -1 : 1)).filter((a) => BigInt(a.credits) > 0n);
   const usable = ordered.reduce((n, a) => n + BigInt(a.credits), 0n);
-  const wanted = amount.kind === "all" ? null : BigInt(amount.credits);
+  const wanted = amount.kind === "credits" ? BigInt(amount.credits) : null;
   if (wanted !== null && wanted < R.min) throw fail("credits.send_out_of_range", "below the minimum", { kind: "creditMinimum", min: String(R.min) });
   let count = 1;
   for (;;) {
@@ -324,6 +324,7 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
       // As the engine: the fee source and its claim Confirm showed, or nothing (before the grant).
       if (feeInput && (inputs[0]?.address !== feeInput.address || inputs[0]?.credits !== feeInput.credits))
         throw fail("credits.quote_changed", "the fee input changed since this top-up was quoted");
+      asQuoted(amount, String(credits), String(debit));
       preCheck(p);
       const g = d.grant(world, grant, walletId, ["platformOp"]);
       if (g?.grant.purpose.kind !== "platformOp") throw fail("platform.grant_invalid", "grant invalid");
@@ -381,6 +382,7 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
         throw fail("invalid_argument", "not a Dash address of the network", { kind: "reason", reason: "not a Dash address of the network" });
       const credits = withdrawPlan(BigInt(me.balance ?? "0"), amount);
       const total = credits + WITHDRAW_RULES.fee;
+      asQuoted(amount, String(credits), String(total));
       const expectedDuffs = withdrawPayout(credits);
       const c = creditsOf(dp);
       // D24: the unconfirmed one is read back before the grant; it went through, so nothing is sent.

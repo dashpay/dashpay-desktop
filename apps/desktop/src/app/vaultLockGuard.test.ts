@@ -988,6 +988,48 @@ describe("a phone counts the time away from the app", () => {
     guard.dispose();
   });
 
+  it("reads the wallet's money again once the user is back from another app, never behind a cover or a lock", async () => {
+    const { guard, client, emitShell } = setup({ shellKeepsClock: true });
+    await flushMicrotasks();
+    const money = [keys.balance("w"), keys.utxos("w"), keys.shieldedStatus("w"), keys.platformAddresses("w"), keys.shieldedQuote("w", "{}"), keys.platformFundQuote("w", { kind: "duffs", duffs: 1 }), keys.platformMoveQuote("w")];
+    const others = [keys.feePolicy, keys.shieldedHistory("w"), keys.homePools("w")];
+    const stale = () => [...money, ...others].map((k) => client.getQueryState(k)?.isInvalidated);
+    const fresh = () => [...money, ...others].forEach((k) => client.setQueryData(k as never, {} as never));
+    fresh();
+    emitShell({ kind: "presence", state: "covered" } as ShellEvent);
+    emitShell({ kind: "presence", state: "front" } as ShellEvent);
+    expect(stale()).toEqual([...money, ...others].map(() => false));
+    emitShell({ kind: "presence", state: "away" } as ShellEvent);
+    emitShell({ kind: "presence", state: "front", awayMs: 4_000 });
+    expect(stale()).toEqual([...money.map(() => true), ...others.map(() => false)]);
+    fresh();
+    closeWalletGate(client);
+    fresh();
+    emitShell({ kind: "presence", state: "front", awayMs: 4_000 });
+    expect(stale()).toEqual([...money, ...others].map(() => false));
+    guard.dispose();
+  });
+
+  it("reads it again once a hidden window or page is back in sight, never behind a lock", async () => {
+    const page = fakePage();
+    const { guard, client } = setup({ page });
+    await flushMicrotasks();
+    const money = [keys.balance("w"), keys.shieldedStatus("w"), keys.platformAddresses("w")];
+    const stale = () => money.map((k) => client.getQueryState(k)?.isInvalidated);
+    const fresh = () => money.forEach((k) => client.setQueryData(k as never, {} as never));
+    fresh();
+    page.set("hidden");
+    expect(stale()).toEqual([false, false, false]);
+    page.set("visible");
+    expect(stale()).toEqual([true, true, true]);
+    closeWalletGate(client);
+    fresh();
+    page.set("hidden");
+    page.set("visible");
+    expect(stale()).toEqual([false, false, false]);
+    guard.dispose();
+  });
+
   it("where the shell sends presence, it keeps the clock: the renderer's deadline goes and none starts again", async () => {
     phone();
     const page = fakePage();

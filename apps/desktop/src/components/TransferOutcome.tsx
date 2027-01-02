@@ -4,15 +4,31 @@ import { useBackend } from "../api/queries";
 import { useCompact } from "../app/layout";
 import { explorerUrl } from "../format/explorer";
 import { useT } from "../i18n";
+import type { CheckEnd } from "../transfer/progress";
 import { DashButton } from "./basics";
 import { CopyValue } from "./detail";
 import { DetailsSheet } from "./DetailsSheet";
 import { usePhoneAmount } from "./phoneAmount";
+import { useLongWait } from "./useLongWait";
 import { DetailsPanel, FeeParts, type FeeLineData } from "./ReviewSummary";
+
+/** The check before signing usually takes a moment: only one that takes longer offers Cancel. */
+const CANCEL_AFTER_MS = 2_000;
+
+/** On a review that came back because the last check before signing got no answer in time. */
+export function CheckLate({ notice, prefix }: { notice: CheckEnd; prefix: string }) {
+  const t = useT();
+  if (notice !== "late") return null;
+  return (
+    <p className="form-problem" role="alert" data-testid={`${prefix}-check-late`}>
+      {t("transfer.checkLate")}
+    </p>
+  );
+}
 
 export function TransferOutcome({
   title, text, balance, refreshing, success = false, details, identifiers = [],
-  kind, prefix, onDone, focusDone = true, doneId, progressTextId, currentStep, fees,
+  kind, prefix, onDone, onCancel, cancelTooLate = false, focusDone = true, doneId, progressTextId, currentStep, fees,
 }: {
   title: ReactNode;
   text?: ReactNode;
@@ -31,6 +47,10 @@ export function TransferOutcome({
   /** The fees, under Details: the line the confirmation showed, or what was paid. */
   fees?: { line: FeeLineData; duffs: (duffs: number) => string } | null;
   onDone?: () => void;
+  /** Stops what runs, while nothing of it is signed: offered once that takes a while, in Done's place. */
+  onCancel?: () => void;
+  /** Cancel was pressed and nothing stops it any more: said in Cancel's place. */
+  cancelTooLate?: boolean;
 }) {
   const t = useT();
   const id = useId();
@@ -41,6 +61,7 @@ export function TransferOutcome({
   const phone = useCompact();
   const paid = success && fees ? fees : null;
   const trimmed = usePhoneAmount();
+  const offersCancel = useLongWait(onCancel !== undefined, CANCEL_AFTER_MS);
 
   return (
     <section className="transfer-outcome" data-result-success={success || undefined}>
@@ -83,7 +104,11 @@ export function TransferOutcome({
           </div>
         </Disclosure>
       ) : null}
-      <div className="sheet-actions sheet-actions-fit transfer-outcome-actions" aria-hidden={!onDone || undefined}>
+      <div className="sheet-actions sheet-actions-fit transfer-outcome-actions" aria-hidden={(!onDone && !offersCancel && !cancelTooLate) || undefined}>
+        {cancelTooLate && !onDone && <p className="field-hint" role="status" data-testid={`${prefix}-cancel-late`}>{t("transfer.cancelTooLate")}</p>}
+        {offersCancel && !onDone && (
+          <DashButton variant="tintedGray" size="medium" data-testid={`${prefix}-check-cancel`} onClick={onCancel}>{t("common.cancel")}</DashButton>
+        )}
         {onDone && (
           <>
             <DashButton variant="filledBlue" size="medium" data-testid={doneId ?? `${prefix}-done`} data-result-action={focusDone ? "" : undefined} aria-describedby={`${id}-title ${id}-text`} onClick={onDone}>{t("transfer.outcome.done")}</DashButton>
