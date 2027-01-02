@@ -501,8 +501,8 @@ fn a_long_proof_ends_no_shield() {
     use crate::platform::shielded::move_progress;
     let w = world(World::new());
     w.net.fund(w.address(0), 5 * DASH);
-    *w.f.s.platform.move_checks.limit.lock().unwrap() = Some(Duration::from_secs(2));
-    *w.net.proves_for.lock().unwrap() = Some(Duration::from_secs(3));
+    *w.f.s.platform.move_checks.limit.lock().unwrap() = Some(Duration::from_secs(6));
+    *w.net.proves_for.lock().unwrap() = Some(Duration::from_secs(7));
     let (wallet, grant) = (w.f.wallet, w.f.grant(100 * DASH));
     let moved = w.call(move |net, s, w, id| async move {
         let ask = (credits(DASH), own());
@@ -525,8 +525,8 @@ fn a_proof_that_blocks_its_thread_ends_no_shield() {
     use crate::platform::shielded::move_progress;
     let w = world(World::new());
     w.net.fund(w.address(0), 5 * DASH);
-    *w.f.s.platform.move_checks.limit.lock().unwrap() = Some(Duration::from_secs(2));
-    *w.net.proves_for.lock().unwrap() = Some(Duration::from_secs(4));
+    *w.f.s.platform.move_checks.limit.lock().unwrap() = Some(Duration::from_secs(6));
+    *w.net.proves_for.lock().unwrap() = Some(Duration::from_secs(7));
     w.net.proof_blocks.store(true, Ordering::SeqCst);
     let (s, net, wallet) = (Arc::clone(&w.f.s), Arc::clone(&w.net), w.f.wallet);
     let grant = w.f.grant(100 * DASH);
@@ -552,7 +552,7 @@ fn a_proof_that_blocks_its_thread_ends_no_shield() {
         std::thread::sleep(Duration::from_millis(5));
     }
     for _ in 0..w.f.s.rt.metrics().num_workers() {
-        (w.f.s.rt).spawn(async { std::thread::sleep(Duration::from_secs(3)) });
+        (w.f.s.rt).spawn(async { std::thread::sleep(Duration::from_secs(6)) });
     }
     let moved = app.block_on(call).unwrap();
     assert_eq!(moved.unwrap().state, PlatformActivityState::Done);
