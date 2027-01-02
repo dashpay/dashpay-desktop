@@ -359,6 +359,8 @@ impl App {
     /// the library can't tell that it was taken.
     fn take_back(&self, step: &str, lock: &Transaction) -> Transaction {
         let mut sent = None;
+        let began = Instant::now();
+        let mut said = String::new();
         eventually("Repair pays the coin back", || {
             let grant = self.grant(crate::send::MAX_TX_FEE);
             let repaired = self.engine.block_on(self.session.resolve_stuck_funding(
@@ -366,6 +368,11 @@ impl App {
                 step.into(),
                 grant,
             ));
+            let now = format!("{repaired:?} {}", self.client());
+            if now != said {
+                eprintln!("{:6.1} s: {now}", began.elapsed().as_secs_f32());
+                said = now;
+            }
             match repaired {
                 Ok(_) | Err(EngineError::Send(SendFailure::BroadcastUnknown { .. })) => {
                     sent = self.way_back(lock);
@@ -378,6 +385,19 @@ impl App {
             sent.is_some()
         });
         sent.unwrap()
+    }
+
+    /// What the client does, as the log of a failure says it.
+    fn client(&self) -> String {
+        let hub = &self.session.hub;
+        format!(
+            "[{:?}, {} peers, run {}, scanned {:?}, rescan {:?}]",
+            self.session.spv_state(),
+            hub.tracker().snapshot().connected_peers,
+            self.session.manager().unwrap().spv().run_session(),
+            self.session.wallet_scan_height(&self.wallet),
+            hub.rescan().is_some(),
+        )
     }
 
     /// The payment that spends a coin of `lock`.

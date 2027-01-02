@@ -4325,6 +4325,8 @@ impl NetworkSession {
                     abandon_with(&mut info.core_wallet, root, &descendants)
                 }
             };
+            self.hand_over
+                .may_get(&abandoned, manager.spv().run_session());
             // Dismissed by key-wallet now, whether the sweep is stored or not.
             (self.hub.history).with_wallet(wallet, |h| {
                 h.abandoned_here.extend(abandoned.iter().copied())
@@ -6113,6 +6115,8 @@ impl NetworkSession {
             .await?;
             return Ok(abandoned);
         }
+        self.hand_over
+            .may_get(&abandoned, manager.spv().run_session());
         // Only a drop that happened holds: what another drop holds stays.
         self.hub.add_dropped_holds(wallet, noted);
         // key-wallet took another than planned: nothing comes back.
