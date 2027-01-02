@@ -2726,7 +2726,7 @@ fn confirmed_keys_that_cannot_be_stored_are_said_so() {
     let grant = f.grant(KEY_UPDATE_CREDITS);
     assert_eq!(Fixture::code(f.enable_keys(&grant)), "storage");
     assert_eq!(f.me().revision(), 0, "the copy matches the disk");
-    assert_eq!(f.s.withdrawal_nonces.floor(id(ME)), 2);
+    assert_eq!(f.s.withdrawal_nonces.floor(id(ME)), 0, "no read shows it");
 
     *store.fail_store.lock().unwrap() = None;
     f.net.lagging.lock().unwrap().clear();

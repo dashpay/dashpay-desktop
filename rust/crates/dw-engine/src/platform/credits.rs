@@ -593,6 +593,20 @@ impl DashPay {
         .await
     }
 
+    /// The person was told what came of `identity`'s earlier withdrawals and
+    /// transfers ([`CreditsError::tells_of_an_earlier_one`]): the next start doesn't
+    /// tell it again. For a caller whose every withdrawal is a start of its own.
+    pub async fn withdraw_told(&self, identity: String) -> Result<(), CreditsError> {
+        let wallet_id = self.wallet_id;
+        self.on_wallet(move |session, _, _| async move {
+            let id = super::registration_flow::parse_identity(&identity)?;
+            let locks = super::identity_writes::identity_locks(wallet_id, id);
+            let _write = locks.write.lock().await;
+            Ok(super::unconfirmed::told(&session, wallet_id, id).await?)
+        })
+        .await
+    }
+
     /// What moving `amount` of `identity`'s credits to the wallet's own
     /// Platform address takes, with the refusals of
     /// [`Self::withdraw_to_platform`] short of the nonce and the grant.

@@ -1062,12 +1062,14 @@ pub(super) async fn enable_keys(
         note_charge(&identity, before, after.balance());
         return Ok(());
     }
-    // Nothing else signed at it can execute any more.
-    nonces.executed(wallet_id, identity, nonce);
-    super::unconfirmed::forget(session, wallet_id, identity, nonce).await;
     keep_keys(wallet, &pair, index, current.revision() + 1, keys).await?;
     match read_together(net, wallet, &pair).await {
-        Ok((after, _)) => note_charge(&identity, before, after.balance()),
+        Ok((after, (state, _))) => {
+            // The keys are there, which doesn't say that this update used the nonce: the
+            // read does, and what is stored at it is decided by its own.
+            nonces.note_used(identity, nonce, state);
+            note_charge(&identity, before, after.balance());
+        }
         Err(e) => tracing::info!("keys added; the read after failed: {}", e.code()),
     }
     Ok(())

@@ -363,21 +363,17 @@ fn a_shared_nonce_is_decided_by_the_withdrawal_document() {
         let k = nonce_of(&sent[0]);
         assert_eq!(nonce_of(&sent[1]), k, "one nonce");
         w.net.execute_pending();
-        let (withdrawal, transfer) = if withdrawal_first {
-            (&sent[0], &sent[1])
-        } else {
-            (&sent[1], &sent[0])
-        };
         let want = if withdrawal_first {
             assert_eq!((w.net.landed(), w.executed()), (1, 0));
-            let StateTransition::IdentityCreditWithdrawal(wd) = withdrawal else {
+            let StateTransition::IdentityCreditWithdrawal(wd) = &sent[0] else {
                 panic!("a withdrawal");
             };
             let script = wd.output_script().unwrap();
             landed(document_id(&id(ME), k, &script).to_string(Encoding::Base58))
         } else {
+            // The withdrawal could have run, and its document be gone.
             assert_eq!((w.net.landed(), w.executed()), (0, 1));
-            landed(hash(transfer))
+            CreditsError::EarlierUnknown
         };
         w.net.answer(Answer::Applied { fee: TRANSFER_FEE });
         let grant = w.f.grant(4 * DASH);

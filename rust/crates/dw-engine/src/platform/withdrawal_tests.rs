@@ -1023,6 +1023,12 @@ fn a_failed_broadcast_after_signing() {
     let refused = w.withdraw(ask, &w.f.grant(2 * DASH)).unwrap_err();
     assert_eq!(refused.code(), "platform.insufficient_credits");
 
+    // The first one signed there could have run, and its document be gone: said once.
+    let grant = w.f.grant(2 * DASH);
+    let earlier = w.withdraw(ask, &grant).unwrap_err();
+    assert_eq!(earlier, CreditsError::EarlierWithdrawalUnknown);
+    assert!(w.f.unused(&grant));
+
     // Landed after all: read back, with no proved balance.
     w.net.answer(Answer::LandedUnanswered);
     let out = w.withdraw(ask, &w.f.grant(2 * DASH)).unwrap();

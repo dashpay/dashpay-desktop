@@ -147,6 +147,7 @@ const IMPLEMENTED: &[&str] = &[
     // DP6-02: withdrawals.
     "DashPay.withdraw_quote",
     "DashPay.withdraw",
+    "DashPay.withdraw_told",
     "DashPay.withdrawals",
     // C-routes C6a-1: credits to an own Platform address.
     "DashPay.withdraw_to_platform_quote",
@@ -1960,6 +1961,7 @@ fn every_unimplemented_call_returns_not_implemented_with_its_name() {
             dp.withdraw(s(), s(), WithdrawAmount::All, s())
                 .await
                 .map(drop),
+            dp.withdraw_told(s()).await.map(drop),
             dp.withdrawals(s()).await.map(drop),
             // C6a-1's.
             dp.withdraw_to_platform_quote(s(), WithdrawAmount::All)
