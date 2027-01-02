@@ -516,6 +516,48 @@ fn a_long_proof_ends_no_shield() {
     assert_eq!(moved.unwrap().state, PlatformActivityState::Done);
 }
 
+/// A real proof blocks its thread. The clock of its check is looked at where the
+/// app waits for the call, a runtime of its own (`tauri::async_runtime`): not
+/// even with every thread of the engine busy does such a proof count as the app
+/// standing still.
+#[test]
+fn a_proof_that_blocks_its_thread_ends_no_shield() {
+    use crate::platform::shielded::move_progress;
+    let w = world(World::new());
+    w.net.fund(w.address(0), 5 * DASH);
+    *w.f.s.platform.move_checks.limit.lock().unwrap() = Some(Duration::from_secs(2));
+    *w.net.proves_for.lock().unwrap() = Some(Duration::from_secs(4));
+    w.net.proof_blocks.store(true, Ordering::SeqCst);
+    let (s, net, wallet) = (Arc::clone(&w.f.s), Arc::clone(&w.net), w.f.wallet);
+    let grant = w.f.grant(100 * DASH);
+    let app = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let call = app.spawn(async move {
+        let dp = s.dashpay(wallet);
+        let call = dp.on_wallet(move |s, _, w| async move {
+            shield(&*net, &s, &w, wallet, (credits(DASH), own()), &grant).await
+        });
+        let call = move_progress::limited(&s, call);
+        move_progress::report_credits(&s, wallet, Some(7), call, |_| {
+            crate::MoveProgressStatus::Done
+        })
+        .await
+    });
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while !w.f.s.platform.move_checks.proves(wallet, 7) {
+        assert!(std::time::Instant::now() < until, "the proof began");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for _ in 0..w.f.s.rt.metrics().num_workers() {
+        (w.f.s.rt).spawn(async { std::thread::sleep(Duration::from_secs(3)) });
+    }
+    let moved = app.block_on(call).unwrap();
+    assert_eq!(moved.unwrap().state, PlatformActivityState::Done);
+}
+
 /// A shield as the facade runs it, its progress named 7.
 fn shielding(
     w: &World,

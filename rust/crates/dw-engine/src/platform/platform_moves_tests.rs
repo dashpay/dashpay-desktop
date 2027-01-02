@@ -587,6 +587,8 @@ pub(crate) struct FakeMoves {
     pub(crate) proved: Mutex<Vec<(u64, Claims)>>,
     /// How long this device works on a shield's proof.
     pub(crate) proves_for: Mutex<Option<std::time::Duration>>,
+    /// That work blocks its thread, as a real proof does.
+    pub(crate) proof_blocks: AtomicBool,
     pub(crate) read_entered: tokio::sync::Notify,
     pub(crate) read_release: tokio::sync::Notify,
     /// How far below the address proofs' height a document read's proof is.
@@ -638,6 +640,7 @@ impl FakeMoves {
             shield_refused: AtomicBool::new(false),
             proved: Mutex::new(Vec::new()),
             proves_for: Mutex::default(),
+            proof_blocks: AtomicBool::new(false),
             read_entered: tokio::sync::Notify::new(),
             read_release: tokio::sync::Notify::new(),
             document_lag: AtomicU64::new(0),
@@ -1126,8 +1129,10 @@ impl MoveNet for FakeMoves {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.proved.lock().unwrap().push((credits, inputs.clone()));
         let takes = *self.proves_for.lock().unwrap();
-        if let Some(takes) = takes {
-            tokio::time::sleep(takes).await;
+        match takes {
+            Some(takes) if self.proof_blocks.load(Ordering::SeqCst) => std::thread::sleep(takes),
+            Some(takes) => tokio::time::sleep(takes).await,
+            None => {}
         }
         if self.shield_refused.swap(false, Ordering::SeqCst) {
             use dpp::consensus::basic::state_transition::TransitionNoInputsError;
