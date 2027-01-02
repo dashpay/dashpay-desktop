@@ -445,9 +445,14 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
       leave();
       await answer(appError("no_peers"));
       const back = page();
-      const close = back.open();
-      expect(back.state).toEqual({ kind: "failed", text: repairErrorText(appError("no_peers")) });
+      const seen = vi.fn();
+      const close = back.open(seen);
+      await vi.waitFor(() => expect(back.state).toEqual({ kind: "failed", text: repairErrorText(appError("no_peers")) }));
+      expect(seen).toHaveBeenCalledOnce();
       close();
+      expect(back.state).toEqual({ kind: "idle" });
+      back.open(seen);
+      expect([back.state, seen.mock.calls.length]).toEqual([{ kind: "idle" }, 1]);
       const later = page();
       later.open();
       expect(later.state).toEqual({ kind: "idle" });
@@ -463,7 +468,7 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
       await model.resolveStuck(reg("r1", "fundingUnknown"));
       const back = new RepairModel(api, grants, WALLET_A);
       back.open();
-      expect(back.state).toEqual(sent);
+      await vi.waitFor(() => expect(back.state).toEqual(sent));
     });
 
     it("another wallet, and the same one on another network, hear nothing of it", async () => {
@@ -477,7 +482,33 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
       expect(others.map((m) => m.state)).toEqual([{ kind: "idle" }, { kind: "idle" }]);
       const own = page();
       own.open();
-      expect(own.state).toEqual(sent);
+      await vi.waitFor(() => expect(own.state).toEqual(sent));
+    });
+
+    it("an answer isn't said once its payment has gone on: its row says how it stands", async () => {
+      const { api, leave, page, answer } = await pressed();
+      leave();
+      await answer(appError("no_peers"));
+      api.registrations.mockResolvedValue([reg("r1", "instantSend")]);
+      const back = page();
+      const seen = vi.fn();
+      back.open(seen);
+      await vi.waitFor(() => expect(api.stuckShieldFundings).toHaveBeenCalledTimes(3));
+      const later = page();
+      later.open(seen);
+      await new Promise((done) => setTimeout(done, 20));
+      expect([back.state, later.state]).toEqual([{ kind: "idle" }, { kind: "idle" }]);
+      expect(seen).not.toHaveBeenCalled();
+    });
+
+    it("a page closed again before it could say the answer leaves it for the next", async () => {
+      const { leave, page, answer } = await pressed();
+      leave();
+      await answer();
+      page().open()();
+      const back = page();
+      back.open();
+      await vi.waitFor(() => expect(back.state).toEqual(sent));
     });
   });
 

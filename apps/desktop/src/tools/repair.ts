@@ -327,10 +327,11 @@ type Api = Pick<
   DownloadApi &
   Partial<Pick<Backend, "historyGap" | "uiSettings">>;
 
-/** A wallet's Repair of a stuck payment goes on when its page is left: what runs, or what came of it until a page showed it. */
+/** A wallet's Repair of a stuck payment goes on when its page is left: what runs, or what came of it until a page
+ * showed it, with how the payment stood then (`#standing`). */
 interface Kept {
-  working: Working;
-  answer: RepairState | null;
+  working: Working & { step: string };
+  answer: { said: RepairState; standing: string | null } | null;
   page: RepairModel | null;
 }
 const keptBy = new WeakMap<object, Map<string, Kept>>();
@@ -374,26 +375,37 @@ export class RepairModel extends Model {
   }
 
   #left = false;
+  /** What came of a stuck payment is said, until the page is left. */
+  #told = false;
 
   /** The page shows: it goes on with what runs for its wallet, or says what came of it meanwhile (`answered`). Returns
    * what its leaving does. */
   open(answered?: () => void): () => void {
     this.#left = false;
     const kept = this.#kept.get(this.#key);
-    if (kept?.answer) {
-      this.#kept.delete(this.#key);
-      this.#set(kept.answer);
-      answered?.();
-      void this.refresh();
-    } else if (kept) {
+    if (kept?.answer) void this.#tell(kept, kept.answer, answered);
+    else if (kept) {
       kept.page = this;
       this.#set(kept.working);
     }
     return () => {
       this.#left = true;
+      if (this.#told) this.#set({ kind: "idle" });
       const now = this.#kept.get(this.#key);
       if (now?.page === this) now.page = null;
     };
+  }
+
+  /** Says an answer nobody saw, unless its payment has gone on since: its row says how it stands then. */
+  async #tell(kept: Kept, { said, standing }: NonNullable<Kept["answer"]>, answered?: () => void) {
+    await this.#readStuck();
+    if (this.#left || this.#kept.get(this.#key) !== kept) return;
+    this.#kept.delete(this.#key);
+    const now = this.#standing(kept.working.step);
+    const same = now === null || standing === null || now === standing;
+    this.#set(same ? said : { kind: "idle" });
+    this.#told = same;
+    if (same) answered?.();
   }
 
   get rescanning(): boolean {
@@ -428,6 +440,11 @@ export class RepairModel extends Model {
     }
     // While one of them runs its row stays as it was pressed.
     if (this.state.kind === "working" && this.state.step !== undefined && this.#lists(this.state.step)) return this.changed();
+    await this.#readStuck();
+    this.changed();
+  }
+
+  async #readStuck() {
     try {
       this.stuck = (await this.api.registrations(this.walletId)).filter(isStuck);
       this.stuckUnreadable = false;
@@ -442,11 +459,21 @@ export class RepairModel extends Model {
     const shields = await this.api.stuckShieldFundings(this.walletId).catch(() => null);
     this.stuckShields = shields ?? [];
     this.stuckShieldsUnreadable = shields === null && !this.stuckUnreadable;
-    this.changed();
   }
 
   #lists(step: string): boolean {
-    return this.stuck.some((r) => fundingStep(r) === step) || this.stuckTopUps.some((f) => f.funding.step === step) || this.stuckShields.some((f) => f.step === step);
+    return !["", null].includes(this.#standing(step));
+  }
+
+  /** How the stuck payment of `step` is listed, or nothing; `null` where a list couldn't be read. */
+  #standing(step: string): string | null {
+    const registration = this.stuck.find((r) => fundingStep(r) === step);
+    if (registration) return `registration ${registration.waiting}`;
+    const topUp = this.stuckTopUps.find((f) => f.funding.step === step);
+    if (topUp) return `topUp ${topUp.funding.state}`;
+    const move = this.stuckShields.find((f) => f.step === step);
+    if (move) return `move ${move.state} ${move.blocked?.reason ?? "free"}`;
+    return this.stuckUnreadable || this.stuckTopUpsUnreadable || this.stuckShieldsUnreadable ? null : "";
   }
 
   /** The answer to a phone's question about a rescan. Blocks that are stored are only looked through again. One that
@@ -544,7 +571,7 @@ export class RepairModel extends Model {
     const since = this.grants.epoch;
     const stops = isShield(target) && isStoppable(target);
     const step = "step" in target ? target.step : fundingStep(target);
-    const working: Working = { kind: "working", step, text: t(stops ? "coinjoin.stopping" : "transfer.status.sending") };
+    const working = { kind: "working" as const, step, text: t(stops ? "coinjoin.stopping" : "transfer.status.sending") };
     await this.#run(async () => {
       const maxDuffs = stops ? STOP_CAP : isShield(target) ? target.repair?.feeDuffs : (await this.api.feePolicy()).maxTxFee;
       if (maxDuffs === undefined) return { kind: "idle" };
@@ -617,18 +644,24 @@ export class RepairModel extends Model {
       answer = { kind: "failed", text };
     }
     const kept = this.#kept.get(this.#key);
-    const own = kept?.working === working;
-    if (own && !kept.page) {
-      kept.answer = answer;
+    if (kept?.working !== working) {
+      this.#set(answer);
+      return this.refresh();
+    }
+    if (!kept.page) await this.#readStuck();
+    if (!kept.page) {
+      kept.answer = { said: answer, standing: this.#standing(kept.working.step) };
       return;
     }
-    if (own) this.#kept.delete(this.#key);
-    const page = own ? kept.page! : this;
+    this.#kept.delete(this.#key);
+    const { page } = kept;
     page.#set(answer);
+    page.#told = true;
     await page.refresh();
   }
 
   #set(state: RepairState) {
+    this.#told = false;
     this.state = state;
     this.changed();
   }
