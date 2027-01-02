@@ -55,6 +55,7 @@ The QT and IOS rows keep their status in `docs/parity.md` (D20).
 | Auto lock: Never, 1 minute, 5 minutes, 1 hour, 24 hours | renderer inactivity timer → `lock` (D12) | IOS-015 |
 | Ask for authentication for every payment (off: the signing window), and the spending limit | `paymentAuthentication`, `setPaymentAuthentication(on, changeCredential grant)`; `quickUnlockPolicy`, `setQuickUnlockSpendLimit` (D13) | IOS-016 |
 | Autohide balance | `set_ui_settings.autohideBalance`: discreet mode at launch (D14) | IOS-020, IOS-108 |
+| Hide PIN key presses (a phone's PIN wallet) | `set_ui_settings.hidePinPresses`: no PIN pad draws a pressed key, for a recording the phone is not told of (iPhone Mirroring recorded on the Mac); while iOS says the screen is captured none is drawn either way | |
 | Forgot passphrase? | U-02's `ForgotPassphraseSheet` (D15) | IOS-014 |
 | Wipe wallet… | typed sentence, `authorize(wipe)` + `removeWallet` per wallet, `destroyVault` (D16) | IOS-109 |
 

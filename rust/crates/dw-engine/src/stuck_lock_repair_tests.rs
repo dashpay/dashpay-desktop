@@ -28,6 +28,8 @@ use crate::{Engine, EngineError, WalletId};
 pub(crate) mod never_sent;
 #[path = "overtaken_older_coins_tests.rs"]
 mod older_coins;
+#[path = "taken_back_lock_tests.rs"]
+mod taken_back_lock_tests;
 
 /// A registration that waits for its funding: the funding's step.
 pub(crate) fn registration_step(
@@ -288,6 +290,56 @@ fn rescan_back(engine: &Engine, session: &Arc<NetworkSession>, id: WalletId, pai
         mined(engine, session, id, height, txs);
     }
     assert!(session.hub.rescan_held(&id).is_empty(), "still held");
+}
+
+/// Another payment in the way of Repair: it is named as one to abandon while it is
+/// in no block, not locked, and Activity offers that.
+#[test]
+fn repair_names_a_payment_to_abandon_only_where_activity_offers_it() {
+    let (_dir, engine, session, id, step, lock, _, paid) = recorded_stuck_lock();
+    let spv = || session.manager().unwrap().spv_arc();
+    let run = spv().run_session();
+    phase_one(&engine, &session, id, &step, lock.txid());
+    eventually("a new client runs", || {
+        spv().run_session() > run && spv().is_started()
+    });
+    rescan_back(&engine, &session, id, &paid);
+    let own = own_scripts(&engine, &session, id);
+    let coin = (0..paid.output.len() as u32)
+        .map(|vout| OutPoint::new(paid.txid(), vout))
+        .find(|coin| !lock.input.iter().any(|i| i.previous_output == *coin))
+        .unwrap();
+    let from = CoinSource::Outpoints(vec![coin]);
+    let other = send(&engine, &session, id, from, COIN / 2, false);
+    mempool(&engine, &session, id, &other);
+    wait_stored(&session, id, &[other.txid()]);
+    let blocked = || match engine.block_on(session.stuck_funding_draft(id, &step)) {
+        Err(EngineError::StuckFunding(refusal)) => refusal,
+        other => panic!("{:?}", other.map(drop)),
+    };
+    let to_abandon = StuckFundingRefusal::SpendAbandonable(other.txid());
+    let to_wait_for = StuckFundingRefusal::SpendUnsettled(other.txid());
+    assert_eq!(blocked(), to_abandon);
+
+    // A lock that may still go out spends from it: its Abandon is refused.
+    let script = own.iter().next().unwrap().clone();
+    let change = super::own_spend_disk_tests::change_of(&other, &own);
+    let pending = super::spend_of(change, vec![(script, COIN / 4)]);
+    let top_up = platform_wallet::AssetLockFundingType::IdentityTopUp;
+    track(&engine, &session, id, &pending, top_up);
+    assert_eq!(blocked(), to_wait_for);
+    let s = Arc::clone(&session);
+    let untracked = session.on_runtime(async move {
+        let wallet = s.wallet(&id).await?;
+        let mut state = wallet.state_mut().await;
+        (state.tracked_asset_locks).retain(|at, _| at.txid != pending.txid());
+        Ok(())
+    });
+    engine.block_on(untracked).unwrap();
+    assert_eq!(blocked(), to_abandon);
+
+    super::instant_lock(&engine, &session, id, &other);
+    assert_eq!(blocked(), to_wait_for);
 }
 
 /// Phase 1: Resolve abandons the lock the wallet recorded, refused

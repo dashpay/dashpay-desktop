@@ -42,7 +42,7 @@ import { ExternalAmountFields, ExternalPayRows, ExternalPhoneAmount, useExternal
 import { ContactOffer, FoundUser } from "./FoundUser";
 import { MoreRecipient, type MoreRow } from "./MoreRecipients";
 import { PayBanner } from "./PayBanner";
-import { BalanceAmount, BalancePaySheet, FromStep, UseAny, useBalancePay } from "./PayFromBalance";
+import { BalancePaySheet, FromStep, SendAmount, UseAny, useBalancePay } from "./PayFromBalance";
 import { HeldPlatformSend, PayFromPlatform, platformSendMayLand } from "./PayFromPlatform";
 import { ShieldedMemo, useShieldedPay } from "./PayFromShielded";
 import { fundsRefusal, fundsRows, paidByText, paidParts, payerNames, useChosenFunds, usePayFunds, type FundsChoice, type PaidFrom } from "./payFunds";
@@ -58,7 +58,7 @@ import { UnsignedPsbt } from "./UnsignedPsbt";
 import { acceptsToo, blocks, payBanner, payeeOf, resolveText, type Banner, type Payee } from "./contact";
 import { useResolveLock } from "./contactQueries";
 import { useNameStillTheirs, useReviewedPayee } from "./payeeName";
-import { AmountFields, amountLineOf, draftSpec, FormField, PayFooter, payFormKey, useAvailable, useAvailableRead, useEstimate, useMax, useMaxOrigin, usePayAmount, usePaySheets } from "./form";
+import { amountLineOf, draftSpec, FormField, PayFooter, payFormKey, useAvailable, useAvailableRead, useEstimate, useMax, useMaxOrigin, usePayAmount, usePaySheets } from "./form";
 import { defaultSource, type SourceChoice } from "./defaultSource";
 import { chosenReason, coreRowDuffs, fromErrorText, fromRows, liveSources, plainOffer, shieldedMostKind, sourceLabel, type FromRow, type PaySource } from "./fromBalance";
 import { useCoreGap } from "../../payments/coreGap";
@@ -74,7 +74,7 @@ import { paymentTotal, routeErrorText, type PaymentQuote } from "./sendRouteFlow
 import { pairRoute } from "./sendMatrix";
 import { shieldedRoute as routeOfMove, transferFor } from "../../transfer/model";
 import { TransferSheet } from "../TransferSheet";
-import { shieldedMostShort, useSendRouteQuote, useSendRoutes, useShieldedMost } from "../../api/queries";
+import { shieldedMostShort, useEarlierStep, useSendRouteQuote, useSendRoutes, useShieldedMost } from "../../api/queries";
 import { NotKept } from "../../app/KeptPage";
 import { SelectMenu } from "../../components/SelectMenu";
 import { useServiceAgreed } from "../../services/agreed";
@@ -763,12 +763,12 @@ export function Pay({
   // the difference is said once that figure is read, not from the stand-in.
   const idleMixer = coinjoin?.state === "idle" && coinjoin.sessions.length === 0;
   const coreGapParts = useCoreGap(walletId, network, advanced.coins === "selected" || coinjoin === undefined || (idleMixer && plainSpendable === undefined) ? null : coreRowFigure, "send");
-  // On a phone what is in CoinJoin is said apart, beside the action that frees it; the rest under the figure.
-  const coinjoinPart = compact ? (coreGapParts?.find((p) => p.kind === "coinjoin")?.text ?? null) : null;
-  const captionParts = coreGapParts?.filter((p) => coinjoinPart === null || p.kind !== "coinjoin") ?? [];
-  const coreGapWords = captionParts.length ? captionParts.map((p) => p.text).join(t("home.core.separator")) : null;
   // Send to an address mounts Home's Transfer sheet, which carries the flows' sheets; a contact's payment does not.
   const freeCoinJoin = useCoinJoinFree(walletId, network, { sheetsMounted: contact === null });
+  // On a phone what is in CoinJoin is said apart, beside the action that frees it; the rest under the figure.
+  const coinjoinPart = compact && freeCoinJoin.run ? (coreGapParts?.find((p) => p.kind === "coinjoin")?.text ?? null) : null;
+  const captionParts = coreGapParts?.filter((p) => coinjoinPart === null || p.kind !== "coinjoin") ?? [];
+  const coreGapWords = captionParts.length ? captionParts.map((p) => p.text).join(t("home.core.separator")) : null;
   // One payment from Shielded is one transition: what it can take, when not every note.
   // To a Platform address Shielded pays through Transfer's move first: no figure of one transition there.
   const shieldedMost = useShieldedMost(walletId, shieldedMostKind(contact !== null, address?.route), typeof pools.shielded === "number" && pools.shielded > 0 && !spendsOff && address?.route !== "platform");
@@ -1286,13 +1286,14 @@ export function Pay({
   );
   // Max of the wallet's own choice, or of Shielded: the most that one balance, or both together, can send.
   const [maxRefusal, setMaxRefusal] = useState<{ of: string; cause: unknown } | { of: string; other: boolean } | { of: string; waits: "start" | "unread" | "back" | "move" } | null>(null);
-  const maxOf = JSON.stringify([choice, revision, amount.text, funds.available, back, coming?.start, moveOpen]);
+  const maxOf = JSON.stringify([choice, revision, amount.text, funds.available, back, coming?.start, moveOpen, routeCoins]);
   // All of what Shielded holds is not there yet.
   const maxWaits = (choice !== "auto" && choice !== "shielded") || !(shared || toShielded) ? null : coming?.start || (moveOpen ? "move" : back > 0 ? comesWait(shieldedRoute) : null);
   const maxWaitsOf = JSON.stringify([choice, revision, amount.text, maxWaits]);
   const maxProblem = maxRefusal === null || maxRefusal.of !== ("waits" in maxRefusal ? maxWaitsOf : maxOf) ? null : "waits" in maxRefusal ? (maxRefusal.waits === "move" ? shielded.why : shieldedWaitWords(maxRefusal.waits)) : "cause" in maxRefusal
-    ? routeErrorText(maxRefusal.cause, "start", { ...routeWords, needed: balanceMask }, "core")
+    ? routeErrorText(maxRefusal.cause, "start", { ...routeWords, needed: balanceMask }, "core", coinsChosen)
     : t(maxRefusal.other ? "pay.error.exceedsBalance" : "common.noSpendable");
+  useEarlierStep(walletId, { recipient: address?.address ?? null, duffs: dashOwn ?? null, coins: routeCoins }, maxProblem !== null && maxRefusal && "cause" in maxRefusal ? maxRefusal.cause : null, (now, ended) => setMaxRefusal((was) => (ended ? null : was && { of: was.of, cause: now })));
   const fillMax = (most: number) => {
     if (most <= othersTotal) return setMaxRefusal({ of: maxOf, other: othersTotal > 0 });
     maxFilledFor.current = maxFor(false);
@@ -1340,31 +1341,35 @@ export function Pay({
     why: maxQuoted ? shielded.max.why : null,
   };
   const max = shared ? sharedMax : inMixed !== null ? { ...ownMax, error: inMixed } : ownMax;
-  // Max to a Shielded address, left to the wallet: of the balance that holds more, as one of them pays.
+  // Max to a Shielded address: of the Dash wallet, or the coins chosen from it, where that is picked. Left to the wallet,
+  // of the balance that holds more, as one of them pays.
   const [shieldMaxing, setShieldMaxing] = useState(false);
-  const textNow = useRef(amount.text);
-  textNow.current = amount.text;
-  const ofDash = dashToShielded && !mayStillPay && dashOwn !== undefined && dashOwn > (shieldedHolds ?? 0);
-  const toShieldedMax = toShielded && maxWaits !== null ? { run: () => setMaxRefusal({ of: maxWaitsOf, waits: maxWaits }), disabled: false, busy: false, error: maxProblem } : !ofDash ? null : {
+  const shieldMaxFor = JSON.stringify([choice, address?.address, amount.text, memo.trim(), routeCoins]);
+  const shieldMaxNow = useRef(shieldMaxFor);
+  shieldMaxNow.current = shieldMaxFor;
+  const dashPicked = choice === "core" && routeSource === "core";
+  const shieldedSends = shieldedMostShort(shieldedMost.data, true) ?? shieldedHolds ?? 0;
+  const ofDash = dashPicked || (dashToShielded && !mayStillPay && dashOwn !== undefined && dashOwn > shieldedSends);
+  const toShieldedMax = toShielded && maxWaits !== null ? { run: () => setMaxRefusal({ of: maxWaitsOf, waits: maxWaits }), disabled: false, busy: false, error: maxProblem } : ofDash ? {
     run: () => {
-      const { address: to } = address!;
-      const text = textNow.current;
+      if (dashOwn === undefined) return;
+      if (dashOwn === 0) return setMaxRefusal({ of: maxOf, other: false });
       setShieldMaxing(true);
       setMaxRefusal(null);
-      void shieldPaymentMax(b, walletId, to, dashOwn).then(
+      void shieldPaymentMax(b, walletId, address!.address, dashOwn, routeCoins).then(
         (most) => {
-          if (addressNow.current?.address !== to || textNow.current !== text) return;
-          setAmountFrom("user", fieldAmount(shown, most), true);
+          if (shieldMaxNow.current === shieldMaxFor) setAmountFrom("user", fieldAmount(shown, most), true);
         },
         (e: unknown) => {
-          if (addressNow.current?.address === to && textNow.current === text) setMaxRefusal({ of: maxOf, cause: e });
+          if (shieldMaxNow.current === shieldMaxFor) setMaxRefusal({ of: maxOf, cause: e });
         },
       ).finally(() => setShieldMaxing(false));
     },
-    disabled: shieldMaxing || rescanHeld,
+    disabled: shieldMaxing || rescanHeld || dashOwn === undefined || (dashPicked && routeRowWhy !== null),
     busy: shieldMaxing,
+    why: dashPicked ? routeRowWhy ?? (coinsChosen && availableRead.failed ? t("pay.route.coinsUnusable") : null) : null,
     error: maxProblem,
-  };
+  } : toShielded && !shieldedActive ? { ...shielded.max, error: shielded.maxError } : null;
   // Coins, a fee rate or a change address chosen under Advanced are the Dash wallet's: it pays then.
   const changeAdvanced = (next: Advanced, settled = false) => {
     changes();
@@ -1772,6 +1777,7 @@ export function Pay({
   );
   const externalNote = !externalChoice ? undefined : phoneForm ? externalAsks : <>{t("pay.recipient.kind.external", { chain: externalChoice.chainName })} · {t("pay.external.subtitle", { symbol: externalChoice.symbol })} {externalAsks}</>;
   const phoneLine = external ? (phoneForm ? externalLine : null) : amountLine;
+  const amountParts = { mask, shown, amount, inputRef: bindAmountField, line: amountLine, noticeId: "pay-amount-notice" };
   // The amount, then From, whatever the recipient and the balance: neither moves as an address is read or a balance is picked.
   const amountFields = (
     <>
@@ -1784,10 +1790,28 @@ export function Pay({
         </section>
       ) : (
         <section key="wallet" ref={setAmountSlot} className="pay-section pay-amount-main">
-          {platformPay ? null : shieldedActive ? (
-            <BalanceAmount mask={mask} shown={shown} amount={amount} inputRef={bindAmountField} max={toShieldedMax ?? shielded.max} error={toShieldedMax ? toShieldedMax.error : shielded.maxError} line={amountLine} noticeId="pay-amount-notice" />
-          ) : !coreForm || balanceForm ? <BalanceAmount mask={mask} shown={shown} amount={amount} inputRef={bindAmountField} max={toShieldedMax ?? undefined} error={toShieldedMax?.error} line={amountLine} noticeId="pay-amount-notice" /> : (
-            <AmountFields mask={mask} shown={shown} amount={amount} max={max} error={fieldError("amount")} available={shared ? funds.available : advanced.coins === "selected" && available === 0 ? undefined : dashOwn} pending={choice !== "shielded" && advanced.coins === "any" ? pendingCore : 0} coins={shared ? "any" : advanced.coins} subtractFee={subtractFee} onSubtractFee={setSubtractFee} inputRef={bindAmountField} dock={address !== null && !scanReview && amount.fiat.value === ""} maxOn={maxOn} line={amountLine} noticeId="pay-amount-notice" />
+          {platformPay ? null : (
+            <SendAmount
+              balance={
+                shieldedActive
+                  ? { ...amountParts, max: toShieldedMax ?? shielded.max, error: toShieldedMax ? toShieldedMax.error : shielded.maxError }
+                  : !coreForm || balanceForm
+                    ? { ...amountParts, max: toShieldedMax ?? undefined, error: toShieldedMax?.error }
+                    : null
+              }
+              dash={{
+                ...amountParts,
+                max,
+                error: fieldError("amount"),
+                available: shared ? funds.available : advanced.coins === "selected" && available === 0 ? undefined : dashOwn,
+                pending: choice !== "shielded" && advanced.coins === "any" ? pendingCore : 0,
+                coins: shared ? "any" : advanced.coins,
+                subtractFee,
+                onSubtractFee: setSubtractFee,
+                dock: address !== null && !scanReview && amount.fiat.value === "",
+                maxOn,
+              }}
+            />
           )}
           {(coreForm || routeSource === "core") && !balanceForm && rescanHeld && <RescanHoldAction text={(fieldError("amount") ?? max.error) === null} />}
         </section>
@@ -1904,7 +1928,7 @@ export function Pay({
             {external && (
               <>
                 <section className="pay-section">
-                  <FromStep rows={fundsRows(externalFunds, externalRow, externalHeld, externalAmount.duffs)} source={externalFunds.offered ? externalFunds.choice : "core"} onChange={setExternalFunds} onFreeCoinJoin={watchOnly ? undefined : freeCoinJoin.run} />
+                  <FromStep rows={fundsRows(externalFunds, externalRow, externalHeld, externalAmount.duffs)} source={externalFunds.offered ? externalFunds.choice : "core"} onChange={setExternalFunds} onFreeCoinJoin={(!watchOnly && freeCoinJoin.run) || undefined} />
                 </section>
                 {phoneForm ? <ExternalPayRows amount={externalAmount} choices={external.evmChoices} assetId={externalAssetId} assetLabel={externalChoice?.label} onAsset={setExternalAssetId} /> : external.isEvm && (
                   <section className="pay-section">
@@ -1935,7 +1959,7 @@ export function Pay({
                     <Chip tone="info">{t("onboarding.hardware.name")}</Chip>
                   </div>
                 ) : (
-                  <FromStep rows={sendRows} source={choice} onChange={selectSource} onAny={!compact && offersAny ? backToAny : undefined} syncs={compact && shieldedUnread && !(reading && found) ? t("shell.status.syncingShielded") : null} chosenForYou={!moveFirst && !platformPay && chosenForYou} onNext={moveFirst ? openNext : undefined} held={shieldedActive || (shared && choice === "shielded") ? shielded.held : null} disabled={sheets.held} again={nobody || (noAddress && !card) || (choice === "core" && explicit === null) || explicitSource?.before === true} onFreeCoinJoin={watchOnly ? undefined : freeCoinJoin.run} />
+                  <FromStep rows={sendRows} source={choice} onChange={selectSource} onAny={!compact && offersAny ? backToAny : undefined} syncs={compact && shieldedUnread && !(reading && found) ? t("shell.status.syncingShielded") : null} chosenForYou={!moveFirst && !platformPay && chosenForYou} onNext={moveFirst ? openNext : undefined} held={shieldedActive || (shared && choice === "shielded") ? shielded.held : null} disabled={sheets.held} again={nobody || (noAddress && !card) || (choice === "core" && explicit === null) || explicitSource?.before === true} onFreeCoinJoin={(!watchOnly && freeCoinJoin.run) || undefined} />
                 )}
               </section>
             )}

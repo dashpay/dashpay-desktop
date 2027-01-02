@@ -2788,7 +2788,9 @@ fn test_an_abandon_spend_is_stored_with_its_outcome() {
         serde_json::json!([format!("{}:{}", input.txid, input.vout)])
     );
     let fee = crate::send::plan::fee_for(
-        key_wallet::wallet::managed_wallet_info::fee::FeeRate::new(crate::send::MIN_FEE_PER_KB),
+        key_wallet::wallet::managed_wallet_info::fee::FeeRate::new(
+            crate::send::RECOMMENDED_FEE_PER_KB,
+        ),
         super::super::protx::build::tx_size(1, &[spend.output[0].script_pubkey.len()], 0),
     );
     assert_eq!(log[0]["fee"].as_u64(), fee);
@@ -3304,6 +3306,56 @@ fn test_QT_127_update_share_refuses_a_key_that_isnt_the_shares() {
     assert!(matches!(e, MasternodesError::ShareNotMine), "{e:?}");
     assert!(f.net.sent().is_empty());
     assert!(f.run(f.mn().operations(f.wallets[0])).unwrap().is_empty());
+}
+
+/// As a key change, a payout change always pays its change: a coin that pays the
+/// fee alone takes a second, or is refused.
+#[test]
+fn test_an_update_share_always_pays_its_change() {
+    let f = fx(3, true);
+    let (_, txid) = confirmed(&f, 50);
+    f.follow();
+    let entry = platform_wallet::masternode::MasternodeListSummary {
+        pro_tx_hash: txid.to_byte_array(),
+        service_address: Some("1.2.3.4:19999".parse().unwrap()),
+        platform_http_port: None,
+        operator_public_key: [1; 48],
+        voting_key_id: [1; 20],
+        platform_node_id: None,
+        is_valid: true,
+        is_evonode: false,
+        has_extended_net_info: true,
+        service_addresses: vec!["1.2.3.4:19999".parse().unwrap()],
+        operator_key_is_legacy: false,
+    };
+    *f.seam.list.lock().unwrap() = Some(vec![entry]);
+    let mined = f.seam.shared_mined.lock().unwrap().clone();
+    for input in mined.iter().flat_map(|(_, tx, _)| &tx.input) {
+        f.spend(0, input.previous_output);
+    }
+    let req = UpdateShareRequest {
+        pro_tx_hash: txid.to_string(),
+        share_index: 0,
+        reward: RewardChoice::NewAddress,
+    };
+    let paying = f.credit(0, 9, COIN);
+    let preview = || f.run(f.mn().preview_update_share(f.wallets[0], req.clone()));
+    let with_change = preview().unwrap().fee;
+    f.spend(0, paying);
+    let value = with_change - 34 * crate::send::RECOMMENDED_FEE_PER_KB / 1_000;
+    f.credit(0, 10, value);
+    assert_eq!(
+        send_code(&preview().unwrap_err()),
+        "send.amount_with_fee_exceeds_balance"
+    );
+    f.credit(0, 11, value);
+    f.run(
+        f.mn()
+            .update_share(f.wallets[0], req.clone(), f.grant(0, COIN)),
+    )
+    .unwrap();
+    let sent = f.net.sent()[0].clone();
+    assert_eq!((sent.input.len(), sent.output.len()), (2, 1));
 }
 
 #[test]

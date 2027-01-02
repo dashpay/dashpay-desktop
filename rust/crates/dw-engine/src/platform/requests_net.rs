@@ -5,16 +5,21 @@
 //! facade.
 
 use dash_sdk::drive::query::{WhereClause, WhereOperator};
+use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_document::PutDocument;
 use dash_sdk::platform::{DocumentQuery, Fetch, FetchMany};
-use dash_sdk::query_types::IdentityBalance;
+use dash_sdk::query_types::{IdentityBalance, IdentityNonceFetcher};
 use dpp::data_contract::DataContract;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::document::{Document, DocumentV0, DocumentV0Getters, INITIAL_REVISION};
-use dpp::identity::{Identity, IdentityPublicKey};
+use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
+use dpp::identity::{Identity, IdentityPublicKey, KeyID};
 use dpp::platform_value::platform_value;
 use dpp::prelude::Identifier;
+use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
+use dpp::state_transition::identity_update_transition::methods::IdentityUpdateTransitionMethodsV0;
+use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::system_data_contracts::dashpay_contract::ID as DASHPAY_ID;
 use platform_wallet::{
     AutoAcceptProofSource, ContactInfoPublishOutcome, ContactRequest, ContactRequestIntent,
@@ -22,6 +27,7 @@ use platform_wallet::{
 };
 
 use super::super::contacts::PrivateDetails;
+use super::super::errors::IdentityError;
 use super::super::profiles::{
     PROFILE, ProfileDocument, ProfileProperties, ProfileSchema, schema_of,
 };
@@ -41,12 +47,12 @@ pub(crate) trait RequestNet: Send + Sync {
         id: Identifier,
     ) -> impl Future<Output = Result<Option<u64>, PlatformError>> + Send;
     /// Re-fetches the wallet's identity into the library (keys, revision,
-    /// balance) and returns it.
+    /// balance) and returns it with the height it was read at.
     fn refresh(
         &self,
         wallet: &PlatformWallet,
         id: Identifier,
-    ) -> impl Future<Output = Result<Identity, PlatformError>> + Send;
+    ) -> impl Future<Output = Result<(Identity, u64), PlatformError>> + Send;
     /// `sender`'s request to `recipient` on Platform, if any: whether a
     /// write that failed landed after all.
     fn sent_to(
@@ -75,13 +81,20 @@ pub(crate) trait RequestNet: Send + Sync {
         signer: &VaultIdentitySigner,
         crypto: &VaultContactCrypto,
     ) -> impl Future<Output = Result<ContactRequest, PlatformError>> + Send;
-    /// An IdentityUpdate adding `keys` (platform-wallet applies them to its
-    /// copy of the identity once Platform confirms).
+    /// The identity's proved nonce state and block height.
+    fn identity_nonce(
+        &self,
+        id: Identifier,
+    ) -> impl Future<Output = Result<(u64, u64), PlatformError>> + Send;
+    /// An IdentityUpdate adding `keys` to `identity` at its next revision and
+    /// exactly `nonce`, signed with `master_key_id`. The wallet's own copy is
+    /// left as it is.
     fn add_keys(
         &self,
-        wallet: &PlatformWallet,
-        id: Identifier,
+        identity: &Identity,
+        master_key_id: KeyID,
         keys: Vec<IdentityPublicKey>,
+        nonce: u64,
         signer: &VaultIdentitySigner,
     ) -> impl Future<Output = Result<(), PlatformError>> + Send;
     /// Publishes `owner`'s private details of `contact` as its
@@ -136,8 +149,11 @@ impl RequestNet for SdkRequests {
         &self,
         wallet: &PlatformWallet,
         id: Identifier,
-    ) -> Result<Identity, PlatformError> {
-        Ok(wallet.identity().refresh_identity(&id, None).await?)
+    ) -> Result<(Identity, u64), PlatformError> {
+        wallet.identity().refresh_identity(&id, None).await?;
+        let (identity, metadata) = Identity::fetch_with_metadata(&self.0, id, None).await?;
+        let identity = identity.ok_or(PlatformError::from(IdentityError::NotFound))?;
+        Ok((identity, metadata.height))
     }
 
     async fn sent_to(
@@ -200,18 +216,54 @@ impl RequestNet for SdkRequests {
         Ok(contact.contact.outgoing_request)
     }
 
+    async fn identity_nonce(&self, id: Identifier) -> Result<(u64, u64), PlatformError> {
+        let (state, metadata) =
+            IdentityNonceFetcher::fetch_with_metadata(&self.0, id, None).await?;
+        Ok((
+            state.map_or(0, |IdentityNonceFetcher(n)| n),
+            metadata.height,
+        ))
+    }
+
     async fn add_keys(
         &self,
-        wallet: &PlatformWallet,
-        id: Identifier,
+        identity: &Identity,
+        master_key_id: KeyID,
         keys: Vec<IdentityPublicKey>,
+        nonce: u64,
         signer: &VaultIdentitySigner,
     ) -> Result<(), PlatformError> {
-        wallet
-            .identity()
-            .update_identity_with_external_signer(&id, keys, &[], Vec::new(), signer, None, None)
-            .await?;
-        Ok(())
+        let id = identity.id();
+        let mut updated = identity.clone();
+        let revision =
+            identity
+                .revision()
+                .checked_add(1)
+                .ok_or_else(|| PlatformError::Internal {
+                    detail: "identity is at the last revision".into(),
+                })?;
+        updated.set_revision(revision);
+        let transition = IdentityUpdateTransition::try_from_identity_with_signer(
+            &updated,
+            &master_key_id,
+            keys,
+            Vec::new(),
+            nonce,
+            0,
+            signer,
+            self.0.version(),
+            None,
+        )
+        .await
+        .map_err(|e| PlatformError::Internal {
+            detail: format!("sign identity update: {e}"),
+        })?;
+        let result = transition
+            .broadcast_and_wait::<StateTransitionProofResult>(&self.0, None)
+            .await;
+        self.0.refresh_identity_nonce(&id).await;
+        let _ = self.0.get_identity_nonce(id, false, None).await;
+        result.map(|_| ()).map_err(PlatformError::from)
     }
 
     async fn set_contact_info(

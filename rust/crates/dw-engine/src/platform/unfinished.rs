@@ -8,6 +8,7 @@
 //! changes a balance.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use dashcore::{OutPoint, Txid};
 use serde::{Deserialize, Serialize};
@@ -55,12 +56,14 @@ pub enum LockOrigin {
 pub enum UnfinishedState {
     /// No InstantSend or ChainLock proof yet: nothing to apply.
     Confirming,
-    /// Proved and not tried, or tried and refused before its signature.
+    /// This device's, proved and not tried, or tried and refused before its
+    /// signature; or a restored one Platform's proved state recently showed
+    /// unused.
     Ready,
     /// An apply may have executed, unproved: it failed after its signature,
-    /// Platform answered "already consumed" for it, or the lock was read back
-    /// from the chain (a restore's or this device's) and Platform may already
-    /// have taken it.
+    /// Platform answered "already consumed" for it, this device's lock was
+    /// read back from the chain, or it is a restored one, whatever its proof,
+    /// that Platform may already have taken.
     Checking,
     /// Platform answered "already consumed" for this restored lock,
     /// unproved: listed apart, and checked again on request. Reserved: not
@@ -342,7 +345,7 @@ fn lock_outpoint(txid: &str, vout: u32) -> Result<OutPoint, PlatformError> {
 /// Whether `kind`'s background check runs; one starts when a restored lock
 /// is due ([`auto::due`]).
 async fn checking(session: &Arc<NetworkSession>, wallet: WalletId, kind: &impl LockKind) -> bool {
-    let checks = session.platform.auto_checks.of(wallet, kind.id());
+    let checks = session.hub.auto_checks.of(wallet, kind.id());
     if checks.running() {
         return true;
     }
@@ -358,7 +361,7 @@ async fn checking(session: &Arc<NetworkSession>, wallet: WalletId, kind: &impl L
 /// is (so a close waits for one read at most), [`auto::PACE`] apart. When it
 /// ends, the kind's Platform change makes the hosts read the list again.
 pub(crate) fn start_checks(session: &Arc<NetworkSession>, wallet: WalletId, kind: LockKindId) {
-    let checks = session.platform.auto_checks.of(wallet, kind);
+    let checks = session.hub.auto_checks.of(wallet, kind);
     let Some(running) = checks.begin() else {
         return;
     };
@@ -398,13 +401,18 @@ pub(crate) fn start_checks(session: &Arc<NetworkSession>, wallet: WalletId, kind
                     LockKindId::PlatformAddress => PlatformChange::PlatformAddresses,
                 };
                 session.hub.pump.mark_platform(wallet, [change]);
-                let weak = Arc::downgrade(&session);
-                session.rt.spawn(async move {
-                    tokio::time::sleep(delay).await;
-                    if let Some(session) = weak.upgrade() {
-                        start_checks(&session, wallet, kind);
-                    }
-                });
+                let at = Instant::now() + delay;
+                if checks.wakes_at(at) {
+                    let weak = Arc::downgrade(&session);
+                    session.rt.spawn(async move {
+                        tokio::time::sleep(delay).await;
+                        if let Some(session) = weak.upgrade()
+                            && checks.woke(at)
+                        {
+                            start_checks(&session, wallet, kind);
+                        }
+                    });
+                }
                 return;
             }
             drop(session);

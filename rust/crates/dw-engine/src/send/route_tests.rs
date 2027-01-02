@@ -165,6 +165,17 @@ impl Fixture {
             .block_on(self.session.route_begin(self.wallet, plan, &HashMap::new()))
     }
 
+    /// Start once the user was warned of the earlier payments `warned`.
+    fn begin_past(&self, own: &str, warned: &[Txid]) -> (RouteRecord, Step1Running) {
+        let plan = RoutePlan {
+            accept_earlier: warned.iter().map(ToString::to_string).collect(),
+            ..plan(own)
+        };
+        let none = HashMap::new();
+        let begun = (self.session).route_begin(self.wallet, plan, &none);
+        self.engine.block_on(begun).unwrap()
+    }
+
     fn view(&self, id: &str, evidence: Step1Evidence) -> RouteView {
         let evidence = HashMap::from([(id.to_owned(), evidence)]);
         let views = self
@@ -888,13 +899,22 @@ fn sent(outcome: &AutoOutcome, id: &str) -> bool {
 }
 
 fn authorized_route(fixture: &Fixture, every_payment: bool) -> RouteRecord {
+    authorized_route_past(fixture, every_payment, &[])
+}
+
+fn authorized_route_past(fixture: &Fixture, every_payment: bool, warned: &[Txid]) -> RouteRecord {
     fixture.relock_and_unlock();
     fixture.accept_auto();
     fixture.asks_every_payment(every_payment);
-    route_with_approval(fixture, Credential::Passphrase(b"pass phrase"))
+    route_past(fixture, Credential::Passphrase(b"pass phrase"), warned)
 }
 
 fn route_with_approval(fixture: &Fixture, credential: Credential<'_>) -> RouteRecord {
+    route_past(fixture, credential, &[])
+}
+
+/// The user was warned of the earlier payments `warned`.
+fn route_past(fixture: &Fixture, credential: Credential<'_>, warned: &[Txid]) -> RouteRecord {
     let own = fixture.own_address();
     let terms = (fixture.session)
         .route_terms(fixture.wallet, FOREIGN, AMOUNT)
@@ -913,6 +933,7 @@ fn route_with_approval(fixture: &Fixture, credential: Credential<'_>) -> RouteRe
         .unwrap();
     let plan = RoutePlan {
         spend_grant: Some(grant.id),
+        accept_earlier: warned.iter().map(ToString::to_string).collect(),
         ..plan(&own)
     };
     let (record, running) = fixture

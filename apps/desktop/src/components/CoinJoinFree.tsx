@@ -14,14 +14,15 @@ import { Chevron } from "./adaptive";
 
 /** How a screen frees what is in CoinJoin: `run` starts the right flow, `sheets` are its sheets to mount once.
  * `moveInPlace`: the screen moves free coins itself (Transfer picks Mixed); `sheetsMounted`: the flows' sheets are
- * mounted already (Home's Transfer sheet carries both, wherever it is mounted). */
-export function useCoinJoinFree(walletId: string, network: NetworkInfo, opts: { moveInPlace?: () => void; sheetsMounted?: boolean } = {}): { run: () => void; sheets: ReactNode } {
+ * mounted already (Home's Transfer sheet carries both, wherever it is mounted). `run` is null where every coin is
+ * too small to leave. */
+export function useCoinJoinFree(walletId: string, network: NetworkInfo, opts: { moveInPlace?: () => void; sheetsMounted?: boolean } = {}): { run: (() => void) | null; sheets: ReactNode } {
   const b = useBackend();
   const status = useCoinJoinStatus(walletId).data;
   const returnFlow = returnToCoreFor(b, walletId);
   const moveFlow = moveMixedFor(b, walletId);
   const money = coinJoinMoney(status, true);
-  const run = () => {
+  const run = money && money.free + money.held === 0 ? null : () => {
     if (money && money.held > 0) returnFlow.begin();
     else if (opts.moveInPlace) opts.moveInPlace();
     else moveFlow.begin("wallet");

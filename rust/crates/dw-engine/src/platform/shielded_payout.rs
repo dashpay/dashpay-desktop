@@ -16,6 +16,7 @@ use platform_wallet::wallet::shielded::ShieldedDispatchKind;
 
 use super::errors::{ContactError, PlatformError, ShieldedError};
 use super::flows::FlowKind;
+use super::grant_terms::PlatformPayment;
 use super::payment_locks::{ClaimRefused, Pair, PayCall, PayoutEvidence};
 use super::payments::{
     ContactPayOutcome, ContactPayQuote, Counterparty, PaymentSource, PayoutState,
@@ -108,6 +109,8 @@ pub(crate) async fn pay_gated(
     pair: Pair,
     call: PayCall,
 ) -> Result<ContactPayOutcome, ContactError> {
+    let payment = PlatformPayment::to_contact(pair, call.credits, call.source);
+    session.grant_pays(wallet, &call.grant, Some(&payment))?;
     // The source's gates (P3), as an unshield's: the hook, the wallet's
     // lock, an unrecorded spend, the withdrawal range.
     pool::unhooked(lib).await?;

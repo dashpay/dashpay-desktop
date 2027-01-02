@@ -1206,14 +1206,14 @@ pub(super) fn session(engine: &Engine, no_platform: bool) -> (Arc<NetworkSession
     session_on(engine, DashNetwork::Regtest, no_platform, None)
 }
 
-/// [`session`] on `network`, Platform at `version` when given.
-pub(super) fn session_on(
+/// `network` opened with nothing to reach, Platform at `version` when given.
+pub(super) fn open_on(
     engine: &Engine,
     network: DashNetwork,
     no_platform: bool,
     version: Option<u32>,
-) -> (Arc<NetworkSession>, WalletId) {
-    let s = engine
+) -> Arc<NetworkSession> {
+    engine
         .block_on(engine.open_network(
             network,
             SessionOptions {
@@ -1225,7 +1225,17 @@ pub(super) fn session_on(
                 ..Default::default()
             },
         ))
-        .unwrap();
+        .unwrap()
+}
+
+/// [`session`] on `network`, Platform at `version` when given.
+pub(super) fn session_on(
+    engine: &Engine,
+    network: DashNetwork,
+    no_platform: bool,
+    version: Option<u32>,
+) -> (Arc<NetworkSession>, WalletId) {
+    let s = open_on(engine, network, no_platform, version);
     engine.block_on(s.vault_op(|v| v.create(None))).unwrap();
     let wallet = engine
         .block_on(s.import_wallet(

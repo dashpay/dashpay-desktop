@@ -21,7 +21,7 @@ import { TREZOR_STATES } from "./trezorStates";
 import { NAME_STATES } from "./approvalNames";
 
 /** Tools ▸ Repair with an "Add from Dash wallet" whose own payment is recorded and in no block, or stopped. */
-const stuckAdd = (state: "recorded" | "stopped" | "uncounted", then?: (page: Page) => Promise<void>): State => ({
+const stuckAdd = (state: "recorded" | "stopped" | "uncounted" | "abandonable", then?: (page: Page) => Promise<void>): State => ({
   scenario: "coinjoin-move",
   go: async (page) => {
     await page.evaluate((s) => void (window.__dwFixture!.world.pending.platform!.fundUnknown = s), state);
@@ -115,6 +115,7 @@ const STATES: Record<string, State> = {
       await page.getByText("This request can't be paid any more.").waitFor();
     },
   },
+  "repair-spend-abandonable": stuckAdd("abandonable"),
   "sheet-pay-sync-checking": paySync("checking"),
   "sheet-pay-sync-stopped": paySync("stopped"),
   "sheet-pay-sync-rescan-interrupted": paySync("rescanInterrupted"),

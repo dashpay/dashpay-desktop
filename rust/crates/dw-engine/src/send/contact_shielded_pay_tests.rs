@@ -42,7 +42,14 @@ impl Fixture {
         })
     }
 
+    /// The payment's call, under `grant` issued for it.
     fn call(&self, to: u8, credits: u64, grant: &str, confirm: bool) -> PayCall {
+        self.approve_from(grant, to, credits, PaymentSource::Shielded);
+        self.call_as_is(to, credits, grant, confirm)
+    }
+
+    /// The payment's call under `grant`, whatever that was issued for.
+    fn call_as_is(&self, to: u8, credits: u64, grant: &str, confirm: bool) -> PayCall {
         PayCall {
             identity: b58(ME),
             contact: b58(to),
@@ -410,9 +417,11 @@ fn a_payout_takes_only_its_own_flows_lease() {
     );
     assert!(lib.withdrawn_to().is_empty());
     assert!(f.reserved(BOB).is_none());
+    let grant = f.credits_grant();
+    f.approve_from(&grant, BOB, credits(), PaymentSource::Shielded);
     let lease = begin(
         FlowKind::ContactPayFromBalance,
-        vec![f.credits_grant()],
+        vec![grant],
         Some(PaymentSource::Shielded),
     )
     .unwrap();
@@ -426,8 +435,9 @@ fn a_payout_takes_only_its_own_flows_lease() {
     assert_eq!(lib.spent_fvks(), [fvk], "the wallet's shielded spend key");
 }
 
-/// A Platform payout's flow lease holds no shielded spend key: a Shielded
-/// payout under it fails closed before anything is signed, the row
+/// A Platform payout's flow lease pays no Shielded payout: refused before a row is
+/// written or an address taken. Were it issued for one all the same, it holds no
+/// shielded spend key: that fails closed before anything is signed, the row
 /// settles not sent and the address goes back with the pair.
 #[test]
 fn a_platform_flow_lease_fails_closed_at_the_shielded_spend_key() {
@@ -435,12 +445,18 @@ fn a_platform_flow_lease_fails_closed_at_the_shielded_spend_key() {
     let lib = f.hooked();
     let s = Arc::clone(&f.session);
     let grants = vec![f.credits_grant()];
+    f.name_payment(&grants[0], BOB, credits());
     let lease = (f.engine)
         .block_on(async move {
             let flow = FlowKind::ContactPayFromBalance;
             (s.begin_flow(f.wallet, flow, grants, Some(PaymentSource::Platform))).await
         })
         .unwrap();
+    let as_is = f.call_as_is(BOB, credits(), &lease, false);
+    let refused = f.engine.block_on(f.spawn_shielded(&lib, as_is)).unwrap();
+    assert_eq!(code(&refused.unwrap_err()), "platform.grant_invalid");
+    assert!(f.payout_rows().is_empty() && f.reserved(BOB).is_none());
+
     let refused = f.shielded(&lib, BOB, &lease).unwrap_err();
     assert_eq!(code(&refused), "platform.needs_grant", "{refused:?}");
     assert!(lib.spent_fvks().is_empty(), "nothing signed");
@@ -693,6 +709,7 @@ fn a_flow_lease_pays_one_payout() {
         max_duffs: 0,
         max_credits: 10 * SHIELDED,
     })];
+    f.approve_from(&grants[0], BOB, credits(), PaymentSource::Shielded);
     let lease = (f.engine)
         .block_on(async move {
             let flow = FlowKind::ContactPayFromBalance;
@@ -724,6 +741,7 @@ fn two_payouts_racing_on_one_flow_lease_pay_once() {
         max_duffs: 0,
         max_credits: 10 * SHIELDED,
     })];
+    f.approve_from(&grants[0], BOB, credits(), PaymentSource::Shielded);
     let lease = f
         .engine
         .block_on(f.session.begin_flow(
@@ -765,6 +783,60 @@ fn two_payouts_racing_on_one_flow_lease_pay_once() {
     assert!(f.reserved(BOB).is_none(), "no second address reserved");
 }
 
+/// #576: a payout from Shielded is paid only under a grant issued for it: none for
+/// no payment, another contact, amount or balance, as a grant or as a lease. Each is
+/// left unused, and still pays its own. Mutants: leave it to the cap; begin a lease
+/// for a payment from another balance.
+#[test]
+fn a_shielded_payout_takes_only_the_grant_issued_for_it() {
+    let f = fixture(false);
+    let lib = f.hooked();
+    let grant = || {
+        f.grant(GrantPurpose::PlatformOp {
+            max_duffs: 0,
+            max_credits: 4 * credits(),
+        })
+    };
+    let [unnamed, contact, amount, source] = [(); 4].map(|()| grant());
+    f.approve_from(&contact, CAROL, credits(), PaymentSource::Shielded);
+    f.approve_from(&amount, BOB, credits() - 1, PaymentSource::Shielded);
+    f.approve_from(&source, BOB, credits(), PaymentSource::Platform);
+    for refused in [&unnamed, &contact, &amount, &source] {
+        let mut call = f.call(BOB, credits(), &grant(), false);
+        call.grant = refused.clone();
+        let paid = (f.engine).block_on(f.spawn_shielded(&lib, call)).unwrap();
+        assert_eq!(code(&paid.unwrap_err()), "platform.grant_invalid");
+        assert!(f.grant_kept(refused));
+    }
+    let begin = |g: &str| {
+        let (s, grants) = (Arc::clone(&f.session), vec![g.to_owned()]);
+        f.engine.block_on(async move {
+            let flow = FlowKind::ContactPayFromBalance;
+            (s.begin_flow(f.wallet, flow, grants, Some(PaymentSource::Shielded))).await
+        })
+    };
+    for refused in [&unnamed, &source] {
+        assert_eq!(begin(refused).unwrap_err().code(), "platform.grant_invalid");
+        assert!(f.grant_kept(refused));
+    }
+    let pay = |to: u8, credits: u64, lease: &str| {
+        let mut call = f.call(to, credits, &grant(), false);
+        call.grant = lease.to_owned();
+        (f.engine).block_on(f.spawn_shielded(&lib, call)).unwrap()
+    };
+    let lease = begin(&contact).unwrap();
+    let paid = pay(BOB, credits(), &lease);
+    assert_eq!(code(&paid.unwrap_err()), "platform.grant_invalid");
+    let lease = begin(&amount).unwrap();
+    let paid = pay(BOB, credits(), &lease);
+    assert_eq!(code(&paid.unwrap_err()), "platform.grant_invalid");
+    assert!(lib.withdrawn_to().is_empty());
+    assert!(f.payout_rows().is_empty() && f.reserved(BOB).is_none());
+    let paid = pay(BOB, credits() - 1, &lease);
+    assert!(paid.is_ok(), "its own: {paid:?}");
+    assert_eq!(lib.withdrawn_to().len(), 1);
+}
+
 /// A payout's `begin_flow` refuses a `PlatformOp` grant that caps no
 /// credits before redeeming it: the grant stays for another try.
 #[test]
@@ -774,6 +846,7 @@ fn a_payout_lease_refuses_a_grant_without_credits_and_keeps_it() {
         max_duffs: 1_000,
         max_credits: 0,
     });
+    f.approve_from(&grant, BOB, 1_000, PaymentSource::Shielded);
     let s = Arc::clone(&f.session);
     let g = grant.clone();
     let begun = f.engine.block_on(async move {

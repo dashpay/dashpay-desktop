@@ -37,7 +37,6 @@ use platform_wallet::changeset::{
 use platform_wallet::wallet::identity::{PaymentDirection, PaymentEntry, PaymentStatus};
 use platform_wallet::{AssetLockStatus, TrackedAssetLock};
 use platform_wallet_storage::{KvStore, ObjectId, SqlitePersister};
-use rusqlite::OptionalExtension;
 
 use crate::WalletId;
 
@@ -267,17 +266,13 @@ fn verified_lock(
     wallet: WalletId,
     txid: &Txid,
 ) -> rusqlite::Result<Option<InstantLock>> {
-    let blob: Option<Vec<u8>> = conn
-        .query_row(
-            "SELECT islock_blob FROM core_instant_locks \
-             WHERE wallet_id = ?1 AND txid = ?2",
-            rusqlite::params![wallet.0.as_slice(), AsRef::<[u8]>::as_ref(txid)],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok((blob.as_deref())
-        .and_then(crate::history_ops::decode_lock)
-        .filter(|lock| lock.txid == *txid))
+    use crate::history_ops::VerifiedLock;
+    Ok(
+        match crate::history_ops::read_verified_lock(conn, wallet, txid)? {
+            VerifiedLock::Valid(lock) => Some(lock),
+            VerifiedLock::Absent | VerifiedLock::Unreadable => None,
+        },
+    )
 }
 
 /// An InstantSend-locked asset lock stays as it is when its funding is

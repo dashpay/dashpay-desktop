@@ -209,6 +209,35 @@ fn seen(height: u64, nonces: &[(&str, Option<u32>)]) -> Seen {
     }
 }
 
+/// An answer that settles a move must be verified where the rule enforces it, once
+/// reads that did not verify are possible and when the session can't say.
+#[test]
+fn a_closed_session_asks_for_verified_answers() {
+    let w = World::new();
+    let s = Arc::clone(&w.f.s);
+    let asks = || [Rule5::Enforce, Rule5::Probe, Rule5::Off].map(|rule| gated(&s, rule));
+    assert_eq!(asks(), [false; 3]);
+    *w.net.store.lock().unwrap() = None;
+    (w.f.engine)
+        .block_on(w.f.engine.close_network(crate::DashNetwork::Regtest))
+        .unwrap();
+    assert_eq!(asks(), [true, false, false]);
+
+    let address = bech32m(&w.address(0), s.vault.network());
+    let mut top_up = record("t", 1, &[(&address, 4)]);
+    top_up.kind = MoveKind::ToIdentity;
+    let mut exit = record("e", 2, &[(&address, 4)]);
+    exit.to = w.to.clone();
+    let (moves, seen) = ([top_up, exit], seen(10, &[(&address, Some(4))]));
+    w.net.height.store(10, Ordering::SeqCst);
+    let read = |unverified| {
+        w.net.set_unverified(unverified);
+        (w.f.engine).block_on(exits(&s, &*w.net, &moves, &seen))
+    };
+    assert!(read(true).is_empty(), "the exit's document did not verify");
+    assert_eq!(read(false), [("e".to_owned(), false)].into());
+}
+
 /// #577: a session that closes between the two reads that settle a payment to a
 /// contact can't say whether its document verified, so the document counts only
 /// if it did.
@@ -597,6 +626,10 @@ pub(crate) struct FakeMoves {
     pub(crate) shield_refused: AtomicBool,
     /// The shields proved, as (note value, claims).
     pub(crate) proved: Mutex<Vec<(u64, Claims)>>,
+    /// How long this device works on a shield's proof.
+    pub(crate) proves_for: Mutex<Option<std::time::Duration>>,
+    /// That work blocks its thread, as a real proof does.
+    pub(crate) proof_blocks: AtomicBool,
     pub(crate) read_entered: tokio::sync::Notify,
     pub(crate) read_release: tokio::sync::Notify,
     /// How far below the address proofs' height a document read's proof is.
@@ -647,6 +680,8 @@ impl FakeMoves {
             shielded_in: AtomicU64::new(0),
             shield_refused: AtomicBool::new(false),
             proved: Mutex::new(Vec::new()),
+            proves_for: Mutex::default(),
+            proof_blocks: AtomicBool::new(false),
             read_entered: tokio::sync::Notify::new(),
             read_release: tokio::sync::Notify::new(),
             document_lag: AtomicU64::new(0),
@@ -736,6 +771,12 @@ impl FakeMoves {
     pub(crate) fn fund(&self, address: PlatformAddress, credits: u64) {
         let mut state = self.state.lock().unwrap();
         state.entry(address).or_insert((0, 0)).1 += credits;
+        self.tick();
+    }
+
+    /// Another device paid `credits` from `address`.
+    pub(crate) fn lose(&self, address: PlatformAddress, credits: u64) {
+        self.state.lock().unwrap().get_mut(&address).unwrap().1 -= credits;
         self.tick();
     }
 
@@ -1128,6 +1169,12 @@ impl MoveNet for FakeMoves {
         use dpp::state_transition::shield_transition::v0::ShieldTransitionV0;
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.proved.lock().unwrap().push((credits, inputs.clone()));
+        let takes = *self.proves_for.lock().unwrap();
+        match takes {
+            Some(takes) if self.proof_blocks.load(Ordering::SeqCst) => std::thread::sleep(takes),
+            Some(takes) => tokio::time::sleep(takes).await,
+            None => {}
+        }
         if self.shield_refused.swap(false, Ordering::SeqCst) {
             use dpp::consensus::basic::state_transition::TransitionNoInputsError;
             let refused: dpp::ProtocolError =
@@ -1326,6 +1373,16 @@ impl World {
         (self.f.engine).block_on(dp.on_wallet(move |s, _, w| body(net, s, w, id)))
     }
 
+    /// A grant of `credits` issued for a payment to a contact.
+    fn payout_grant(&self, credits: u64) -> String {
+        use crate::platform::{PaymentSource, PlatformPayment};
+        let grant = self.f.grant(credits);
+        let pair = (Identifier::from([1; 32]), Identifier::from([2; 32]));
+        let payment = PlatformPayment::to_contact(pair, credits, PaymentSource::Platform);
+        (self.f.s).bind_platform_grant(self.f.wallet, &grant, payment);
+        grant
+    }
+
     pub(crate) fn address(&self, n: usize) -> PlatformAddress {
         self.pool[n]
     }
@@ -1348,6 +1405,10 @@ impl World {
             )
             .await
         })
+    }
+
+    pub(crate) fn quote_of(&self, amount: WithdrawAmount) -> Result<MoveToCoreQuote, CreditsError> {
+        self.call(move |net, s, w, id| async move { quote(&*net, &s, &w, id, amount).await })
     }
 
     pub(crate) fn move_all(&self, grant: &str) -> Result<MoveToCoreOutcome, CreditsError> {
@@ -4625,6 +4686,15 @@ fn a_named_retry_of_a_send_that_landed_pays_nothing() {
     assert_eq!(w.net.credits(them), DASH, "paid once");
     assert_eq!(w.net.sent.lock().unwrap().len(), 1, "nothing signed");
     assert!(w.f.unused(&grant), "nothing redeemed");
+    let (s, grants) = (Arc::clone(&w.f.s), vec![grant.clone()]);
+    let other = s.begin_flow(w.f.wallet, FlowKind::Withdraw, grants, None);
+    let other = w.f.engine.block_on(other).unwrap_err();
+    assert_eq!(
+        other.code(),
+        "platform.grant_invalid",
+        "it pays nothing else"
+    );
+    assert!(w.f.unused(&grant));
     assert_eq!(
         (out.id.as_str(), out.state, out.may_land),
         (first.id.as_str(), PlatformActivityState::Done, false)
@@ -5445,18 +5515,24 @@ fn another_wallet_cannot_use_an_operation() {
 
 /// The session keeps the newest quotes only: the one past them evicts the
 /// oldest, which then names nothing (`invalid_argument`, nothing issued or
-/// paid) and no newer quote, while the next oldest still pays.
+/// paid) and no newer quote, while the next oldest still pays. An approval of the
+/// evicted one pays nothing else. Mutant: forget it with its quote.
 #[test]
 fn a_quote_past_the_kept_ones_evicts_the_oldest() {
     let w = World::new();
     w.net.fund(w.address(0), 5 * DASH);
     let (them, to) = w.theirs(9);
     let one = WithdrawAmount::Credits { credits: DASH };
-    let quotes: Vec<_> = (0..=super::OPS_KEPT)
-        .map(|_| w.send_quote(one, &to).unwrap().operation)
-        .collect();
     let ops = &w.f.s.platform.send_ops;
+    let quote = || w.send_quote(one, &to).unwrap().operation;
+    let approved = w.f.grant(20 * DASH);
+    let first = quote();
+    ops.bind(&first, w.f.wallet, &approved).unwrap();
+    let quotes: Vec<_> = (std::iter::once(first))
+        .chain((0..super::OPS_KEPT).map(|_| quote()))
+        .collect();
     let (oldest, kept) = (&quotes[0], &quotes[1..]);
+    assert!(!ops.admit(FlowKind::PlatformAddressMove, &[approved]));
     assert!(kept.iter().all(|q| q != oldest));
     let e = ops.cap(oldest, w.f.wallet).unwrap_err();
     assert_eq!(e.code(), "invalid_argument", "{e}");
@@ -5508,7 +5584,7 @@ fn a_contact_payment_lease_neither_moves_nor_sends() {
     let (_, to) = w.theirs(9);
     let one = WithdrawAmount::Credits { credits: DASH };
     let lease = || {
-        let grants = vec![w.f.grant(20 * DASH)];
+        let grants = vec![w.payout_grant(20 * DASH)];
         let flow = FlowKind::ContactPayFromBalance;
         let source = Some(crate::platform::PaymentSource::Platform);
         (w.f.engine)
@@ -5812,7 +5888,10 @@ fn a_send_on_a_read_behind_a_done_move_is_refused() {
 /// A wallet with a done move from its first address, which then holds 5 Dash
 /// more.
 fn moved_before() -> (World, PlatformAddress) {
-    let w = World::new();
+    moved_before_in(World::new())
+}
+
+fn moved_before_in(w: World) -> (World, PlatformAddress) {
     let a = w.address(0);
     w.net.fee.store(1, Ordering::SeqCst);
     w.net.fund(a, 5 * DASH);
@@ -5882,6 +5961,275 @@ fn one_read_behind_is_read_again() {
     assert_eq!(sent[before][&a].0, 2, "the nonce after the done move's");
 }
 
+/// A wallet whose last activity read was at height 5,000, after a done move, on a
+/// network that then answers at `height` with the address's nonce at `nonce`.
+fn read_again_at(network: crate::DashNetwork, height: u64, nonce: u32) -> (World, PlatformAddress) {
+    let (w, a) = moved_before_in(World::on(network));
+    w.net.height.store(5_000, Ordering::SeqCst);
+    w.activity();
+    w.net.height.store(height, Ordering::SeqCst);
+    w.net.state.lock().unwrap().get_mut(&a).unwrap().0 = nonce;
+    (w, a)
+}
+
+/// #643: a test network started over counts its addresses' nonces from 0 again.
+/// The first activity read of it lets go of the nonces the old chain's moves
+/// used, and the addresses pay again. Those moves stay in the history as they
+/// were.
+#[test]
+fn a_test_network_started_over_takes_moves_again() {
+    let (w, a) = read_again_at(crate::DashNetwork::Regtest, 10, 0);
+    let old = w.moves();
+    assert_eq!(
+        w.quote(WithdrawAmount::All).unwrap_err().code(),
+        "platform.unavailable"
+    );
+    let rows = w.activity();
+    assert_eq!(w.activity(), rows, "told once");
+    let now = w.moves();
+    assert_eq!(now.len(), 1);
+    assert_eq!(now[0].activity(), old[0].activity());
+    assert_eq!(now[0].inputs[0].nonce, old[0].inputs[0].nonce);
+
+    let grant = w.f.grant(w.quote(WithdrawAmount::All).unwrap().credits);
+    let moved = w.move_all(&grant).unwrap();
+    assert_eq!(moved.state, PlatformActivityState::Done);
+    assert_eq!(w.net.sent().last().unwrap()[&a].0, 1, "its first nonce");
+    w.net.state.lock().unwrap().get_mut(&a).unwrap().0 = 0;
+    assert_eq!(
+        w.quote(WithdrawAmount::All).unwrap_err().code(),
+        "platform.unavailable",
+        "a move on the new chain counts"
+    );
+}
+
+/// #643: nothing less lets go of a used nonce: not mainnet, not a height a server
+/// behind can answer at, not one answer of two.
+#[test]
+fn a_read_behind_is_no_network_started_over() {
+    use crate::DashNetwork::{Mainnet, Regtest};
+    for (network, height) in [(Mainnet, 10), (Regtest, 3_000), (Regtest, 5_000)] {
+        let (w, _) = read_again_at(network.clone(), height, 0);
+        w.activity();
+        assert_eq!(
+            w.quote(WithdrawAmount::All).unwrap_err().code(),
+            "platform.unavailable",
+            "{network:?} at {height}"
+        );
+    }
+}
+
+/// #643: the first of the two reads stores nothing: a second one that is as
+/// before leaves the moves, the rows and the last read as they were, also after
+/// the app starts again. Two that agree then count.
+#[test]
+fn one_answer_of_a_network_started_over_leaves_no_trace() {
+    let (mut w, a) = read_again_at(crate::DashNetwork::Regtest, 10, 0);
+    let before = (w.moves(), w.rows_and_baseline());
+    (w.net.after_reads.lock().unwrap()).push_back(Box::new(move |net| {
+        net.height.store(4_999, Ordering::SeqCst);
+        net.state.lock().unwrap().get_mut(&a).unwrap().0 = 1;
+    }));
+    w.activity();
+    assert_eq!((w.moves(), w.rows_and_baseline()), before);
+    w.reopen();
+    assert_eq!((w.moves(), w.rows_and_baseline()), before);
+
+    w.net.height.store(10, Ordering::SeqCst);
+    w.net.state.lock().unwrap().get_mut(&a).unwrap().0 = 0;
+    w.activity();
+    assert_eq!(w.moves()[0].seen_at, Some(OLD_CHAIN));
+    w.reopen();
+    assert_eq!(w.moves()[0].seen_at, Some(OLD_CHAIN), "stored");
+    w.quote(WithdrawAmount::All).unwrap();
+}
+
+/// #643: the app stopped between the two reads: the moves, the rows and the last
+/// read are as they were, and one more read alone doesn't count either.
+#[test]
+fn an_app_stopped_between_the_two_reads_starts_over_with_both() {
+    let (mut w, a) = read_again_at(crate::DashNetwork::Regtest, 10, 0);
+    let before = (w.moves(), w.rows_and_baseline());
+    (w.net.after_reads.lock().unwrap()).push_back(Box::new(|net| {
+        net.stop_in_read.store(true, Ordering::SeqCst)
+    }));
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.activity())).unwrap_err();
+    w.reopen();
+    assert_eq!((w.moves(), w.rows_and_baseline()), before);
+
+    (w.net.after_reads.lock().unwrap()).push_back(Box::new(move |net| {
+        net.height.store(4_999, Ordering::SeqCst);
+        net.state.lock().unwrap().get_mut(&a).unwrap().0 = 1;
+    }));
+    w.activity();
+    assert_eq!((w.moves(), w.rows_and_baseline()), before);
+}
+
+/// #643: only what the two reads contradict is of the old chain. A move made on the
+/// new one before they came keeps its nonce from a read behind it. Mutant: let go
+/// of every done move.
+#[test]
+fn a_move_made_before_a_restart_was_seen_keeps_its_nonce() {
+    let (w, a) = read_again_at(crate::DashNetwork::Regtest, 10, 0);
+    let held = w.net.state.lock().unwrap().remove(&a).unwrap();
+    let b = w.address(1);
+    w.net.fund(b, 5 * DASH);
+    let moved = w.move_all(&w.f.grant(5 * DASH)).unwrap();
+    assert_eq!(moved.state, PlatformActivityState::Done);
+    assert_eq!(w.net.sent().last().unwrap()[&b].0, 1);
+    w.net.fund(b, 5 * DASH);
+    w.net.state.lock().unwrap().insert(a, held);
+    w.activity();
+    let marks: Vec<_> = (w.moves().iter())
+        .map(|m| (m.inputs[0].address.clone(), m.seen_at == Some(OLD_CHAIN)))
+        .collect();
+    let on = |a| bech32m(&a, w.f.s.vault.network());
+    assert_eq!(marks, [(on(a), true), (on(b), false)]);
+    w.net.lag(b, true);
+    assert_eq!(
+        w.quote(WithdrawAmount::All).unwrap_err().code(),
+        "platform.unavailable"
+    );
+}
+
+/// #643: a payment done on the old chain is not what a retry on the new one did,
+/// at the same nonce and on the same terms.
+#[test]
+fn an_old_chains_payment_is_no_retrys() {
+    let sent = |id, at| MoveRecord {
+        kind: MoveKind::Transfer,
+        ..record(id, at, &[("a", 1)])
+    };
+    let mut old = sent("old", 1);
+    old.done(&seen(5_000, &[("a", Some(1))]));
+    let mut held = sent("held", 2);
+    held.state = PlatformActivityState::Failed;
+    held.can_land = false;
+    let amount = WithdrawAmount::Credits { credits: 1 };
+    let to = held.to.clone();
+    let mut moves = vec![old, held];
+    let decided = |moves: &[MoveRecord]| {
+        let m = retry_decision(moves, "held", (&to, amount));
+        m.unwrap().unwrap().id.clone()
+    };
+    assert_eq!(decided(&moves), "old");
+    moves[0].seen_at = Some(OLD_CHAIN);
+    assert_eq!(decided(&moves), "held");
+}
+
+/// The mark of an old chain in a done move is read as a height nowhere: it
+/// settles nothing, shows nothing and is stored and read back as it is.
+#[test]
+fn an_old_chains_mark_changes_nothing_else_of_a_move() {
+    let mut done = record("m", 1, &[("a", 4)]);
+    done.done(&seen(20, &[("a", Some(4))]));
+    done.seen_at = Some(20);
+    done.can_land = false;
+    let mut marked = done.clone();
+    marked.seen_at = Some(OLD_CHAIN);
+    assert_eq!(marked.activity(), done.activity());
+    let mut moves = vec![marked.clone()];
+    for read in [seen(5, &[("a", Some(0))]), seen(30, &[("a", Some(9))])] {
+        assert!(settle(&mut moves, &read).is_empty());
+        assert_eq!(moves, [marked.clone()]);
+        assert_eq!(behind(&moves, &read), Ok(()));
+    }
+    let text = json(&marked).unwrap();
+    assert_eq!(serde_json::from_str::<MoveRecord>(&text).unwrap(), marked);
+    assert!(!ended_unsigned(&text));
+}
+
+/// #643: a move that may still execute keeps holding on a network started over.
+#[test]
+fn an_open_move_holds_on_a_network_started_over() {
+    let (w, a) = moved_before();
+    w.net.then(Act::Lost);
+    w.move_all(&w.f.grant(9 * DASH)).unwrap();
+    w.net.height.store(5_000, Ordering::SeqCst);
+    w.activity();
+    w.net.height.store(10, Ordering::SeqCst);
+    w.net.state.lock().unwrap().get_mut(&a).unwrap().0 = 0;
+    w.activity();
+    let open: Vec<MoveRecord> = w.moves().into_iter().filter(|m| m.holds()).collect();
+    assert_eq!(open.len(), 1);
+    assert_ne!(open[0].seen_at, Some(OLD_CHAIN));
+}
+
+/// #643: an open move of a network started over is not measured against what its
+/// address held on the old chain. Whether it lands on the new one or another device
+/// takes its nonce, what arrived there beside it is listed as no more than that, its
+/// fee is not known, and the balance is the one read.
+#[test]
+fn an_open_move_of_a_network_started_over_adds_nothing_to_what_arrived() {
+    for lands in [true, false] {
+        let (w, a) = moved_before();
+        w.net.fund(a, 5 * DASH);
+        w.net.then(Act::Lost);
+        let three = WithdrawAmount::Credits { credits: 3 * DASH };
+        let to = w.to.clone();
+        let open = w.move_to(three, &to, &w.f.grant(4 * DASH)).unwrap();
+        assert_eq!(open.state, PlatformActivityState::Pending);
+        let index = w.net.sent().len() - 1;
+        w.net.height.store(5_000, Ordering::SeqCst);
+        let old: BTreeSet<String> = w.activity().into_iter().map(|r| r.id).collect();
+
+        w.net.height.store(10, Ordering::SeqCst);
+        *w.net.state.lock().unwrap().get_mut(&a).unwrap() = (0, 2 * DASH);
+        w.activity();
+        w.net.fund(a, 5 * DASH);
+        w.net.state.lock().unwrap().get_mut(&a).unwrap().0 = 1;
+        w.activity();
+        if lands {
+            assert!(w.net.execute_sent(index));
+        } else {
+            *w.net.state.lock().unwrap().get_mut(&a).unwrap() = (2, 6 * DASH);
+        }
+        for _ in 0..2 {
+            w.net.tick();
+            let rows = w.activity();
+            let arrived: u64 = (rows.iter())
+                .filter(|r| !old.contains(&r.id) && r.kind == PlatformActivityKind::Incoming)
+                .map(|r| r.credits)
+                .sum();
+            assert!(arrived <= 7 * DASH, "lands: {lands}, {arrived}: {rows:?}");
+        }
+        let moved = w.moves().into_iter().find(|m| m.id == open.id).unwrap();
+        assert_eq!(moved.fee_taken, None);
+        let (_, baseline) = w.rows_and_baseline();
+        let now = baseline.unwrap().balances[&bech32m(&a, w.network())];
+        assert_eq!(now, w.net.credits(a));
+    }
+}
+
+/// Everything is compared as the read that is signed shows it: a first read
+/// behind, which shows less, refuses nothing that the second one still holds
+/// as approved, and hides no change that the second one shows.
+#[test]
+fn everything_is_compared_on_the_read_that_is_planned_on() {
+    for changed in [false, true] {
+        let (w, a) = moved_before();
+        let q = w.quote(WithdrawAmount::All).unwrap();
+        let (amount, grant) = (
+            all_of(q.withdrawal_credits, q.grant),
+            w.f.grant(q.grant.max_credits),
+        );
+        if changed {
+            w.net.fund(a, DASH);
+        }
+        w.net.lag(a, true);
+        (w.net.after_reads.lock().unwrap()).push_back(Box::new(move |net| net.lag(a, false)));
+        let before = w.net.sent().len();
+        let moved = w.move_to(amount, &q.to, &grant);
+        if changed {
+            assert_eq!(moved.unwrap_err().code(), "credits.quote_changed");
+            assert_eq!(w.net.sent().len(), before, "nothing signed");
+            assert!(w.f.unused(&grant));
+        } else {
+            assert_eq!(moved.unwrap().state, PlatformActivityState::Done);
+        }
+    }
+}
+
 /// A named retry of a send that landed answers that send's outcome on a read
 /// behind it too: it signs nothing, so the stale-read refusal does not apply.
 #[test]
@@ -5909,6 +6257,105 @@ fn a_retry_of_a_landed_send_on_a_read_behind_it_pays_nothing() {
     assert!(w.f.unused(&grant), "nothing redeemed");
     assert_eq!(w.net.sent.lock().unwrap().len(), 1, "nothing signed");
     assert_eq!(w.net.credits(them), DASH, "paid once");
+}
+
+// ---- everything, signed as its quote showed it ----
+
+/// What `All` is signed as after its quote.
+fn all_of(credits: u64, grant: crate::platform::GrantRequest) -> WithdrawAmount {
+    WithdrawAmount::QuotedAll {
+        credits,
+        max_credits: grant.max_credits,
+    }
+}
+
+/// A reviewed move of everything: its grant's cap, and the call that signs it.
+type Reviewed = (
+    u64,
+    Box<dyn FnOnce(&World, &str) -> Result<(), CreditsError>>,
+);
+
+/// Everything is signed as `review` showed it or not at all. Unchanged, it
+/// goes. With more or with less on the addresses, or (`by_address`) the same
+/// total on more of them, which costs another fee, it is
+/// `credits.quote_changed`: nothing recorded, nothing signed, the grant
+/// unused. A second review then shows what there is, and goes.
+fn everything_as_approved(
+    new: impl Fn() -> World,
+    review: impl Fn(&World) -> Reviewed,
+    by_address: bool,
+) {
+    for change in ["none", "more", "less", "elsewhere"] {
+        let w = new();
+        let order: Vec<PlatformAddress> = {
+            let mut pool = w.pool.clone();
+            pool.sort();
+            pool
+        };
+        w.net.fund(order[0], 3 * DASH);
+        w.net.fund(order[1], 2 * DASH);
+        let (cap, sign) = review(&w);
+        let grant = w.f.grant(cap);
+        match change {
+            "more" => w.net.fund(order[1], DASH),
+            "less" => w.net.lose(order[1], DASH),
+            "elsewhere" => {
+                w.net.lose(order[1], DASH);
+                w.net.fund(order[2], DASH);
+            }
+            _ => {}
+        }
+        let signed = sign(&w, &grant);
+        if change == "none" || (change == "elsewhere" && !by_address) {
+            signed.unwrap();
+            assert!(!w.f.unused(&grant), "{change}");
+            continue;
+        }
+        assert_eq!(
+            signed.unwrap_err().code(),
+            "credits.quote_changed",
+            "{change}"
+        );
+        assert!(
+            w.net.sent.lock().unwrap().is_empty(),
+            "{change}: nothing signed"
+        );
+        assert!(w.moves().is_empty(), "{change}: nothing recorded");
+        assert!(w.f.unused(&grant), "{change}: nothing redeemed");
+        let (cap, sign) = review(&w);
+        sign(&w, &w.f.grant(cap)).unwrap();
+    }
+}
+
+#[test]
+fn everything_moved_to_the_dash_wallet_is_what_was_approved_or_nothing() {
+    everything_as_approved(
+        World::new,
+        |w| {
+            let q = w.quote_of(WithdrawAmount::All).unwrap();
+            let amount = all_of(q.withdrawal_credits, q.grant);
+            let sign = move |w: &World, grant: &str| w.move_to(amount, &q.to, grant).map(drop);
+            (q.grant.max_credits, Box::new(sign))
+        },
+        true,
+    );
+}
+
+/// Max to someone else's Platform address, whose fee comes out of what
+/// arrives: the quote's fee source says nothing about it.
+#[test]
+fn everything_sent_is_what_was_approved_or_nothing() {
+    everything_as_approved(
+        World::new,
+        |w| {
+            let (_, to) = w.theirs(9);
+            let q = w.send_quote(WithdrawAmount::All, &to).unwrap();
+            assert!(q.fee_from_amount);
+            let sign = move |w: &World, grant: &str| w.confirm(&q.operation, grant).map(drop);
+            (q.grant.max_credits, Box::new(sign))
+        },
+        true,
+    );
 }
 
 #[path = "platform_shield_tests.rs"]

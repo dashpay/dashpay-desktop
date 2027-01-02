@@ -338,7 +338,7 @@ test("Max to Shielded with a CoinJoin coin too small to move goes on with the Da
   await page.getByTestId("amount-keypad").waitFor();
   await settle(page);
   await route(page, "core", "shielded");
-  await page.getByTestId("transfer-include-mixed").check();
+  await expect(page.getByTestId("transfer-include-mixed")).toHaveCount(0);
   await takeMax(page);
   await page.getByTestId("transfer-continue").tap();
   await expect(page.getByTestId("shielded-go")).toBeEnabled();

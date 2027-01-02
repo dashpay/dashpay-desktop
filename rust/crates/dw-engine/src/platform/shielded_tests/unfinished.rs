@@ -431,6 +431,7 @@ fn a_finish_refused_before_its_signature_is_not_applied() {
         locks: vec![restored.clone()],
         ..FakeShielded::default()
     });
+    check_all(&fx, &lib);
     answer(&lib, Err(PlatformError::Unavailable));
     assert_eq!(
         finish(&fx, &lib, restored.outpoint).0.unwrap(),
@@ -1325,6 +1326,9 @@ fn finish_transfers_leaves_a_checking_lock_to_check_again() {
         ..FakeShielded::default()
     });
     lib.unknown.lock().unwrap().insert(checking.outpoint.txid);
+    (lib.spent_reads.lock().unwrap()).insert(restored.outpoint, SpentRead::Unread);
+    check_all(&fx, &lib);
+    lib.spent_reads.lock().unwrap().clear();
     assert_eq!(
         state_of(&fx, &lib),
         [
@@ -1576,6 +1580,7 @@ fn only_the_outpoints_own_answer_finishes_a_restored_lock() {
         own: Some(HashSet::from([own.outpoint.txid])),
         ..FakeShielded::default()
     });
+    check_all(&fx, &lib);
     let elsewhere = OutPoint::new(Txid::from_byte_array([0x99; 32]), 0);
     lib.lib_errors.lock().unwrap().extend([
         conformance::unrecorded_consumed(),
@@ -1636,7 +1641,7 @@ fn an_earlier_versions_unproved_report_no_longer_hides_a_shield_lock() {
 fn check_all(fx: &Fixture, lib: &Arc<FakeShielded>) -> Vec<(OutPoint, SpentRead)> {
     let wallet = fx.wallet;
     run(fx, lib, move |s, lib| async move {
-        let checks = s.platform.auto_checks.of(wallet, LockKindId::Shielded);
+        let checks = s.hub.auto_checks.of(wallet, LockKindId::Shielded);
         auto::check_all(&ShieldLocks::new(&s, wallet, &*lib), &checks).await
     })
 }
@@ -1645,7 +1650,7 @@ fn check_all(fx: &Fixture, lib: &Arc<FakeShielded>) -> Vec<(OutPoint, SpentRead)
 fn due(fx: &Fixture, lib: &Arc<FakeShielded>) -> Vec<OutPoint> {
     let wallet = fx.wallet;
     run(fx, lib, move |s, lib| async move {
-        let checks = s.platform.auto_checks.of(wallet, LockKindId::Shielded);
+        let checks = s.hub.auto_checks.of(wallet, LockKindId::Shielded);
         auto::due(&ShieldLocks::new(&s, wallet, &*lib), &checks).await
     })
 }
@@ -1699,10 +1704,7 @@ fn the_background_check_drops_every_restored_lock_platform_proves_used() {
     );
     assert_eq!(lib.spent_asked.lock().unwrap().len(), 6, "one read each");
 
-    let checks =
-        fx.s.platform
-            .auto_checks
-            .of(fx.wallet, LockKindId::Shielded);
+    let checks = fx.s.hub.auto_checks.of(fx.wallet, LockKindId::Shielded);
     checks.age(auto::RECHECK_AFTER);
     assert!(
         checks.next_wakeup() >= auto::PACE,
@@ -1762,9 +1764,7 @@ fn the_background_check_lists_only_what_is_unresolved() {
     assert!(due(&fx, &lib).is_empty(), "both answers are fresh");
     assert_eq!(used_marks(&fx, &lib), HashSet::from([used]));
 
-    (fx.s.platform.auto_checks)
-        .of(fx.wallet, LockKindId::Shielded)
-        .age(auto::RECHECK_AFTER);
+    age(&fx, auto::RECHECK_AFTER);
     assert_eq!(
         due(&fx, &lib),
         [unused, failed],
@@ -1772,9 +1772,443 @@ fn the_background_check_lists_only_what_is_unresolved() {
     );
     assert_eq!(
         state_of(&fx, &lib)[0],
+        (LockOrigin::Restored, UnfinishedState::Ready),
+        "while it is read again"
+    );
+    age(&fx, Duration::from_secs(60));
+    assert_eq!(
+        state_of(&fx, &lib)[0],
         (LockOrigin::Restored, UnfinishedState::Checking),
         "an old unused answer no longer reads Ready"
     );
+}
+
+/// Ages what the background check remembers by `by`.
+fn age(fx: &Fixture, by: Duration) {
+    (fx.s.hub.auto_checks)
+        .of(fx.wallet, LockKindId::Shielded)
+        .age(by);
+}
+
+/// A shield another device makes arrives live, its row proved by its
+/// InstantSend lock, and Platform may not have taken it when it is first
+/// asked. It reads Checking until a proved answer, Ready while that says
+/// unused, and it is asked about again without a restart, so it leaves the
+/// list once the other device used it. Nothing is signed or applied.
+#[test]
+fn a_shield_another_device_makes_leaves_the_list_once_it_is_used() {
+    let fx = Fixture::new(0);
+    let other = lock(2, LockStatus::InstantSendLocked);
+    let lib = Arc::new(FakeShielded {
+        locks: vec![other.clone()],
+        ..FakeShielded::default()
+    });
+    let at = other.outpoint;
+    let proves = |read| lib.spent_reads.lock().unwrap().insert(at, read);
+    let states = || state_of(&fx, &lib);
+    assert_eq!(
+        states(),
+        [(LockOrigin::Restored, UnfinishedState::Checking)]
+    );
+
+    proves(SpentRead::Unspent);
+    assert_eq!(check_all(&fx, &lib), [(at, SpentRead::Unspent)]);
+    assert_eq!(states(), [(LockOrigin::Restored, UnfinishedState::Ready)]);
+    assert!(due(&fx, &lib).is_empty(), "the answer is fresh");
+
+    proves(SpentRead::Consumed);
+    age(&fx, auto::PUT_OFF);
+    assert_eq!(
+        states(),
+        [(LockOrigin::Restored, UnfinishedState::Ready)],
+        "it can be finished while it is asked about again"
+    );
+    assert_eq!(check_all(&fx, &lib), [(at, SpentRead::Consumed)]);
+    assert!(listed(&fx, &lib).unwrap().is_empty());
+    assert_eq!(used_marks(&fx, &lib), HashSet::from([at]));
+    assert!(lib.applied.lock().unwrap().is_empty(), "nothing applied");
+    assert!(lib.settles.lock().unwrap().is_empty());
+}
+
+/// A restored lock that stays unused is asked about again and again, each
+/// wait twice the last and at most [`auto::RECHECK_AFTER`], and can be
+/// finished in between. Once the proof is old and Platform gives no proved
+/// answer, it reads Checking.
+#[test]
+fn an_unused_restored_shield_is_asked_about_until_it_is_finished() {
+    let fx = Fixture::new(0);
+    let lib = Arc::new(FakeShielded {
+        locks: vec![lock(2, LockStatus::ChainLocked)],
+        ..FakeShielded::default()
+    });
+    let at = restored(2, &lib, SpentRead::Unspent);
+    let mut wait = auto::PUT_OFF;
+    for _ in 0..7 {
+        assert_eq!(check_all(&fx, &lib), [(at, SpentRead::Unspent)]);
+        let next = (fx.s.hub.auto_checks)
+            .of(fx.wallet, LockKindId::Shielded)
+            .next_wakeup();
+        assert!(next <= wait, "the next pass comes by itself: {next:?}");
+        age(&fx, wait - Duration::from_secs(5));
+        assert!(due(&fx, &lib).is_empty(), "before {wait:?}");
+        assert_eq!(
+            state_of(&fx, &lib),
+            [(LockOrigin::Restored, UnfinishedState::Ready)]
+        );
+        age(&fx, Duration::from_secs(5));
+        assert_eq!(due(&fx, &lib), [at], "after {wait:?}");
+        wait = (wait * 2).min(auto::RECHECK_AFTER);
+    }
+    assert_eq!(wait, auto::RECHECK_AFTER);
+
+    age(&fx, Duration::from_secs(60));
+    (lib.spent_reads.lock().unwrap()).insert(at, SpentRead::Unread);
+    assert_eq!(check_all(&fx, &lib), [(at, SpentRead::Unread)]);
+    assert_eq!(
+        state_of(&fx, &lib),
+        [(LockOrigin::Restored, UnfinishedState::Checking)]
+    );
+    age(&fx, auto::PUT_OFF);
+    assert_eq!(check_all(&fx, &lib), [(at, SpentRead::Unread)]);
+    age(&fx, auto::PUT_OFF);
+    assert!(due(&fx, &lib).is_empty(), "only the first is asked soon");
+
+    (lib.spent_reads.lock().unwrap()).insert(at, SpentRead::Unspent);
+    answer(&lib, Ok(Applied::Done));
+    assert_eq!(finish(&fx, &lib, at).0.unwrap(), LockFinish::Applied);
+    assert_eq!(*lib.applied.lock().unwrap(), [at]);
+    assert!(listed(&fx, &lib).unwrap().is_empty());
+}
+
+/// Platform does not answer after it proved a restored lock unused: the lock
+/// stays Ready until eleven minutes after the proof, asked about less and
+/// less often, and then reads Checking, which a pass of its own tells. A
+/// balance that moves ends it at once.
+#[test]
+fn an_unused_shield_stays_ready_while_platform_is_silent() {
+    for moves in [false, true] {
+        let fx = Fixture::new(0);
+        let lib = Arc::new(FakeShielded {
+            locks: vec![lock(2, LockStatus::InstantSendLocked)],
+            ..FakeShielded::default()
+        });
+        let at = restored(2, &lib, SpentRead::Unspent);
+        assert_eq!(check_all(&fx, &lib), [(at, SpentRead::Unspent)]);
+        (lib.spent_reads.lock().unwrap()).insert(at, SpentRead::Unread);
+        let checks = fx.s.hub.auto_checks.of(fx.wallet, LockKindId::Shielded);
+        let (ready, checking) = (UnfinishedState::Ready, UnfinishedState::Checking);
+        let reads = |state, why: &str| {
+            assert_eq!(
+                state_of(&fx, &lib),
+                [(LockOrigin::Restored, state)],
+                "{why}"
+            );
+        };
+
+        for wait in [30, 60, 120, 240] {
+            age(&fx, Duration::from_secs(wait));
+            assert_eq!(check_all(&fx, &lib), [(at, SpentRead::Unread)], "{wait}");
+            reads(ready, "no answer takes nothing back");
+            assert!(due(&fx, &lib).is_empty());
+        }
+        if moves {
+            (fx.s.hub.auto_checks).balance_moved(fx.wallet, LockKindId::Shielded);
+            reads(checking, "it may be what came");
+            assert_eq!(due(&fx, &lib), [at], "asked about at once");
+            continue;
+        }
+        let left = checks.next_wakeup();
+        assert!(
+            left <= Duration::from_secs(210) && left > Duration::from_secs(150),
+            "a pass comes when the proof is too old: {left:?}"
+        );
+        age(&fx, Duration::from_secs(200));
+        reads(ready, "650 seconds after the proof");
+        age(&fx, Duration::from_secs(10));
+        reads(checking, "660 seconds after the proof");
+    }
+}
+
+/// The other device uses its lock right after Platform said it is unused:
+/// once its note is in the balance, the lock no longer counts as on its way,
+/// and it is asked about at once.
+#[test]
+fn a_shield_that_arrived_is_asked_about_at_once() {
+    let fx = Fixture::new(0);
+    let lib = Arc::new(FakeShielded {
+        locks: vec![lock(2, LockStatus::InstantSendLocked)],
+        ..FakeShielded::default()
+    });
+    let at = restored(2, &lib, SpentRead::Unspent);
+    for _ in 0..3 {
+        check_all(&fx, &lib);
+        age(&fx, auto::RECHECK_AFTER);
+    }
+    check_all(&fx, &lib);
+    assert!(due(&fx, &lib).is_empty());
+
+    (lib.spent_reads.lock().unwrap()).insert(at, SpentRead::Consumed);
+    (fx.s.hub.auto_checks).balance_moved(fx.wallet, LockKindId::Shielded);
+    assert_eq!(
+        state_of(&fx, &lib),
+        [(LockOrigin::Restored, UnfinishedState::Checking)]
+    );
+    assert_eq!(check_all(&fx, &lib), [(at, SpentRead::Consumed)]);
+    assert!(listed(&fx, &lib).unwrap().is_empty());
+}
+
+/// An unrelated note, and then a read with no answer: the unused lock is
+/// asked about again after [`auto::PUT_OFF`], not ten minutes later.
+#[test]
+fn a_failed_read_after_the_balance_moved_is_made_again_soon() {
+    let fx = Fixture::new(0);
+    let lib = Arc::new(FakeShielded {
+        locks: vec![lock(2, LockStatus::InstantSendLocked)],
+        ..FakeShielded::default()
+    });
+    let at = restored(2, &lib, SpentRead::Unspent);
+    check_all(&fx, &lib);
+    (fx.s.hub.auto_checks).balance_moved(fx.wallet, LockKindId::Shielded);
+    (lib.spent_reads.lock().unwrap()).insert(at, SpentRead::Unread);
+    assert_eq!(check_all(&fx, &lib), [(at, SpentRead::Unread)]);
+    age(&fx, auto::PUT_OFF);
+    (lib.spent_reads.lock().unwrap()).insert(at, SpentRead::Unspent);
+    assert_eq!(check_all(&fx, &lib), [(at, SpentRead::Unspent)]);
+    assert_eq!(
+        state_of(&fx, &lib),
+        [(LockOrigin::Restored, UnfinishedState::Ready)]
+    );
+}
+
+/// The balance moved while Platform was asked: an "unused" from before the
+/// other device's apply is not kept, and the lock is asked about again.
+#[test]
+fn an_unused_answer_from_before_the_balance_moved_is_not_kept() {
+    let fx = Fixture::new(0);
+    let lib = Arc::new(FakeShielded {
+        locks: vec![lock(2, LockStatus::InstantSendLocked)],
+        ..FakeShielded::default()
+    });
+    let at = restored(2, &lib, SpentRead::Unspent);
+    let wallet = fx.wallet;
+    let moves = Arc::downgrade(&fx.s);
+    *lib.spent_probe.lock().unwrap() = Some(Box::new(move || {
+        let s = moves.upgrade().unwrap();
+        (s.hub.auto_checks).balance_moved(wallet, LockKindId::Shielded);
+    }));
+    let first = run(&fx, &lib, move |s, lib| async move {
+        let checks = s.hub.auto_checks.of(wallet, LockKindId::Shielded);
+        auto::check_next(&ShieldLocks::new(&s, wallet, &*lib), &checks).await
+    });
+    assert_eq!(first, Some((at, SpentRead::Unspent)));
+    assert_eq!(
+        state_of(&fx, &lib),
+        [(LockOrigin::Restored, UnfinishedState::Checking)]
+    );
+    assert_eq!(due(&fx, &lib), [at]);
+
+    (lib.spent_reads.lock().unwrap()).insert(at, SpentRead::Consumed);
+    assert_eq!(check_all(&fx, &lib), [(at, SpentRead::Consumed)]);
+    assert!(listed(&fx, &lib).unwrap().is_empty());
+}
+
+/// Platform is silent while the check asks it again about an unused lock: a
+/// payment from Shielded and a new shield pressed meanwhile sign at once, and
+/// what the check had read before a finish is not kept after it.
+#[test]
+fn a_payment_does_not_wait_for_the_background_check() {
+    let fx = Fixture::new(0);
+    let lib = Arc::new(FakeShielded {
+        locks: vec![lock(2, LockStatus::ChainLocked)],
+        ..FakeShielded::default()
+    });
+    *lib.funder.lock().unwrap() = Some((Arc::downgrade(&fx.s), fx.wallet));
+    let at = restored(2, &lib, SpentRead::Unspent);
+    check_all(&fx, &lib);
+    age(&fx, auto::PUT_OFF);
+    assert_eq!(due(&fx, &lib), [at]);
+
+    lib.spent_hangs.store(true, Ordering::SeqCst);
+    let asked = lib.spent_asked.lock().unwrap().len();
+    let wallet = fx.wallet;
+    let (s, silent) = (Arc::clone(&fx.s), Arc::clone(&lib));
+    let repeat = fx.s.rt.spawn(async move {
+        let checks = s.hub.auto_checks.of(wallet, LockKindId::Shielded);
+        auto::check_next(&ShieldLocks::new(&s, wallet, &*silent), &checks).await
+    });
+    let began = std::time::Instant::now();
+    while lib.spent_asked.lock().unwrap().len() == asked {
+        assert!(began.elapsed() < Duration::from_secs(30), "no read");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    const AT_ONCE: Duration = Duration::from_secs(10);
+    let grant = fx.flow(FlowKind::ShieldedSpend, vec![fx.grant(10 * NOTE)]);
+    run(&fx, &lib, move |s, lib| async move {
+        let options = crate::platform::ShieldedSendOptions {
+            confirm_unrecorded: false,
+            tip: None,
+            invoice: None,
+            accept_earlier: Vec::new(),
+        };
+        let to = payee_text();
+        let sent = pool::send(&s, wallet, &*lib, (&to, NOTE / 2), None, &grant, options);
+        tokio::time::timeout(AT_ONCE, sent).await
+    })
+    .expect("the payment did not wait")
+    .unwrap();
+    answer(&lib, Ok(Applied::Done));
+    let grant = shield_grant(&fx, 2_000_000);
+    run(&fx, &lib, move |s, lib| async move {
+        let amount = FundAmount::Duffs { duffs: 1_000_000 };
+        let shield = pool::shield(&s, wallet, &*lib, amount, &grant);
+        tokio::time::timeout(AT_ONCE, shield).await
+    })
+    .expect("the shield did not wait")
+    .unwrap();
+    assert!(!repeat.is_finished(), "Platform was silent all along");
+    repeat.abort();
+}
+
+/// Platform's answer comes after this device finished the lock, after an
+/// apply of its own that may have executed, or after the lock was proved used:
+/// it is dropped, whatever it says. A finished or used lock stays off the
+/// list, so nothing counts twice, and one that may have executed stays listed.
+#[test]
+fn an_answer_that_comes_after_a_finish_is_dropped() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Meanwhile {
+        Finished,
+        MayHaveExecuted,
+        ProvedUsed,
+    }
+    for meanwhile in [
+        Meanwhile::Finished,
+        Meanwhile::MayHaveExecuted,
+        Meanwhile::ProvedUsed,
+    ] {
+        for answer_then in [SpentRead::Unspent, SpentRead::Consumed, SpentRead::Unread] {
+            let case = format!("{meanwhile:?}, then {answer_then:?}");
+            let fx = Fixture::new(0);
+            let lib = Arc::new(FakeShielded {
+                locks: vec![lock(2, LockStatus::ChainLocked)],
+                ..FakeShielded::default()
+            });
+            let at = restored(2, &lib, SpentRead::Unspent);
+            let (wallet, grant) = (fx.wallet, shield_grant(&fx, 1));
+            answer(
+                &lib,
+                match meanwhile {
+                    Meanwhile::MayHaveExecuted => Ok(Applied::Unknown),
+                    _ => Ok(Applied::Done),
+                },
+            );
+            let (s, during) = (Arc::downgrade(&fx.s), Arc::downgrade(&lib));
+            *lib.spent_probe.lock().unwrap() = Some(Box::new(move || {
+                let (s, lib) = (s.upgrade().unwrap(), during.upgrade().unwrap());
+                let work = std::thread::spawn(move || {
+                    let rt = s.rt.clone();
+                    rt.block_on(async {
+                        if meanwhile == Meanwhile::ProvedUsed {
+                            let kind = LockKindId::Shielded;
+                            locks::record(&s, wallet, kind, Mark::Used, at).await;
+                        } else {
+                            let begun = Arc::new(AtomicBool::new(false));
+                            let lease = lease_of(&s, wallet, grant, begun);
+                            let kind = ShieldLocks::new(&s, wallet, &*lib);
+                            locks::finish(&kind, at, lease).await.unwrap();
+                        }
+                    });
+                    lib.spent_reads.lock().unwrap().insert(at, answer_then);
+                });
+                work.join().unwrap();
+            }));
+            assert_eq!(check_all(&fx, &lib), [(at, answer_then)], "{case}");
+
+            let expected = match meanwhile {
+                Meanwhile::MayHaveExecuted => {
+                    vec![(LockOrigin::Restored, UnfinishedState::Checking)]
+                }
+                _ => vec![],
+            };
+            assert_eq!(state_of(&fx, &lib), expected, "{case}");
+            let used = match meanwhile {
+                Meanwhile::ProvedUsed => HashSet::from([at]),
+                _ => HashSet::new(),
+            };
+            assert_eq!(used_marks(&fx, &lib), used, "{case}");
+            let applied = usize::from(meanwhile != Meanwhile::ProvedUsed);
+            assert_eq!(lib.applied.lock().unwrap().len(), applied, "{case}");
+            let checks = fx.s.hub.auto_checks.of(wallet, LockKindId::Shielded);
+            assert!(checks.unspent().is_empty(), "{case}");
+        }
+    }
+}
+
+/// One pass waits at a time: a later one is not waited for, a sooner one
+/// takes its place, and only the one that holds wakes the check.
+#[test]
+fn one_background_pass_is_waited_for() {
+    let checks = auto::KindChecks::default();
+    let now = std::time::Instant::now();
+    let [soon, later] = [10, 20].map(|s| now + Duration::from_secs(s));
+    assert!(checks.wakes_at(later));
+    assert!(!checks.wakes_at(later), "one already waits");
+    assert!(checks.wakes_at(soon));
+    assert!(checks.woke(soon));
+    assert!(!checks.woke(later), "its place was taken");
+    assert!(checks.wakes_at(later));
+}
+
+/// A store an earlier version left with another device's shield in it, its
+/// row proved and listed Ready, heals by itself: once Platform is asked, the
+/// used lock leaves the list, also after a restart.
+#[test]
+fn a_store_that_lists_another_devices_used_shield_heals_by_itself() {
+    for status in [
+        AssetLockStatus::InstantSendLocked,
+        AssetLockStatus::ChainLocked,
+    ] {
+        let mut fx = Fixture::new(0);
+        let lib = real_rows(&fx);
+        let row = TrackedAssetLock {
+            status: status.clone(),
+            ..restored_row(&lock_transaction(6), 0)
+        };
+        let at = row.out_point;
+        fx.engine.block_on(lib.track(row, true));
+        (lib.spent_reads.lock().unwrap()).insert(at, SpentRead::Consumed);
+        assert_eq!(
+            state_of(&fx, &lib),
+            [(LockOrigin::Restored, UnfinishedState::Checking)],
+            "{status:?}"
+        );
+        assert_eq!(check_all(&fx, &lib), [(at, SpentRead::Consumed)]);
+        assert!(listed(&fx, &lib).unwrap().is_empty(), "{status:?}");
+        reopen(&mut fx, &lib);
+        assert!(listed(&fx, &lib).unwrap().is_empty(), "{status:?}");
+        assert!(check_all(&fx, &lib).is_empty(), "{status:?}");
+    }
+}
+
+/// This device's own proved shield stays Ready, and the check never reads it.
+#[test]
+fn the_background_check_leaves_this_devices_proved_shield_ready() {
+    let fx = Fixture::new(0);
+    for status in [LockStatus::InstantSendLocked, LockStatus::ChainLocked] {
+        let own = lock(3, status);
+        let lib = Arc::new(FakeShielded {
+            locks: vec![own.clone()],
+            own: Some(HashSet::from([own.outpoint.txid])),
+            ..FakeShielded::default()
+        });
+        assert_eq!(
+            state_of(&fx, &lib),
+            [(LockOrigin::ThisDevice, UnfinishedState::Ready)]
+        );
+        assert!(check_all(&fx, &lib).is_empty());
+        assert!(lib.spent_asked.lock().unwrap().is_empty());
+    }
 }
 
 /// A check with no proved answer keeps the lock held as before: Checking,
@@ -1855,7 +2289,7 @@ fn an_interrupted_check_resumes_after_a_restart_without_redoing_any() {
     let c = restored(3, &lib, SpentRead::Unspent);
     let wallet = fx.wallet;
     let first = run(&fx, &lib, move |s, lib| async move {
-        let checks = s.platform.auto_checks.of(wallet, LockKindId::Shielded);
+        let checks = s.hub.auto_checks.of(wallet, LockKindId::Shielded);
         auto::check_next(&ShieldLocks::new(&s, wallet, &*lib), &checks).await
     });
     assert_eq!(first, Some((a, SpentRead::Consumed)));
@@ -1915,7 +2349,7 @@ fn check_again_racing_the_background_check_finishes_each_lock_once() {
         let asked = Arc::clone(&begun);
         let first_check = i % 2 == 0;
         let (finished, _) = run(&fx, &lib, move |s, lib| async move {
-            let checks = s.platform.auto_checks.of(wallet, LockKindId::Shielded);
+            let checks = s.hub.auto_checks.of(wallet, LockKindId::Shielded);
             let kind = ShieldLocks::new(&s, wallet, &*lib);
             let manual = ShieldLocks::new(&s, wallet, &*lib);
             let check = async {

@@ -19,11 +19,13 @@ pub enum Fault {
     /// The new file's move into place, as when another program keeps the old one open:
     /// the vault file stays as it was.
     Move,
-    /// The directory's fsync after the rename (the file is on disk, the
-    /// vault's memory still has the old one).
+    /// The directory's fsync after the rename: the file is on disk. Most
+    /// writes are tried three times, so only that many make the last one fail.
     DirSync,
-    /// The read-back check after the write (the file is on disk and in
-    /// memory).
+    /// The look at the file after writes that failed.
+    Look,
+    /// The read-back check of changed records after the write (the file is on
+    /// disk and in memory).
     ReadBack,
 }
 
@@ -36,6 +38,12 @@ pub fn arm(dir: &Path, fault: Fault) {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .push((dir.to_path_buf(), fault));
+}
+
+/// Takes back what is still armed for the vault in `dir`.
+pub fn disarm(dir: &Path) {
+    let mut armed = ARMED.lock().unwrap_or_else(|p| p.into_inner());
+    armed.retain(|(d, _)| d != dir);
 }
 
 /// Whether `fault` was armed for `dir`; disarms it.

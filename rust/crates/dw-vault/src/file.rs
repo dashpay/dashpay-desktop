@@ -31,6 +31,7 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -239,8 +240,15 @@ pub(crate) fn create_vault_dir(dir: &Path) -> Result<(), VaultError> {
 /// fsync of the directory (Windows: a move that is written through). A crash
 /// leaves either the old or the new file, and `Ok` means that the system reported
 /// the new one to be on disk, its name too.
-/// An error can come after the rename: then the new file is there all the same.
+/// An error can come after the rename ([`place`]): then the new file is there all the same.
 pub(crate) fn write(dir: &Path, file: &VaultFile) -> Result<(), VaultError> {
+    place(dir, file)?;
+    sync_placed(dir)
+}
+
+/// The first half of [`write`]: once it is `Ok` the file has its name, but a
+/// power cut can still bring the one before it back.
+pub(crate) fn place(dir: &Path, file: &VaultFile) -> Result<(), VaultError> {
     create_vault_dir(dir)?;
     let bytes = serde_json::to_vec_pretty(file)
         .map_err(|e| VaultError::Internal(format!("serialize vault: {e}")))?;
@@ -254,25 +262,26 @@ pub(crate) fn write(dir: &Path, file: &VaultFile) -> Result<(), VaultError> {
         return Err(std::io::Error::other("injected move failure").into());
     }
     move_file(&tmp, &file_path(dir))?;
+    Ok(())
+}
+
+/// The second half of [`write`]: the name of a file that [`place`] put there
+/// outlasts a power cut.
+pub(crate) fn sync_placed(dir: &Path) -> Result<(), VaultError> {
     #[cfg(all(debug_assertions, any(test, feature = "fault-inject")))]
     if crate::fault::take(dir, crate::fault::Fault::DirSync) {
         return Err(std::io::Error::other("injected directory fsync failure").into());
     }
+    #[cfg(not(unix))]
+    let _ = dir;
     #[cfg(unix)]
     std::fs::File::open(dir)?.sync_all()?;
     Ok(())
 }
 
-/// Writes a file that is not there yet (mode 0600), and fsyncs it.
+/// Writes a file that is not there yet, its owner's alone, and fsyncs it.
 fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut f = opts.open(path)?;
+    let mut f = dw_fs::create_new_sealed(path)?;
     f.write_all(bytes)?;
     f.sync_all()
 }
@@ -340,6 +349,39 @@ pub(crate) fn sync_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(not(unix))]
     let _ = dir;
     Ok(())
+}
+
+/// The seconds before each further sync of a folder whose sync failed.
+pub(crate) const SYNC_AGAIN_AFTER: [u32; 4] = [1, 10, 60, 600];
+
+/// Syncs again after each of `waits` (in `tick`s) until that holds, and says in
+/// the log whether it did. It ends once the vault is not `open` any more.
+pub(crate) fn sync_again(
+    waits: &[u32],
+    tick: Duration,
+    open: impl Fn() -> bool,
+    sync: impl Fn() -> std::io::Result<()>,
+) -> bool {
+    let mut last = None;
+    for wait in waits {
+        for _ in 0..*wait {
+            std::thread::sleep(tick);
+            if !open() {
+                return false;
+            }
+        }
+        match sync() {
+            Ok(()) => {
+                tracing::debug!("the vault folder is synced");
+                return true;
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    if let Some(e) = last {
+        tracing::warn!(error = %e, "the vault folder was not synced: a power cut may undo the last change");
+    }
+    false
 }
 
 /// How many replaced copies are in `dir`. A directory that can't be read
@@ -499,13 +541,26 @@ fn remove_if_there(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Deletes the vault file and its temp file, then fsyncs the directory.
-/// Replaced copies are kept. Missing files are not an error.
+/// Deletes the temp file and then the vault file, and fsyncs the directory: with
+/// the vault file gone, only that sync can have failed. Replaced copies are
+/// kept. Missing files are not an error.
 pub(crate) fn remove_all(dir: &Path) -> Result<(), VaultError> {
-    for path in [file_path(dir), dir.join(TMP_NAME)] {
+    for path in [dir.join(TMP_NAME), file_path(dir)] {
         remove_if_there(&path)?;
     }
+    #[cfg(all(debug_assertions, any(test, feature = "fault-inject")))]
+    if crate::fault::take(dir, crate::fault::Fault::DirSync) {
+        return Err(std::io::Error::other("injected folder sync failure").into());
+    }
     Ok(sync_dir(dir)?)
+}
+
+/// Whether the temp file of a write that stopped is, or may be, in `dir`.
+pub(crate) fn is_unfinished(dir: &Path) -> bool {
+    !matches!(
+        dir.join(TMP_NAME).symlink_metadata(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    )
 }
 
 #[cfg(test)]
@@ -565,6 +620,21 @@ mod tests {
         assert!(!dir.join(TMP_NAME).exists());
     }
 
+    /// The vault file and the copies kept of it are the user's alone, also over one that others may read.
+    #[cfg(windows)]
+    #[test]
+    fn the_vault_file_is_the_users_alone_on_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        std::fs::write(file_path(dir), b"old").unwrap();
+        assert!(dw_fs::check_owner_only(&file_path(dir)).is_err());
+        write(dir, &a_vault_file(1)).unwrap();
+        dw_fs::check_owner_only(&file_path(dir)).unwrap();
+        let copy = dir.join("copy");
+        write_copy(dir, &copy, b"kept").unwrap();
+        dw_fs::check_owner_only(&copy).unwrap();
+    }
+
     /// The same with a program that does not let the file be deleted: the save says that it failed.
     #[cfg(windows)]
     #[test]
@@ -584,6 +654,30 @@ mod tests {
         drop(reader);
         write(dir, &a_vault_file(2)).unwrap();
         assert_eq!(read(dir).unwrap().unwrap(), a_vault_file(2));
+    }
+
+    /// A folder whose sync failed is synced again until that holds, the last wait is over or the
+    /// vault is closed.
+    #[test]
+    fn a_folder_is_synced_again_until_it_holds() {
+        let run = |holds_at: usize, closed_after: usize| {
+            let syncs = std::cell::Cell::new(0);
+            let sync = || {
+                syncs.set(syncs.get() + 1);
+                match syncs.get() >= holds_at {
+                    true => Ok(()),
+                    false => Err(std::io::Error::other("busy")),
+                }
+            };
+            let open = || syncs.get() < closed_after;
+            let synced = sync_again(&[1; 4], Duration::from_millis(1), open, sync);
+            (synced, syncs.get())
+        };
+        assert_eq!(run(1, 9), (true, 1));
+        assert_eq!(run(3, 9), (true, 3));
+        assert_eq!(run(5, 9), (false, 4));
+        assert_eq!(run(3, 2), (false, 2), "the vault is closed meanwhile");
+        assert_eq!(run(1, 0), (false, 0));
     }
 
     /// Only the move's own `Ok` ends in a save that worked, and only a file held open is tried again.

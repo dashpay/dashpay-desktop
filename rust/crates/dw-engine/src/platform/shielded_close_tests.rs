@@ -21,6 +21,7 @@ use platform_wallet::wallet::shielded::{
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+use super::grant_terms::PlatformPayment;
 use super::shielded::UnresolvedSpend;
 use super::shielded_pool::{self as pool, on_pool};
 use super::topup_tests::{PASS, PHRASE, options};
@@ -1215,12 +1216,14 @@ fn marked_spend_after_a_relaunch(on: bool, want: impl Fn(bool) -> (&'static str,
     let code = |r: Result<super::shielded::ShieldedSpendOutcome, super::ShieldedError>| {
         r.unwrap_err().code()
     };
+    let payment = PlatformPayment::shielded(&to, 1_000);
+    session.bind_platform_grant(wallet, "sends", payment);
     for confirmed in [false, true] {
         let sent = engine.block_on(dp.shielded_send(
             to.clone(),
             1_000,
             None,
-            "g".into(),
+            "sends".into(),
             crate::platform::ShieldedSendOptions {
                 confirm_unrecorded: confirmed,
                 tip: None,
@@ -1243,6 +1246,259 @@ fn marked_spend_after_a_relaunch(on: bool, want: impl Fn(bool) -> (&'static str,
         .block_on(dp.shield_quote(crate::platform::FundAmount::Duffs { duffs: 100_000 }))
         .unwrap_err();
     assert_ne!(shield.code(), "shielded.unrecorded_spend", "{shield:?}");
+}
+
+/// #644: a payment to someone else from Shielded or from an identity takes only
+/// the grant issued for it: one issued for no payment, or for another address or
+/// amount, is refused unused. Its own passes that check. A move inside the wallet
+/// takes none issued for a payment.
+#[test]
+fn a_spend_to_someone_else_takes_only_the_grant_issued_for_it() {
+    use super::{MoveFor, MovePurpose, ShieldedMoveTo, WithdrawAmount};
+    const PAY: u64 = 1_000;
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine_at(dir.path());
+    let (session, wallet) = first_launch(&engine);
+    pool::force_keyset_spends(&session, true);
+    let dp = session.dashpay(wallet);
+    let pool_address = engine
+        .block_on(dp.shielded_receive_address())
+        .unwrap()
+        .address;
+    let own = || {
+        let next = session.next_receive_address(wallet, None);
+        engine.block_on(next).unwrap().address
+    };
+    let (own_core, other_own) = (own(), own());
+    let core = dashcore::Address::p2pkh(
+        &dashcore::PublicKey::from_slice(&[2; 33]).unwrap(),
+        dashcore::Network::Regtest,
+    )
+    .to_string();
+    let me = "4".repeat(44);
+    let all = WithdrawAmount::QuotedAll {
+        credits: PAY,
+        max_credits: 2 * PAY,
+    };
+    let some = WithdrawAmount::Credits { credits: PAY };
+    let other_quote = WithdrawAmount::QuotedAll {
+        credits: PAY,
+        max_credits: 2 * PAY + 1,
+    };
+    let grant = || {
+        let purpose = dw_vault::GrantPurpose::PlatformOp {
+            max_duffs: 0,
+            max_credits: 4 * PAY,
+        };
+        let credential = dw_vault::Credential::Passphrase(PASS);
+        (session.vault)
+            .authorize(purpose, Some(&wallet.0), credential)
+            .unwrap()
+            .id
+    };
+    let unused = |grant: &str| {
+        (session.vault)
+            .check_grant(grant, dw_vault::GrantKind::PlatformOp, Some(&wallet.0))
+            .is_ok()
+    };
+    let withdrawal = |to: &str, amount| PlatformPayment::withdrawal(&me, to, amount).unwrap();
+    let send = |g: &str| {
+        let call = dp.shielded_send(
+            pool_address.clone(),
+            PAY,
+            None,
+            g.into(),
+            Default::default(),
+            None,
+        );
+        engine.block_on(call).unwrap_err().code()
+    };
+    let unshield = |to: Option<&String>, g: &str| {
+        let call = dp.unshield_to_core(PAY, to.cloned(), g.into(), false, MovePurpose::Own, None);
+        engine.block_on(call).unwrap_err().code()
+    };
+    let withdraw = |g: &str| {
+        let call = dp.withdraw(me.clone(), core.clone(), all, g.into());
+        engine.block_on(call).unwrap_err().code()
+    };
+    type Spend<'a> = (&'a dyn Fn(&str) -> &'static str, PlatformPayment);
+    let spends: [Spend; 3] = [
+        (&send, PlatformPayment::shielded(&pool_address, PAY)),
+        (
+            &|g| unshield(Some(&core), g),
+            PlatformPayment::core(&core, PAY),
+        ),
+        (&withdraw, withdrawal(&core, all)),
+    ];
+    let others = [
+        PlatformPayment::shielded("other", PAY),
+        PlatformPayment::shielded(&pool_address, PAY + 1),
+        PlatformPayment::core("other", PAY),
+        PlatformPayment::core(&core, PAY + 1),
+        withdrawal("other", all),
+        withdrawal(&core, some),
+        withdrawal(&core, WithdrawAmount::All),
+        withdrawal(&core, other_quote),
+    ];
+    for (spend, own) in &spends {
+        let unnamed = grant();
+        assert_eq!(spend(&unnamed), "platform.grant_invalid", "{own:?}");
+        assert!(unused(&unnamed));
+        for payment in others.iter().chain(spends.iter().map(|(_, p)| p)) {
+            let named = grant();
+            session.bind_platform_grant(wallet, &named, payment.clone());
+            let refused = spend(&named) == "platform.grant_invalid";
+            assert_eq!(refused, payment != own, "{payment:?} for {own:?}");
+            assert!(unused(&named));
+        }
+    }
+
+    let finish = |g: &str| {
+        let call = dp.shielded_move_finish("none".into(), g.into(), None);
+        engine.block_on(call).unwrap_err().code()
+    };
+    let whole = |g: &str| {
+        let reviewed = crate::platform::ReviewedMove {
+            total_credits: 2 * PAY,
+            expected_duffs: Some(1),
+            transitions: 1,
+        };
+        let (to, purpose) = (ShieldedMoveTo::Core, MoveFor::Own(reviewed));
+        let call = dp.shielded_move(to, PAY, g.into(), false, None, purpose);
+        engine.block_on(call).unwrap_err().code()
+    };
+    let platform = |g: &str| {
+        let call = dp.unshield_to_platform(PAY, None, g.into(), false, None, None);
+        engine.block_on(call).unwrap_err().code()
+    };
+    let own: [&dyn Fn(&str) -> &'static str; 5] = [
+        &|g| unshield(None, g),
+        &|g| unshield(Some(&own_core), g),
+        &finish,
+        &whole,
+        &platform,
+    ];
+    let named = grant();
+    session.bind_platform_grant(wallet, &named, PlatformPayment::core(&own_core, PAY));
+    assert_ne!(
+        unshield(Some(&own_core), &named),
+        "platform.grant_invalid",
+        "its own address, by name"
+    );
+    let named = grant();
+    session.bind_platform_grant(wallet, &named, PlatformPayment::core(&own_core, PAY));
+    assert_ne!(other_own, own_core);
+    assert_eq!(
+        unshield(Some(&other_own), &named),
+        "platform.grant_invalid",
+        "another of its own addresses"
+    );
+    assert!(unused(&named));
+    for (n, spend) in own.iter().enumerate() {
+        assert_ne!(spend(&grant()), "platform.grant_invalid", "{n}");
+        let named = grant();
+        session.bind_platform_grant(wallet, &named, PlatformPayment::core(&core, PAY));
+        assert_eq!(spend(&named), "platform.grant_invalid", "{n}");
+        assert!(unused(&named));
+    }
+}
+
+/// #644: a wallet without its keys here, watch-only or on a hardware device, pays
+/// nothing from Shielded or from an identity under the very grant issued for it:
+/// it has no Shielded account to sync and no identity, so it is refused before the
+/// grant is redeemed or anything stored. None of these calls takes a device
+/// operation, so there is no device to ask.
+#[test]
+fn a_wallet_without_keys_here_is_refused_under_its_own_named_grant() {
+    use super::{MovePurpose, ShieldedAccount, WithdrawAmount};
+    use key_wallet::bip32::{DerivationPath, ExtendedPrivKey, ExtendedPubKey};
+    const PAY: u64 = 10_000_000_000;
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine_at(dir.path());
+    let (session, seeded) = first_launch(&engine);
+    pool::force_keyset_spends(&session, true);
+    let to = engine
+        .block_on(session.dashpay(seeded).shielded_receive_address())
+        .unwrap()
+        .address;
+    let core = dashcore::Address::p2pkh(
+        &dashcore::PublicKey::from_slice(&[2; 33]).unwrap(),
+        dashcore::Network::Regtest,
+    )
+    .to_string();
+    let master = ExtendedPrivKey::new_master(dashcore::Network::Regtest, &[21; 64]).unwrap();
+    let account = |path: &str| {
+        let steps: DerivationPath = path.parse().unwrap();
+        ExtendedPubKey::from_priv(&master.derive_priv(&steps).unwrap())
+    };
+    let add = |path: &str| {
+        let key = account(path).to_string();
+        let added = session.import_watch_only(key, Default::default());
+        engine.block_on(added).unwrap()
+    };
+    let (watched, device) = (add("m/44'/1'/1'"), add("m/44'/1'/0'"));
+    // No device pairs on regtest: the mark a pairing stores.
+    let (row, mark) = (device.to_string(), crate::multiwallet::TREZOR_SETTING);
+    let pair = session.appdb_op(move |db| db.set_settings_durable(&row, &[(mark, Some("1"))]));
+    engine.block_on(pair).unwrap();
+    assert!(session.wallet_info(&device).unwrap().trezor);
+
+    for wallet in [watched, device] {
+        let dp = session.dashpay(wallet);
+        let status = engine.block_on(dp.shielded_status()).unwrap();
+        assert_eq!(status.account, Some(ShieldedAccount::WatchOnly));
+        let me = "4".repeat(44);
+        let rows = || {
+            let w = wallet.to_string();
+            let read = session.appdb_op(move |db| db.export_wallet_rows(&w));
+            format!("{:?}", engine.block_on(read).unwrap())
+        };
+        let before = rows();
+        let grant = |payment| {
+            let purpose = dw_vault::GrantPurpose::PlatformOp {
+                max_duffs: 0,
+                max_credits: 4 * PAY,
+            };
+            let credential = dw_vault::Credential::Passphrase(PASS);
+            let id = (session.vault)
+                .authorize(purpose, Some(&wallet.0), credential)
+                .unwrap()
+                .id;
+            session.bind_platform_grant(wallet, &id, payment);
+            id
+        };
+        let all = WithdrawAmount::QuotedAll {
+            credits: PAY,
+            max_credits: 2 * PAY,
+        };
+        let grants = [
+            grant(PlatformPayment::shielded(&to, PAY)),
+            grant(PlatformPayment::core(&core, PAY)),
+            grant(PlatformPayment::withdrawal(&me, &core, all).unwrap()),
+        ];
+        let (g, none) = (grants[0].clone(), Default::default());
+        let send = dp.shielded_send(to.clone(), PAY, None, g, none, None);
+        let send = engine.block_on(send).unwrap_err().code();
+        let (g, own) = (grants[1].clone(), MovePurpose::Own);
+        let unshield = dp.unshield_to_core(PAY, Some(core.clone()), g, false, own, None);
+        let unshield = engine.block_on(unshield).unwrap_err().code();
+        let withdraw = dp.withdraw(me, core.clone(), all, grants[2].clone());
+        let withdraw = engine.block_on(withdraw).unwrap_err().code();
+        assert_eq!(
+            [send, unshield, withdraw],
+            [
+                "shielded.not_synced",
+                "shielded.not_synced",
+                "identity.not_found"
+            ]
+        );
+        for grant in &grants {
+            let kind = dw_vault::GrantKind::PlatformOp;
+            let kept = (session.vault).check_grant(grant, kind, Some(&wallet.0));
+            assert!(kept.is_ok());
+        }
+        assert_eq!(rows(), before);
+    }
 }
 
 /// Row 74 r1: a network switch's close holds the load fence while it
@@ -2027,6 +2283,34 @@ mod idle_tests {
             periodic(&engine, &session, Some(4)),
             "a new note on Platform"
         );
+    }
+
+    /// After a scan that was cut short the sync reads say that it goes on. An
+    /// idle check, which proves that nothing is missing, ends it, as no scan
+    /// would for as long as the pool rests. So does a scan that fails, as on a
+    /// device that is offline: the reads say that it failed from then on.
+    #[test]
+    fn the_next_check_or_scan_ends_what_a_cut_scan_left_behind() {
+        let dir = dw_testutil::private_tempdir();
+        let engine = engine_at(dir.path());
+        let (session, wallet) = first_launch(&engine);
+        scanned(&engine, &session, wallet, 3, 3);
+        let says = || {
+            let info = engine.block_on(session.dashpay(wallet).shielded_sync_info());
+            let info = info.unwrap();
+            (info.syncing, info.last_pass_failed)
+        };
+        let behind = || (session.platform.shielded_behind).store(true, Ordering::SeqCst);
+        assert_eq!(says(), (false, false));
+        behind();
+        assert_eq!(says(), (true, false));
+        assert!(!periodic(&engine, &session, Some(3)), "unchanged: no fetch");
+        assert_eq!(says(), (false, false));
+        behind();
+        *session.platform.notes_count.lock().unwrap() = Some(Some(4));
+        let (s, m) = (Arc::clone(&session), session.manager().unwrap());
+        assert!(engine.block_on(pool::periodic_pass(s, m, |_| true)));
+        assert_eq!(says(), (false, true), "it may be old, and no sync runs");
     }
 
     /// An idle check says up to which proved block time the wallet has scanned; a

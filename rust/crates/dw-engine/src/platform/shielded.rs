@@ -21,6 +21,7 @@ use super::dashpay::DashPay;
 use super::earlier_payment::KnownPayee;
 use super::errors::ShieldedError;
 use super::flows::{DispatchState, GrantRequest, PendingDispatch};
+use super::grant_terms::PlatformPayment;
 use super::payments::Counterparty;
 use super::platform_addresses::TopUpIntent;
 use super::shielded_pool::{
@@ -1250,7 +1251,7 @@ impl DashPay {
             &self.session,
             wallet,
             progress_id,
-            call,
+            move_progress::limited(&self.session, call),
             move_progress::shield_outcome,
         )
         .await
@@ -1366,6 +1367,8 @@ impl DashPay {
         let wallet = self.wallet_id;
         let invoice = options.invoice;
         let call = on_pool_signing_keyset(&self.session, wallet, move |session, lib| async move {
+            let payment = PlatformPayment::shielded(&to, credits);
+            session.grant_pays(wallet, &grant, Some(&payment))?;
             let sent = pool::send(
                 &session,
                 wallet,
@@ -1402,7 +1405,9 @@ impl DashPay {
 
     /// Shielded → Core: withdraws `credits` from the wallet's notes to the
     /// Core address `to`, or to the wallet's next receive address when
-    /// `None`, under a `ShieldedSpend` lease begun from `grant`;
+    /// `None`, under a `ShieldedSpend` lease begun from `grant`, for a `to` not
+    /// the wallet's own only the one issued for this payment
+    /// ([`PlatformPayment::core`]);
     /// `confirm_unrecorded` as for [`Self::shielded_send`].
     pub async fn unshield_to_core(
         &self,
@@ -1416,6 +1421,14 @@ impl DashPay {
         let (wallet, asked) = (self.wallet_id, std::time::Instant::now());
         let call = on_pool_signing_keyset(&self.session, wallet, move |session, lib| async move {
             let (to, confirmed) = (to.as_deref(), confirm_unrecorded);
+            let payment = to.map(|to| PlatformPayment::core(to, credits));
+            let stays = match to {
+                Some(to) => pool::pays_itself(&lib, to).await?,
+                None => true,
+            };
+            if !stays || session.grant_pays(wallet, &grant, None).is_err() {
+                session.grant_pays(wallet, &grant, payment.as_ref())?;
+            }
             pool::unshield(
                 &session,
                 wallet,
@@ -1469,6 +1482,8 @@ impl DashPay {
         let wallet = self.wallet_id;
         let call = on_pool_signing_keyset(&self.session, wallet, move |session, lib| async move {
             let (to, confirmed) = ((to.as_deref(), top_up), confirm_unrecorded);
+            session.grant_pays(wallet, &grant, None)?;
+            let credits = (credits, None);
             let sent = pool::unshield_to_platform_fee(
                 &session, wallet, &lib, credits, to, &grant, confirmed,
             );
@@ -1527,7 +1542,9 @@ impl DashPay {
     /// does ([`PlatformError::SyncNotReady`], nothing moved), and a gift card's is
     /// kept with its order before it is sent, so a restart finds it
     /// ([`Self::purchase_moves`]). An order without a seller, an id or an
-    /// amount, or of a move to Platform, is `invalid_argument`.
+    /// amount, or of a move to Platform, is `invalid_argument`. The user's own
+    /// is refused `shielded.coins_changed`, its grant kept, when it no longer
+    /// takes and brings what its review showed ([`super::ReviewedMove`]).
     pub async fn shielded_move(
         &self,
         to: super::ShieldedMoveTo,
@@ -1538,23 +1555,30 @@ impl DashPay {
         what: super::MoveFor,
     ) -> Result<super::ShieldedMoveOutcome, ShieldedError> {
         let (wallet, asked) = (self.wallet_id, std::time::Instant::now());
-        let (purpose, purchase) = what.split();
+        let (purpose, purchase, reviewed) = what.split();
         if let Some(purchase) = &purchase {
             purchase.check(to)?;
         }
         let to = (to, purchase.map(Into::into));
         let call = on_pool_signing_keyset(&self.session, wallet, move |session, lib| async move {
+            session.grant_pays(wallet, &grant, None)?;
             super::shielded_move::start(
                 &session,
                 wallet,
                 &lib,
                 to,
-                credits,
+                (credits, reviewed),
                 &grant,
                 (confirm_unrecorded, purpose),
             )
             .await
         });
+        let call = async {
+            match purpose {
+                super::MovePurpose::Own => move_progress::limited(&self.session, call).await,
+                super::MovePurpose::Payment => call.await,
+            }
+        };
         let moved = move_progress::report_move(
             &self.session,
             wallet,
@@ -1577,6 +1601,7 @@ impl DashPay {
     ) -> Result<super::ShieldedMoveOutcome, ShieldedError> {
         let wallet = self.wallet_id;
         let call = on_pool_signing_keyset(&self.session, wallet, move |session, lib| async move {
+            session.grant_pays(wallet, &grant, None)?;
             super::shielded_move::finish(&session, wallet, &lib, &id, &grant).await
         });
         move_progress::report_move(
@@ -1587,6 +1612,25 @@ impl DashPay {
             move_progress::move_outcome,
         )
         .await
+    }
+
+    /// Ends the move between the wallet's balances that `progress_id` names
+    /// while it is still checked against the wallet as it is now (the stage
+    /// `checkTransfer`): `true` when nothing of it was signed, and nothing
+    /// will be; its own call then ends `platform.cancelled`, the grant kept.
+    /// `false` once its grant is spent, and where no such move runs. The check
+    /// of a move the user has just approved for the wallet's own balances ends
+    /// the same way by itself after a minute.
+    pub fn cancel_move_check(&self, progress_id: u32) -> Result<bool, ShieldedError> {
+        let _op = self
+            .session
+            .try_enter()
+            .map_err(super::PlatformError::from)?;
+        self.session
+            .require_wallet(&self.wallet_id)
+            .map_err(super::PlatformError::from)?;
+        let checks = &self.session.platform.move_checks;
+        Ok(checks.cancel(self.wallet_id, progress_id))
     }
 
     /// Gives up the rest of the move `id`.

@@ -210,16 +210,20 @@ impl<L: ShieldedLib> LockKind for ShieldLocks<'_, L> {
 
     /// A restored lock's read before its apply: proved used up is kept
     /// [`Mark::Used`], a remainder [`Mark::Remaining`].
-    async fn check(&self, outpoint: OutPoint) -> SpentRead {
-        let spent = read_spent(self.session, self.wallet, self.lib, outpoint).await;
+    async fn keep(&self, outpoint: OutPoint, spent: SpentRead) -> SpentRead {
+        keep_remaining(self.session, self.wallet, outpoint, spent).await;
         if spent == SpentRead::Consumed {
             locks::record(self.session, self.wallet, self.id(), Mark::Used, outpoint).await;
         }
         spent
     }
 
+    async fn read(&self, outpoint: OutPoint) -> SpentRead {
+        self.lib.spent(outpoint).await
+    }
+
     fn checked_unspent(&self) -> HashSet<OutPoint> {
-        (self.session.platform.auto_checks)
+        (self.session.hub.auto_checks)
             .of(self.wallet, self.id())
             .unspent()
     }
@@ -307,12 +311,21 @@ pub(crate) async fn read_spent(
     outpoint: OutPoint,
 ) -> SpentRead {
     let spent = lib.spent(outpoint).await;
+    keep_remaining(session, wallet, outpoint, spent).await;
+    spent
+}
+
+async fn keep_remaining(
+    session: &NetworkSession,
+    wallet: WalletId,
+    outpoint: OutPoint,
+    spent: SpentRead,
+) {
     if let SpentRead::Remaining { credits } = spent {
         tracing::warn!(%outpoint, credits, "a shield lock Platform proved partly used");
         let kind = LockKindId::Shielded;
         locks::record_remaining(session, wallet, kind, outpoint, credits).await;
     }
-    spent
 }
 
 impl<L: ShieldedLib> ShieldLocks<'_, L> {

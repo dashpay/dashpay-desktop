@@ -19,7 +19,7 @@ import { shieldedSeam } from "./shieldedSeam";
 import { checkPin, DEVICE_SECRET, deviceUnlockStatus, phraseBackupFacts, pinProbeStatus, refuseWithoutWayBack, startOverDue, wayBackIn } from "./phone";
 import { isPinCredential, isWellFormedPin, pinCredential, pinOf } from "../app/deviceUnlock";
 import type { AppError, AppEvent, CommandArgs, CommandName, CommandResults, ShellEvent } from "../api/generated/commands";
-import type { MovePurposeName, TipKindName, NetworkInfo, OpenedNetwork, AuthGrant, Budget, ContactDetailInfo, PaymentSourceName, ContactSummaryInfo, CredentialSpec, FlowKindName, GrantPurposeSpec, Lease, LockOutcome, PhraseCheck } from "../api/generated/types";
+import type { MovePurposeName, TipKindName, NetworkInfo, OpenedNetwork, AuthGrant, Budget, ContactDetailInfo, PaymentSourceName, ContactSummaryInfo, CredentialSpec, FlowKindName, GrantPurposeSpec, Lease, LockOutcome, PhraseCheck, PlatformPaymentTarget } from "../api/generated/types";
 import { isCheckable } from "../api/lockReport";
 import { CREDITS_PER_DUFF } from "../api/pending";
 import { quickValue } from "../api/quickUnlock";
@@ -431,6 +431,13 @@ export function refuseUnsynced(world: World, purpose: MovePurposeName | null | u
 export function checkGrant(w: World, id: string, walletId: string, kinds: GrantPurposeSpec["kind"][]): FixtureGrant | null {
   const g = w.grants.find((x) => x.grant.id === id && !x.used);
   return g && g.grant.walletId === walletId && kinds.includes(g.grant.purpose.kind) && (g.ownKey || !keyless(w)) ? g : null;
+}
+
+/** A payment to someone else takes only the grant issued for it (`grant_terms.rs`). */
+export function requireNamed(g: FixtureGrant | null, pays: PlatformPaymentTarget): void {
+  const to = g?.grant.purpose.kind === "platformOp" ? g.grant.purpose.to : undefined;
+  const same = to?.kind === pays.kind && Object.entries(pays).every(([k, v]) => JSON.stringify((to as Record<string, unknown>)[k]) === JSON.stringify(v));
+  if (!same) throw fail("platform.grant_invalid", "grant invalid");
 }
 
 export function useGrant(w: World, id: string) {
@@ -925,7 +932,7 @@ function frequent(dp: DashPayWorld, limit: number): ContactSummaryInfo[] {
   return [...sent, ...rest].slice(0, Math.min(20, Math.max(1, limit)));
 }
 
-const TOP_UP_DEPS: TopUpDeps = { wallet, dashpay, grant: checkGrant, useGrant, costs: COST_TABLE };
+const TOP_UP_DEPS: TopUpDeps = { wallet, dashpay, grant: checkGrant, useGrant, named: requireNamed, costs: COST_TABLE };
 
 /** A held top-up from Platform executed in its exit's place (platform_move_to_core's `lost`). */
 export const landHeldTopUp = (ctx: Ctx, id: string) => landTopUp(TOP_UP_DEPS, ctx, id);

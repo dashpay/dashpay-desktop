@@ -243,11 +243,13 @@ pub(crate) fn conformance(rig: &impl Rig) {
         if let Some(read) = read {
             rig.prove_spent(at, read);
         }
+        // Another device may have used it: no proved read said so yet.
         assert_eq!(
             state(rig, at),
-            Some(UnfinishedState::Ready),
+            Some(UnfinishedState::Checking),
             "{end:?} {read:?}"
         );
+        assert!(!rig.marks().1.holds(&row(&lock)), "{end:?} {read:?}");
         rig.next(end);
         let (finished, asked) = rig.finish(at);
         assert!(asked, "{end:?} {read:?}");
@@ -323,7 +325,7 @@ pub(crate) fn conformance(rig: &impl Rig) {
         "{refused:?}"
     );
     assert_eq!(rig.outcomes(), [FlowOutcome::Cancelled]);
-    assert_eq!(state(rig, d.out_point), Some(UnfinishedState::Ready));
+    assert_eq!(state(rig, d.out_point), Some(UnfinishedState::Checking));
     assert!(!rig.marks().1.holds(&row(&d)));
 
     // What can be read beforehand asks for no lease and applies nothing:
@@ -344,7 +346,7 @@ pub(crate) fn conformance(rig: &impl Rig) {
         state(rig, unproved.out_point),
         Some(UnfinishedState::Checking)
     );
-    assert_eq!(state(rig, c0.out_point), Some(UnfinishedState::Ready));
+    assert_eq!(state(rig, c0.out_point), Some(UnfinishedState::Checking));
     assert_eq!(state(rig, c1.out_point), Some(UnfinishedState::Unsupported));
     let applies = rig.applies();
     let (waiting, asked) = rig.finish(unproved.out_point);
@@ -383,7 +385,7 @@ pub(crate) fn conformance(rig: &impl Rig) {
     // The kind builds its rows from the whole payload: its output 0 shares
     // its transaction with another family's output 1, whose settle and
     // unknown result were recorded by txid, so neither record speaks for
-    // it. It lists Ready and its finish reaches the lease and the apply.
+    // it. It stays listed and its finish reaches the lease and the apply.
     let shared = proved_tx(0x51, 2);
     let (own, sibling) = (
         proved(&shared, 0),
@@ -398,7 +400,8 @@ pub(crate) fn conformance(rig: &impl Rig) {
     rig.track(vec![own.clone(), sibling]);
     rig.record_txid(Mark::Settled, shared.txid());
     rig.record_txid(Mark::Unknown, shared.txid());
-    assert_eq!(state(rig, own.out_point), Some(UnfinishedState::Ready));
+    assert_eq!(state(rig, own.out_point), Some(UnfinishedState::Checking));
+    assert!(!rig.marks().1.holds(&row(&own)));
     rig.next(End::Done);
     let applies = rig.applies();
     let (finished, asked) = rig.finish(own.out_point);
@@ -407,13 +410,16 @@ pub(crate) fn conformance(rig: &impl Rig) {
     assert_eq!(rig.applies(), applies + 1);
 
     // A lock below the kind's minimum lists apart and is refused with the
-    // kind's code before the lease; one at the minimum is Ready.
+    // kind's code before the lease; one at the minimum is not.
     let min = rig.minimum().expect("the kind's minimum reads");
     let worth = |n, duffs| proved(&transaction(n, 1, duffs, &script), 0);
     let (small, at_min) = (worth(0xF1, min.duffs - 1), worth(0xF2, min.duffs));
     rig.track(vec![small.clone(), at_min.clone()]);
     assert_eq!(state(rig, small.out_point), Some(UnfinishedState::TooSmall));
-    assert_eq!(state(rig, at_min.out_point), Some(UnfinishedState::Ready));
+    assert_eq!(
+        state(rig, at_min.out_point),
+        Some(UnfinishedState::Checking)
+    );
     let applies = rig.applies();
     let (refused, asked) = rig.finish(small.out_point);
     assert_eq!(

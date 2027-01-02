@@ -26,6 +26,7 @@ import { GrantSheet } from "../tools/common";
 import type { usePayAmount } from "./form";
 import type { AmountLine } from "./model";
 import { BalanceAmount } from "./PayFromBalance";
+import { PublicRecipient } from "./PublicRecipient";
 import { platformHoldText } from "../../api/platformHold";
 import { NotKept } from "../../app/KeptPage";
 import { refusedForEarlier } from "../../shielded/flow";
@@ -145,6 +146,7 @@ function SendSheet({
           <>
             <p className="sheet-text">{C.confirmText}</p>
             <ConfirmRows q={q} credits={credits} balance={balance} duffs={duffs} who={confirmed.tip && tipName(confirmed.tip)} />
+            <PublicRecipient tip={confirmed.tip} />
             <div className="sheet-actions">
               <DashButton variant="tintedGray" size="large" data-testid="platform-send-cancel" disabled={flow.running} onClick={close}>
                 {C.cancel}

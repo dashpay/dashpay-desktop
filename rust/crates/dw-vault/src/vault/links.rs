@@ -15,13 +15,15 @@
 //!   link that arrives while the vault is locked is sealed too; opening
 //!   needs the data key.
 //! - **Before a vault exists** (DASHPAY §2.9, last row; D6) a link is a
-//!   plaintext entry, owner-only. The vault seals every plaintext entry as
-//!   soon as it has a key (`create`, `unlock`, a recovery, or any stash call
-//!   on an open vault) or a valid `stash.pub` (opening the vault, any stash
-//!   call while locked), overwriting the plaintext once the sealed entry is
-//!   in place. Once a vault exists no new plaintext entry is written: a
-//!   link that finds neither the key nor a valid `stash.pub` is refused
-//!   (`Locked`, D26). Plaintext a failed seal left behind is reported as
+//!   plaintext entry, owner-only, and none is written where Windows can't
+//!   keep it that (a drive that keeps no permissions at all gets it). The
+//!   vault seals every plaintext entry as soon as it has a key (`create`,
+//!   `unlock`, a recovery, or any stash call on an open vault) or a valid
+//!   `stash.pub` (opening the vault, any stash call while locked),
+//!   overwriting the plaintext once the sealed entry is in place. Once a
+//!   vault exists no new plaintext entry is written: a link that finds
+//!   neither the key nor a valid `stash.pub` is refused (`Locked`, D26).
+//!   Plaintext a failed seal left behind is reported as
 //!   [`crate::VaultStatus::unsealed_links`] and sealed again by the next
 //!   call that can (D26).
 //! - **Swept** (D29): opening the vault, and every unlock, deletes expired
@@ -296,6 +298,15 @@ impl EntryFile {
                 .as_ref()
                 .is_none_or(|p| !p.is_empty() && p.len() <= MAX_STASHED_LINK_BYTES)
     }
+
+    /// Makes its new file at `path`: one in clear only where it stays its owner's
+    /// alone ([`dw_fs::create_new_private`]).
+    fn create_at(&self, path: &Path) -> std::io::Result<std::fs::File> {
+        match &self.plain {
+            Some(_) => dw_fs::create_new_private(path),
+            None => dw_fs::create_new_sealed(path),
+        }
+    }
 }
 
 /// `true` for an id this module issues: 32 lower-case hex characters.
@@ -565,19 +576,7 @@ fn open_old(path: &Path) -> Option<(std::fs::File, u64)> {
     Some((f, meta.len()))
 }
 
-/// A new file at `path` open for writing, 0600; fails when the name is taken.
-fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    opts.open(path)
-}
-
-/// Writes `bytes` to `tmp` (created new, 0600), syncs it and renames it to
+/// Writes `bytes` to `tmp` (made new by `create`, 0600), syncs it and renames it to
 /// `path`, then syncs the directory. With `scrub_old`, the file `path`
 /// named before is overwritten with zeros only after that (best effort,
 /// D18): a crash at any point leaves the old file or the new one in place,
@@ -587,13 +586,14 @@ fn write_replacing(
     tmp: &Path,
     path: &Path,
     bytes: &[u8],
+    create: impl FnOnce(&Path) -> std::io::Result<std::fs::File>,
     scrub_old: bool,
 ) -> Result<(), VaultError> {
     // A crash may have left plaintext under the temporary name.
     scrub(tmp);
     remove_any(tmp)?;
     {
-        let mut f = create_private(tmp)?;
+        let mut f = create(tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
     }
@@ -732,7 +732,14 @@ impl Vault {
             public: key.public.serialize().to_vec(),
         })
         .map_err(|e| VaultError::Internal(format!("stash key file: {e}")))?;
-        write_replacing(&dir, &dir.join(PUB_TMP), &dir.join(PUB_FILE), &bytes, false)
+        write_replacing(
+            &dir,
+            &dir.join(PUB_TMP),
+            &dir.join(PUB_FILE),
+            &bytes,
+            dw_fs::create_new_sealed,
+            false,
+        )
     }
 
     /// Every well-formed entry, oldest first. Expired entries and files that
@@ -822,7 +829,8 @@ impl Vault {
         let path = self.entry_path(&e.id);
         let tmp = dir.join(format!("{}.{ENTRY_TMP_EXT}", e.id));
         // A sealed entry may replace its plaintext: scrubbed once replaced.
-        write_replacing(&dir, &tmp, &path, &bytes, e.sealed.is_some())
+        let create = |tmp: &Path| e.create_at(tmp);
+        write_replacing(&dir, &tmp, &path, &bytes, create, e.sealed.is_some())
     }
 
     /// With the stash key: rewrites `stash.pub`, seals plaintext entries,
@@ -1383,7 +1391,7 @@ impl Vault {
         }
         // Whatever else takes the name (a directory, a link) is cleared.
         remove_any(&path)?;
-        create_private(&path)?.sync_all()?;
+        dw_fs::create_new_sealed(&path)?.sync_all()?;
         sync_dir(&self.links_dir())?;
         Ok(true)
     }

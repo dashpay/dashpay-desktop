@@ -8,7 +8,7 @@
 // the fee in reserve.
 
 import type { AppError } from "../api/generated/commands";
-import type { ContestStatus, CostTable, PendingTopUp, StuckTopUpFunding, TopUpOutcome, TopUpState, WithdrawAmount, Withdrawal, WithdrawOutcome } from "../api/generated/types";
+import type { ContestStatus, CostTable, PendingTopUp, PlatformPaymentTarget, StuckTopUpFunding, TopUpOutcome, TopUpState, WithdrawAmount, Withdrawal, WithdrawOutcome } from "../api/generated/types";
 import { FIXTURE_NOW } from "./wallet";
 import { classifyAddress, fundingHeld, refusesFunding } from "./send";
 import { IDENTITY, type DashPayWorld } from "./dashpay";
@@ -16,7 +16,7 @@ import type { Ctx, Handlers } from "./handlers";
 import { fundable, lockPaidBy } from "./registration";
 import type { FixtureGrant, FixtureWallet, World } from "./scenarios";
 import type { PlatformAddressRow, TopUpFromPlatformOutcome } from "../api/generated/types";
-import { nextRowAt, preCheck, type PlatformWorld } from "./pending";
+import { asQuoted, nextRowAt, preCheck, type PlatformWorld } from "./pending";
 import { isHeldOp } from "../platform/move";
 import { PLATFORM_ADDRESS_SENDS } from "../platform/mainnetOff";
 import { EXP, experimentalOverride } from "../settings/experimental";
@@ -78,6 +78,8 @@ export interface TopUpDeps {
   dashpay(w: World, walletId: string, identity?: string): DashPayWorld;
   grant(w: World, id: string, walletId: string, kinds: ["platformOp"]): FixtureGrant | null;
   useGrant(w: World, id: string): void;
+  /** Refuses `g` unless it was issued for `pays`. */
+  named(g: FixtureGrant | null, pays: PlatformPaymentTarget): void;
   costs: CostTable;
 }
 
@@ -113,7 +115,7 @@ function derivedContest(dp: DashPayWorld, identity: string, label: string): Cont
  * duffs, capped at the maximum; an explicit amount must lie in the range and leave the fee. */
 function withdrawPlan(balance: bigint, amount: WithdrawAmount): bigint {
   const R = WITHDRAW_RULES;
-  if (amount.kind === "all") {
+  if (amount.kind !== "credits") {
     const free = balance > R.fee ? balance - R.fee : 0n;
     const whole = free - (free % 1000n);
     const credits = whole < R.max ? whole : R.max;
@@ -149,7 +151,7 @@ function fromPlatformPlan(addresses: readonly PlatformAddressRow[], amount: With
   const R = FROM_PLATFORM_RULES;
   const ordered = [...addresses].sort((a, b) => (a.address < b.address ? -1 : 1)).filter((a) => BigInt(a.credits) > 0n);
   const usable = ordered.reduce((n, a) => n + BigInt(a.credits), 0n);
-  const wanted = amount.kind === "all" ? null : BigInt(amount.credits);
+  const wanted = amount.kind === "credits" ? BigInt(amount.credits) : null;
   if (wanted !== null && wanted < R.min) throw fail("credits.send_out_of_range", "below the minimum", { kind: "creditMinimum", min: String(R.min) });
   let count = 1;
   for (;;) {
@@ -324,6 +326,7 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
       // As the engine: the fee source and its claim Confirm showed, or nothing (before the grant).
       if (feeInput && (inputs[0]?.address !== feeInput.address || inputs[0]?.credits !== feeInput.credits))
         throw fail("credits.quote_changed", "the fee input changed since this top-up was quoted");
+      asQuoted(amount, String(credits), String(debit));
       preCheck(p);
       const g = d.grant(world, grant, walletId, ["platformOp"]);
       if (g?.grant.purpose.kind !== "platformOp") throw fail("platform.grant_invalid", "grant invalid");
@@ -371,16 +374,21 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
       const credits = withdrawPlan(BigInt(me.balance ?? "0"), amount);
       return { credits: String(credits), feeCredits: String(WITHDRAW_RULES.fee), expectedDuffs: withdrawPayout(credits), grant: { maxDuffs: 0, maxCredits: String(credits + WITHDRAW_RULES.fee) } };
     },
-    // The engine's order (m4 §2.8): the destination, the plan on the balance, the grant, then the
-    // broadcast. Platform's fee is the reserve here; the real one is metered and lower.
+    // The engine's order (m4 §2.8): what the grant was issued for, the destination, the plan on the
+    // balance, the grant's budget, then the broadcast. Platform's fee is the reserve here; the real one
+    // is metered and lower.
     credits_withdraw: ({ walletId, identity, to, amount, grant }, ctx) => {
       const { world } = ctx;
       const dp = d.dashpay(world, walletId, identity);
       const me = dp.identities.find((i) => i.identity === identity)!;
+      if (amount.kind === "all") throw fail("credits.quote_changed", "everything is withdrawn as its quote showed it");
+      const g = d.grant(world, grant, walletId, ["platformOp"]);
+      d.named(g, { kind: "withdrawal", identity, to, amount });
       if (classifyAddress(world.launch.network.dirName, to).kind !== "core")
         throw fail("invalid_argument", "not a Dash address of the network", { kind: "reason", reason: "not a Dash address of the network" });
       const credits = withdrawPlan(BigInt(me.balance ?? "0"), amount);
       const total = credits + WITHDRAW_RULES.fee;
+      asQuoted(amount, String(credits), String(total));
       const expectedDuffs = withdrawPayout(credits);
       const c = creditsOf(dp);
       // D24: the unconfirmed one is read back before the grant; it went through, so nothing is sent.
@@ -392,7 +400,6 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
         apply(d, ctx, walletId, dp, identity, -lost.total);
         throw fail("credits.withdrawal_landed", "the earlier withdrawal went through", { kind: "artifact", artifact: lost.doc.id });
       }
-      const g = d.grant(world, grant, walletId, ["platformOp"]);
       if (g?.grant.purpose.kind !== "platformOp") throw fail("platform.grant_invalid", "grant invalid");
       if (BigInt(g.grant.purpose.maxCredits) < total)
         throw fail("platform.grant_exceeded", "grant exceeded", { kind: "budget", purpose: "credits", needed: String(total), remaining: g.grant.purpose.maxCredits });

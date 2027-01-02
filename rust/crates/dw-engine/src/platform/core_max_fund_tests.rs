@@ -447,7 +447,7 @@ fn core_max_fund_takes_mixed_coins_only_when_included_and_never_funds_them() {
     );
     assert_eq!(both_max.left_duffs, 3_000);
     let bound = crate::fees::asset_lock_drain_fee;
-    assert_eq!(both.fee_duffs, 192 + bound(3));
+    assert_eq!(both.fee_duffs, 19_200 + bound(3));
     assert_ne!(both_max.coin_set, core_max.coin_set);
 
     let (out, g) = fund_quoted(&fx, &lib, both.grant.max_duffs, both_max.coin_set);
@@ -523,4 +523,62 @@ fn core_max_fund_quote_names_an_add_of_unknown_outcome() {
 
     unsent::synced_to(&fx, now);
     max_quote(&fx, &lib).unwrap();
+}
+
+/// A cancel while the fund waits for the wallet's coins ends it for the
+/// caller at once. Its own task goes on to the check, where it ends too: it
+/// lets go of the coins and of the CoinJoin claim, with the grant unused and
+/// nothing stored, and the next Max funds.
+#[test]
+fn a_cancelled_max_fund_lets_go_of_the_coins() {
+    use super::super::shielded::move_progress;
+    let fx = Fixture::new(0);
+    let lib = maxer(&fx, account());
+    let quote = max_quote(&fx, &lib).unwrap();
+    let coin_set = quote.max.unwrap().coin_set;
+    let (wallet, approved) = (fx.wallet, grant(&fx, quote.grant.max_duffs, 0));
+    let eventually = |what: &str, holds: &dyn Fn() -> bool| {
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        while !holds() {
+            assert!(std::time::Instant::now() < until, "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    let coins = fx.engine.block_on(fx.s.coin_fence(wallet)).unwrap();
+    let (s, fund_lib, g) = (Arc::clone(&fx.s), Arc::clone(&lib), approved.clone());
+    let call = fx.s.rt.spawn(async move {
+        let session = Arc::clone(&s);
+        let own = async {
+            (session.rt)
+                .spawn(move_progress::inherit(async move {
+                    let all = FundAmount::QuotedAll { coin_set };
+                    fund::fund(&s, wallet, &*fund_lib, all, &g).await
+                }))
+                .await
+                .unwrap()
+        };
+        let own = move_progress::limited(&session, own);
+        let done = fund::progress_outcome;
+        move_progress::report_credits(&session, wallet, Some(7), own, done).await
+    });
+    eventually("the fund claims the coins", &|| {
+        fx.s.coinjoin.claim_sweep(wallet).is_err()
+    });
+    assert!(fx.s.dashpay(wallet).cancel_move_check(7).unwrap());
+    let ended = fx.engine.block_on(call).unwrap();
+    assert_eq!(ended.unwrap_err().code(), "platform.cancelled");
+
+    drop(coins);
+    eventually("the claim is free", &|| {
+        fx.s.coinjoin.claim_sweep(wallet).is_ok()
+    });
+    eventually("the coins are free", &|| {
+        let fence = fx.engine.block_on(fx.s.try_coin_fence(wallet));
+        fence.unwrap().is_some()
+    });
+    unused(&fx, &approved);
+    nothing_stored(&fx, &lib);
+    lib.answer(Answer::Done(None));
+    max_fund(&fx, &lib, quote.grant.max_duffs).0.unwrap();
 }

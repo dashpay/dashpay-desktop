@@ -151,8 +151,9 @@
   direction: ltr;
 }
 
-/* Its sheet still slides in, or goes back after a drag (components/sheetArrival.ts): no key is where a finger expects it. */
-.sheet[data-arriving] :is(.pin-key, .amount-key) {
+/* Its sheet still slides in, or goes back after a drag (components/sheetArrival.ts): no key is where a finger expects it,
+   nor is a balance to pay from. */
+.sheet[data-arriving] :is(.pin-key, .amount-key, .pay-from-list) {
   pointer-events: none;
 }
 
@@ -190,17 +191,23 @@
 }
 
 /* An iPhone can't keep a recording out. While the screen is recorded or shared (`data-captured`, set by the
-   plugin) no press is drawn, and text that is a secret in the clear is masked. Elsewhere such text is masked
+   plugin), or always where the user chose so (`data-press-hidden`, Settings ▸ Security: a recording made on
+   another device is not known here), no press is drawn. While it is recorded, text that is a secret in the clear is masked. Elsewhere such text is masked
    until its window is kept out of captures (`is-exposed`, app/ui.ts `useClearTextGuard`). */
 .capture-mask.is-exposed,
 :root[data-captured] .capture-mask {
   -webkit-text-security: disc;
 }
 
-:root:not([data-captured]) .pin-key:active:not(:disabled) {
+:root:not([data-captured]) .pin-keys:not([data-press-hidden]) .pin-key:active:not(:disabled) {
   background: var(--pin-press-fill);
   color: var(--pin-press-ink);
   transition: none;
+}
+
+/* Nor the ring a key just tapped takes once a hardware keyboard is used. Tab still draws one. */
+:root:not([data-input="keyboard"]) .pin-keys[data-press-hidden] .pin-key:focus-visible {
+  outline: none;
 }
 
 .pin-key:disabled {

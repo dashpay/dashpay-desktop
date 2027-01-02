@@ -41,7 +41,10 @@ export const giftCards = {
     tooHigh: "The largest amount is {max}.",
     whole: "Enter a whole amount, without cents.",
   },
-  quote: "Continue to payment",
+  /** The button on a card's purchase: places the order with the seller; the payment is confirmed on the next screen. */
+  quote: "Buy",
+  /** The same button while the chosen seller {provider} (a company, such as CTX) needs the buyer's account first, and the title of the sheet it opens. */
+  signInTo: "Sign in to {provider}",
   gettingQuote: "Getting quote…",
   watchOnly: "Choose a wallet that can send DASH to buy a gift card.",
   myCards: "My gift cards",
@@ -159,9 +162,7 @@ export const giftCards = {
   discountRow: "Save {percent}",
   feeRow: "Provider fee (+{percent})",
   youPayApprox: "Estimated total",
-  bestRateSelected: "Best rate automatically selected",
   comparingRates: "Comparing provider rates…",
-  comparisonIncomplete: "Only one provider's prices loaded.",
   showAllAmounts: "Show all {count} amounts",
   countryLabel: "Country",
   bitrefillName: "Bitrefill",
@@ -184,15 +185,9 @@ export const giftCards = {
     cancelSignIn: "Cancel sign-in",
     signOut: "Sign out",
     receiptEmail: "Receipt email",
-    receiptEmailRequired: "Enter a receipt email or sign in to get a Bitrefill quote.",
     receiptEmailHint: "Bitrefill sends your receipt here.",
     signInInstead: "Sign in with Bitrefill instead",
     estimateUnavailable: "Shown in DASH at checkout",
-    buyGuest: "Or buy as guest with Bitrefill",
-    buyGuestAt: "Or buy as guest with Bitrefill ({total})",
-    buyAccount: "Or buy with Bitrefill",
-    buyAccountAt: "Or buy with Bitrefill ({total})",
-    switchBackToBest: "Switch back to best rate",
     dashUnavailable: "Dash payment is currently unavailable for this card.",
     orderNote: "Bitrefill order {id}",
     beforeFee: "Bitrefill asks for this amount before the network fee.",
@@ -213,7 +208,6 @@ export const giftCards = {
     },
     providerError: "Bitrefill could not complete this request. Try again.",
   },
-  signInToComplete: "Sign in to {provider} to complete purchase",
   signInPrompt: "Sign in once with your email to buy this gift card from {provider}.",
   closeDetail: "Close",
   backToMerchants: "Back to merchants",
@@ -240,11 +234,22 @@ export const giftCards = {
   worldwide: "Worldwide",
   paymentGoesTo: "Payment goes to {provider}",
   paymentRecipient: "Pay to",
-  preferredUnavailable: "{preferred} doesn’t sell this amount, so this quote is from {provider}.",
+  /** In the "Choose a provider" box, under the seller used instead: {preferred} is the seller (a company, such as CTX) that was chosen or would be first. One short line. */
+  preferredUnavailable: "{preferred} doesn’t sell this amount",
+  /** The same place, when that seller sells the amount but not as many cards of it in one order as the buyer chose. One short line. */
+  preferredFewer: "{preferred} doesn’t sell this many",
   moreValues: "{count} more",
   providerOffers: "Choose a provider",
   noDiscount: "No discount",
+  /** A row of the price, before an amount is chosen: what is taken off the card's value. Then `discountRow` or `feeRow` is in its place. */
+  discount: "Discount",
   joinToBuy: "Sign in for its price",
+  /** A small mark beside a seller's name in the "Choose a provider" list: buying from it needs an account, and the user isn't signed in to one. */
+  signInNeeded: "Sign-in needed",
+  /** In the "Choose a provider" list, in place of a seller's price: it has not answered yet. */
+  offerLoading: "Checking price…",
+  /** The same when it could not be read. */
+  offerFailed: "Price unavailable",
   offerNotThisAmount: "Not sold at this amount",
   offerTotal: "You pay about {total}",
   /** In place of `offerTotal` when the buyer chose several cards: what one of them costs at this seller. */

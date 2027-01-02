@@ -304,6 +304,14 @@ describe("a payment from a balance's flow", () => {
   // A payment from Shielded marks an outside spend (shielded/flow.ts): forget it after each test.
   afterEach(() => resetShielded());
 
+  it.each([QUOTE, SHIELDED_QUOTE])("asks for a grant for this very payment from $source", async (quote) => {
+    const vault = fakeVault({ encrypted: false });
+    const authorize = vi.fn(vault.api.authorize);
+    const flow = new ContactPayFlow({ ...vault.api, ...noContactReads, authorize, contactPay: vi.fn(() => Promise.reject(appError("internal"))), platformActivity: vi.fn(() => Promise.resolve([])) }, WALLET_A, "me", "bob");
+    await flow.pay(quote, null, []);
+    expect(authorize.mock.calls[0][0]).toEqual({ kind: "platformOp", ...quote.grant, to: { kind: "contact", identity: "me", contact: "bob", credits: quote.credits, source: quote.source } });
+  });
+
   it("a failure after the call was sent may have paid: unknown, never 'nothing was paid'", async () => {
     const lost = payFlow(() => Promise.reject(new Error("the connection to the engine closed")));
     await lost.pay(QUOTE, null, []);

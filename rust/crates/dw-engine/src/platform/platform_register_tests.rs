@@ -581,6 +581,318 @@ fn a_tampered_plan_signs_nothing() {
     assert!(w.net.sent.lock().unwrap().is_empty());
 }
 
+/// A row whose plan is stored, with nothing signed yet.
+fn stored_plan(w: &World) -> Row {
+    let planned = w.register_quote(FUNDING).unwrap();
+    let identity = dpp::state_transition::identity_id_from_input_addresses(&planned.inputs);
+    let mut row = w.row(1);
+    row.plan = Some(PlatformPlan {
+        inputs: (planned.inputs.iter())
+            .map(|(a, (n, c))| (bech32m(a, w.network()), *n, *c))
+            .collect(),
+        identity: identity.unwrap().to_string(Encoding::Base58),
+    });
+    row
+}
+
+/// #643: a stored plan whose nonce a done move took is not signed on reads that
+/// show it free again: refused after one more, with nothing recorded. A current
+/// read gives the plan up, as the nonce is taken and its identity absent.
+#[test]
+fn a_stored_plan_is_not_signed_on_a_read_behind_a_done_move() {
+    let (w, a) = moved_before();
+    let mut row = stored_plan(&w);
+    let part = WithdrawAmount::Credits { credits: DASH };
+    let moved = w.move_to(part, &w.to.clone(), &w.f.grant(2 * DASH));
+    assert_eq!(moved.unwrap().state, PlatformActivityState::Done);
+    let sent = w.net.sent.lock().unwrap().len();
+
+    w.net.lag(a, true);
+    let refused = w.pass(&mut row, true).unwrap_err();
+    assert_eq!(refused.code(), "platform.unavailable");
+    assert!(row.plan.is_some() && w.registers().is_empty());
+    assert_eq!(w.net.sent.lock().unwrap().len(), sent, "nothing signed");
+
+    w.net.lag(a, false);
+    let current = w.pass(&mut row, true).unwrap();
+    assert_eq!(current, RegisterOutcome::PaidFailure);
+    assert_eq!(w.net.sent.lock().unwrap().len(), sent);
+}
+
+/// A world on `network` where an identity can be paid for from Platform addresses,
+/// which mainnet asks for first.
+fn registering_on(network: crate::DashNetwork) -> World {
+    let w = World::on(network);
+    let mut on = crate::ExperimentalOverrides::default();
+    on.set(crate::ExperimentalFeature::PlatformRegistration, true);
+    w.f.s.set_experimental_overrides(on);
+    w
+}
+
+/// A plan stored at nonce 2 after a done move, and the network then at height 10
+/// with the address's nonce at 0.
+fn stored_plan_started_over(network: crate::DashNetwork) -> (World, Row) {
+    let (w, a) = moved_before_in(registering_on(network));
+    w.net.height.store(5_000, Ordering::SeqCst);
+    w.activity();
+    let row = stored_plan(&w);
+    assert_eq!(row.plan.as_ref().unwrap().inputs[0].1, 2);
+    w.net.height.store(10, Ordering::SeqCst);
+    w.net.state.lock().unwrap().get_mut(&a).unwrap().0 = 0;
+    (w, row)
+}
+
+/// A pass of `row` is refused, with its plan kept and nothing signed or recorded.
+fn keeps_its_plan(w: &World, row: &mut Row) {
+    let before = (row.plan.clone(), w.registers(), w.net.sent().len());
+    let refused = w.pass(row, true).unwrap_err();
+    assert_eq!(refused.code(), "platform.unavailable");
+    let after = (row.plan.clone(), w.registers(), w.net.sent().len());
+    assert_eq!(after, before);
+}
+
+/// #643: a stored plan is kept whatever else shows its nonce too high: a read behind
+/// on mainnet, reads that did not verify, a record of it that can't be read, and a
+/// plan this install did not make, which may have been signed elsewhere.
+#[test]
+fn only_a_plan_made_here_and_never_signed_is_given_up() {
+    use crate::DashNetwork::{Mainnet, Regtest};
+    let (w, mut row) = stored_plan_started_over(Mainnet);
+    w.activity();
+    keeps_its_plan(&w, &mut row);
+
+    let (w, mut row) = stored_plan_started_over(Regtest);
+    w.f.s
+        .trust
+        .set_mode(crate::platform::trust::TrustMode::Degraded);
+    let provenance = w.f.s.live().unwrap().provenance;
+    provenance.fallback_in_use().unwrap();
+    w.net.set_unverified(true);
+    w.activity();
+    keeps_its_plan(&w, &mut row);
+    w.net.set_unverified(false);
+    w.activity();
+    w.net.set_unverified(true);
+    keeps_its_plan(&w, &mut row);
+
+    let (w, mut row) = stored_plan_started_over(Regtest);
+    w.activity();
+    let made = row.plan.clone().unwrap();
+    row.plan.as_mut().unwrap().inputs[0].1 = 3;
+    keeps_its_plan(&w, &mut row);
+    row.plan = Some(made);
+    let identity = &row.plan.as_ref().unwrap().identity;
+    let key = format!("{MOVE_PREFIX}register-1-{identity}");
+    w.call(move |_, s, _, id| async move {
+        let scope = dw_appdb::local_scope(&id.to_string());
+        let write = s.appdb_op(move |db| db.set_setting_durable(&scope, &key, Some("{")));
+        write.await.map_err(PlatformError::from)?;
+        Ok(())
+    })
+    .unwrap();
+    keeps_its_plan(&w, &mut row);
+}
+
+/// #643: nor is one given up while the records can't be read at all.
+#[test]
+fn a_stored_plan_is_kept_while_the_records_cannot_be_read() {
+    let (w, mut row) = stored_plan_started_over(crate::DashNetwork::Regtest);
+    w.activity();
+    let plan = row.plan.clone();
+    let file = w.f.s.data_dir().join("app.sqlite");
+    let db = rusqlite::Connection::open(file).unwrap();
+    db.execute_batch("ALTER TABLE settings_kv RENAME TO hidden")
+        .unwrap();
+    let refused = w.pass(&mut row, true).unwrap_err();
+    db.execute_batch("ALTER TABLE hidden RENAME TO settings_kv")
+        .unwrap();
+    let why = matches!(
+        refused,
+        CreditsError::Platform(PlatformError::Storage { .. })
+    );
+    assert!(why, "{refused:?}");
+    assert_eq!(row.plan, plan);
+    let out = w.pass(&mut row, true).unwrap();
+    assert_eq!(out, RegisterOutcome::Replan(None));
+}
+
+/// On mainnet too a stored plan waits for a read as current as the one it was made
+/// on: refused before an approval is asked for, with nothing recorded, and signed as
+/// it is, under the same approval, at the next current read.
+#[test]
+fn a_stored_plan_waits_for_a_current_read_on_mainnet() {
+    let w = registering_on(crate::DashNetwork::Mainnet);
+    let a = w.address(0);
+    w.net.fund(a, 5 * DASH);
+    w.net.state.lock().unwrap().get_mut(&a).unwrap().0 = 3;
+    let mut row = stored_plan(&w);
+    let plan = row.plan.clone().unwrap();
+    assert_eq!(plan.inputs[0].1, 4);
+    w.net.lag(a, true);
+    let approved = row.lease.take();
+    keeps_its_plan(&w, &mut row);
+    row.lease = approved;
+    keeps_its_plan(&w, &mut row);
+
+    w.net.lag(a, false);
+    let out = w.pass(&mut row, true).unwrap();
+    assert_eq!(out, RegisterOutcome::Registered(plan.identity.clone()));
+    assert_eq!(row.plan, Some(plan));
+}
+
+/// #643: nor is a registration given up that was signed before the network started
+/// over: it goes on holding.
+#[test]
+fn a_registration_signed_before_the_network_started_over_stays() {
+    let (w, a) = moved_before();
+    w.net.height.store(5_000, Ordering::SeqCst);
+    w.activity();
+    let mut row = w.row(1);
+    w.net.then(Act::Lost);
+    w.pass(&mut row, true).unwrap();
+    let plan = row.plan.clone();
+    w.net.height.store(10, Ordering::SeqCst);
+    w.net.state.lock().unwrap().get_mut(&a).unwrap().0 = 0;
+    w.activity();
+    let out = w.pass(&mut row, false).unwrap();
+    assert!(!matches!(out, RegisterOutcome::Replan(_)), "{out:?}");
+    assert_eq!(row.plan, plan);
+    assert!(w.registers()[0].can_land);
+}
+
+/// #643: a stored plan of a test network that was started over doesn't hold its
+/// registration for good: refused while the old chain's moves still count, it is
+/// dropped once they don't, unsigned. The next pass registers on a new one, for no
+/// more than was approved.
+#[test]
+fn a_stored_plan_of_a_network_started_over_is_made_again() {
+    let (w, mut row) = stored_plan_started_over(crate::DashNetwork::Regtest);
+    let old = row.plan.clone().unwrap();
+    let sent = w.net.sent.lock().unwrap().len();
+
+    let refused = w.pass(&mut row, true).unwrap_err();
+    assert_eq!(refused.code(), "platform.unavailable");
+    w.activity();
+    assert_eq!(
+        w.pass(&mut row, true).unwrap(),
+        RegisterOutcome::Replan(None)
+    );
+    assert!(w.registers().is_empty());
+    row.reserve -= 1;
+    let dearer = w.pass(&mut row, true).unwrap_err();
+    assert_eq!(dearer, CreditsError::QuoteChanged, "asked for again");
+    assert!(row.plan.is_none());
+    assert_eq!(w.net.sent.lock().unwrap().len(), sent, "nothing signed");
+    row.reserve += 1;
+
+    let out = w.pass(&mut row, true).unwrap();
+    let new = row.plan.clone().unwrap();
+    assert_eq!(new.inputs[0].1, 1, "its first nonce");
+    assert_ne!(new.identity, old.identity);
+    assert_eq!(out, RegisterOutcome::Registered(new.identity));
+}
+
+/// #643: the registration made again executes and its answer is lost: what the old
+/// chain's move did with the same nonce says nothing of it.
+#[test]
+fn a_registration_after_a_restart_is_not_taken_for_an_old_move() {
+    let (w, mut row) = stored_plan_started_over(crate::DashNetwork::Regtest);
+    w.activity();
+    let again = w.pass(&mut row, true).unwrap();
+    assert_eq!(again, RegisterOutcome::Replan(None));
+    w.net.then(Act::ExecutesUnanswered);
+    let first = w.pass(&mut row, true).unwrap();
+    let identity = row.plan.clone().unwrap().identity;
+    let out = match first {
+        RegisterOutcome::Unknown => w.pass(&mut row, true).unwrap(),
+        first => first,
+    };
+    assert_eq!(out, RegisterOutcome::Registered(identity));
+}
+
+/// #643: a plan of two addresses is made again too while only the one that shows
+/// the restart is funded again.
+#[test]
+fn a_plan_with_an_address_the_new_network_does_not_know_is_made_again() {
+    let (w, mut row) = stored_plan_started_over(crate::DashNetwork::Regtest);
+    let b = bech32m(&w.address(1), w.network());
+    let plan = row.plan.as_mut().unwrap();
+    plan.inputs[0].2 -= 1;
+    plan.inputs.push((b, 1, 1));
+    let before = w.pass(&mut row, true);
+    assert_ne!(before.ok(), Some(RegisterOutcome::Replan(None)));
+    w.activity();
+    assert_eq!(
+        w.pass(&mut row, true).unwrap(),
+        RegisterOutcome::Replan(None)
+    );
+    assert!(w.registers().is_empty());
+}
+
+/// A payout of two inputs that executed unseen, the nonce of its first, `a`,
+/// one behind: the next read settles the payout by its document, and shows the
+/// nonce it used on `a` free.
+fn a_payout_read_behind(w: &World, a: PlatformAddress) {
+    let b = w.address(1);
+    w.net.fund(b, 2 * DASH);
+    w.net.then(Act::Lost);
+    let most = WithdrawAmount::Credits { credits: 10 * DASH };
+    w.move_to(most, &w.to.clone(), &w.f.grant(12 * DASH))
+        .unwrap();
+    let mut payout = w.moves().into_iter().find(MoveRecord::holds).unwrap();
+    assert_eq!(payout.inputs.len(), 2);
+    payout.kind = MoveKind::ToContact;
+    w.store(&[payout]);
+    assert!(w.net.execute_sent(w.net.sent().len() - 1));
+    w.net.fund(a, 5 * DASH);
+    w.net.lag(a, true);
+}
+
+/// A payout its document settles in the same pass as a registration plans: on
+/// a read that shows one of its nonces free again, nothing is planned, recorded
+/// or signed, neither anew nor by a stored plan. A current read goes on. Mutant:
+/// look for done moves before the pass settles them.
+#[test]
+fn a_registration_beside_a_payout_settled_by_the_same_read_waits_for_a_current_one() {
+    for stored in [false, true] {
+        let (w, a) = moved_before();
+        let mut row = w.row(1);
+        if stored {
+            let planned = w.register_quote(FUNDING).unwrap();
+            assert_eq!(planned.inputs.keys().collect::<Vec<_>>(), [&a]);
+            let identity = dpp::state_transition::identity_id_from_input_addresses(&planned.inputs);
+            row.plan = Some(PlatformPlan {
+                inputs: (planned.inputs.iter())
+                    .map(|(a, (n, c))| (bech32m(a, w.network()), *n, *c))
+                    .collect(),
+                identity: identity.unwrap().to_string(Encoding::Base58),
+            });
+        }
+        a_payout_read_behind(&w, a);
+        let sent = w.net.sent().len();
+
+        let refused = w.pass(&mut row, true).unwrap_err();
+        assert_eq!(refused.code(), "platform.unavailable", "stored: {stored}");
+        assert!(
+            !w.moves().iter().any(MoveRecord::holds),
+            "the payout is done"
+        );
+        assert_eq!(row.plan.is_some(), stored, "no plan written");
+        assert!(w.registers().is_empty());
+        assert_eq!(w.net.sent().len(), sent, "nothing signed");
+
+        w.net.lag(a, false);
+        let current = w.pass(&mut row, true).unwrap();
+        if stored {
+            assert_eq!(current, RegisterOutcome::PaidFailure);
+            assert_eq!(w.net.sent().len(), sent);
+        } else {
+            let plan = row.plan.clone().unwrap();
+            assert_eq!(current, RegisterOutcome::Registered(plan.identity));
+        }
+    }
+}
+
 /// F10, F22: beside a held create, "Move to Dash wallet" signs exactly its
 /// inputs at its nonces; its document present says the exit won and the
 /// row goes back to Confirm. Absent, with the nonces taken and no identity,

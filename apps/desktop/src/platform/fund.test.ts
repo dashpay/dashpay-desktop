@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PendingPlatformFund, PlatformFundOutcome, FundAmount } from "../api/generated/types";
 import { appError, WALLET_A } from "../onboarding/testWorld";
 import { fakeVault } from "../tools/testApi";
-import { endedBeforeApply, finishAfter, fundCanChange, fundErrorText, fundFor, fundRowView, PlatformFundFlow, resetPlatformFunds } from "./fund";
+import { endedBeforeApply, finishAfter, fundCanChange, fundMoved, fundErrorText, fundFor, fundRowView, PlatformFundFlow, resetPlatformFunds } from "./fund";
 import { onMoveSettled } from "./move";
 
 const duffsOf = (a: FundAmount) => (a.kind === "duffs" ? a.duffs : 0);
@@ -320,6 +320,11 @@ describe("the Add from Dash wallet error texts", () => {
       expect(endedBeforeApply(code, null)).toContain("isn't added yet");
     }
     expect(endedBeforeApply("platform.unavailable", "0.5 tDASH")).toBeNull();
+  });
+
+  it("takes a review back to the form for a changed balance, never for what only a smaller amount helps", () => {
+    for (const code of ["credits.funding_insufficient", "platform.grant_exceeded", "credits.coins_changed"] as const) expect(fundMoved(appError(code))).toBe(true);
+    for (const code of ["credits.below_minimum", "credits.too_many_inputs", "credits.coins_locked"] as const) expect(fundMoved(appError(code))).toBe(false);
   });
 
   it("offers Back for amount-related refusals only", () => {

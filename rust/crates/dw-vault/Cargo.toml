@@ -69,6 +69,7 @@ dpp = { workspace = true }
 [dev-dependencies]
 # The integration tests in tests/ use Argon2id parameters below the floor.
 dw-vault = { path = ".", features = ["insecure-test-kdf"] }
+dw-fs = { workspace = true, features = ["fault-inject"] }
 dw-testutil = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true }

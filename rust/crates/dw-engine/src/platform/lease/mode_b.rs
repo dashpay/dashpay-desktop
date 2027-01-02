@@ -985,11 +985,15 @@ pub enum StuckFundingRefusal {
     /// A transaction spending coins of the funding accounts is not
     /// ChainLocked yet (an earlier self-spend or a payment): a lock that
     /// conflicts only with it could still confirm over a self-spend of the
-    /// other coins. Wait for its ChainLock, or abandon it in Activity. The
+    /// other coins. Wait for its ChainLock. The
     /// step's own lock, while only in the mempool, is not this refusal on
     /// Resolve: Resolve abandons it itself (`LockAbandoned`).
     #[error("transaction {0} spends the wallet's coins and is not ChainLocked yet")]
     SpendUnsettled(Txid),
+    /// [`Self::SpendUnsettled`] of a transaction that is in no block and not
+    /// InstantSend-locked, and whose Abandon Activity offers.
+    #[error("transaction {0} spends the wallet's coins and is not confirmed yet")]
+    SpendAbandonable(Txid),
     #[error("the move's own asset lock {0} is mined and not ChainLocked yet")]
     OwnLockUnfinalized(Txid),
     /// The preview's refusal while only the step's own lock is in the way,
@@ -1050,9 +1054,10 @@ impl StuckFundingRefusal {
             Self::NoMarker => "no_marker",
             Self::CallRunning => "call_running",
             Self::JournalUnavailable => "journal_unavailable",
-            Self::SpendUnsettled(_) | Self::OwnLockUnfinalized(_) | Self::OwnLockUnconfirmed(_) => {
-                "spend_unsettled"
-            }
+            Self::SpendUnsettled(_)
+            | Self::SpendAbandonable(_)
+            | Self::OwnLockUnfinalized(_)
+            | Self::OwnLockUnconfirmed(_) => "spend_unsettled",
             Self::LockInputsSpent(_) => "lock_inputs_spent",
             Self::LockCoinsUncounted(_) => "lock_coins_uncounted",
             Self::LockAbandoned(_) => "lock_abandoned",
@@ -1071,6 +1076,7 @@ impl StuckFundingRefusal {
             Self::RowsUnknown
                 | Self::CallRunning
                 | Self::SpendUnsettled(_)
+                | Self::SpendAbandonable(_)
                 | Self::OwnLockUnfinalized(_)
                 | Self::OwnLockUnconfirmed(_)
                 | Self::LockAbandoned(_)

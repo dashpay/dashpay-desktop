@@ -660,11 +660,21 @@ pub(crate) trait LockKind: Send + Sync {
     /// Platform's proved state of the restored lock at `outpoint`, read
     /// with no lease and no signature, and what the kind keeps of it: a
     /// used-up lock as [`Mark::Used`] (it leaves the lists), a remainder as
-    /// [`Mark::Remaining`]. The background check's read
-    /// ([`super::unfinished_auto`]); [`SpentRead::Unread`] (nothing kept) by
-    /// default.
-    fn check(&self, _outpoint: OutPoint) -> impl Future<Output = SpentRead> + Send {
+    /// [`Mark::Remaining`]. The finish paths' read, called under
+    /// [`Self::wallet_lock`], which [`Self::keep`] needs; the background
+    /// check ([`super::unfinished_auto`]) calls the two apart, the read with
+    /// no lock. [`SpentRead::Unread`] (nothing kept) by default.
+    fn check(&self, outpoint: OutPoint) -> impl Future<Output = SpentRead> + Send {
+        async move { self.keep(outpoint, self.read(outpoint).await).await }
+    }
+    /// The read of [`Self::check`], which keeps nothing and so needs no lock.
+    fn read(&self, _outpoint: OutPoint) -> impl Future<Output = SpentRead> + Send {
         std::future::ready(SpentRead::Unread)
+    }
+    /// What [`Self::check`] keeps of `read`, under the kind's wallet lock;
+    /// what the kind takes it for.
+    fn keep(&self, _outpoint: OutPoint, read: SpentRead) -> impl Future<Output = SpentRead> + Send {
+        std::future::ready(read)
     }
     /// The restored locks Platform's proved state showed unused in this
     /// session, recently ([`super::unfinished_auto::KindChecks::unspent`]):
@@ -880,14 +890,13 @@ pub(crate) fn classify(kind: LockKindId, lock: &KindLock, ev: &Evidence) -> Opti
         UnfinishedState::Checking
     } else if ev.minimum.is_some_and(|min| min.refuses(lock)) {
         UnfinishedState::TooSmall
-    } else if (info.status == LockStatus::RecoveredFromChain || !proved)
-        && !ev.unspent.contains(&info.outpoint)
-    {
-        // A restore's lock read back from the chain, with its proof or
-        // without one (seen before its ChainLock, #1717): Platform may
-        // already have taken it, and nothing the wallet read since says
-        // whether it did. One a proved read showed unused is Ready; one
-        // with no proof yet waits for it when finished ([`proofless`]).
+    } else if origin == LockOrigin::Restored && !ev.unspent.contains(&info.outpoint) {
+        // A lock another device (or an earlier install) made, whatever its
+        // row's status and proof: read back from the chain, or seen live with
+        // its InstantSend lock. Platform may already have taken it, and
+        // nothing the wallet read since says whether it did. One a recent
+        // proved read showed unused is Ready; one with no proof yet waits
+        // for it when finished ([`proofless`]).
         UnfinishedState::Checking
     } else {
         UnfinishedState::Ready

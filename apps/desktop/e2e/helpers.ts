@@ -307,15 +307,19 @@ async function pickFrom(page: Page, row: string, option: string) {
 }
 
 /** The main wallet's CoinJoin account holds one coin of `duffs` and nothing else, as the collateral mixing leaves. */
-export async function oneCoinJoinCoin(page: Page, duffs: number) {
-  await page.evaluate((duffs) => {
+export const oneCoinJoinCoin = (page: Page, duffs: number) => coinJoinCoins(page, duffs, 1);
+
+/** Everything in CoinJoin is `count` coins of `duffs`. */
+export async function coinJoinCoins(page: Page, duffs: number, count: number) {
+  await page.evaluate(([duffs, count]) => {
     const f = window.__dwFixture!;
     const w = f.world.wallets[0];
     const mixed = w.coins.filter((c) => c.coinjoinRounds !== null);
-    w.coins = [...w.coins.filter((c) => c.coinjoinRounds === null), { ...mixed[0], amount: duffs, coinjoinDenominated: false, coinjoinRounds: 0 }];
+    const coins = Array.from({ length: count }, (_, i) => ({ ...mixed[0], outpoint: { ...mixed[0].outpoint, vout: mixed[0].outpoint.vout + i }, amount: duffs, coinjoinDenominated: false, coinjoinRounds: 0 }));
+    w.coins = [...w.coins.filter((c) => c.coinjoinRounds === null), ...coins];
     f.emit({ kind: "balances", walletId: w.summary.walletId, network: f.world.launch.network.dirName, balances: w.summary.balances! });
     f.emit({ kind: "coinJoin", walletId: w.summary.walletId, network: f.world.launch.network.dirName });
-  }, duffs);
+  }, [duffs, count] as const);
 }
 
 /** Home's Transfer shortcut, choosing the requested source and destination pools. */

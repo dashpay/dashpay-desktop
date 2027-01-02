@@ -71,12 +71,12 @@ impl World {
     }
 
     /// The quote's move, as the host confirms it: to its `to`, the exit of
-    /// its `exit_of` at its planned withdrawal, a move of no record `All`.
+    /// its `exit_of` at its planned withdrawal, a move of no record everything it showed.
     fn exit(&self, q: &MoveToCoreQuote, grant: &str) -> Result<MoveToCoreOutcome, CreditsError> {
         let (to, exit_of, grant) = (q.to.clone(), q.exit_of.clone(), grant.to_owned());
         let amount = match exit_of {
             Some(_) => credits(q.credits - q.fee_credits),
-            None => WithdrawAmount::All,
+            None => all_of(q.withdrawal_credits, q.grant),
         };
         self.call(move |net, s, w, id| async move {
             let to = (to.as_str(), crate::platform::MovePurpose::Own);
@@ -1751,4 +1751,35 @@ fn a_top_up_goes_through_where_no_p2pkh_address_is_credited() {
     let out = w.top_up(credits(DASH)).unwrap();
     assert_eq!(out.state, PlatformActivityState::Done);
     assert_eq!(w.net.topped_up.load(Ordering::SeqCst), DASH);
+}
+
+/// Everything to an identity, with the quote's input 0 as the host passes it.
+#[test]
+fn everything_topped_up_is_what_was_approved_or_nothing() {
+    everything_as_approved(
+        World::new,
+        |w| {
+            let q = w.top_up_quote(&me(), WithdrawAmount::All).unwrap();
+            let (cap, amount) = (q.grant.max_credits, all_of(q.credits, q.grant));
+            let sign = move |w: &World, grant: &str| w.confirm_top_up(&q, amount, grant).map(drop);
+            (cap, Box::new(sign))
+        },
+        true,
+    );
+}
+
+/// #643: a top-up is quoted on one read more when the first is behind a done
+/// move, and on none when both are.
+#[test]
+fn the_top_up_quote_refuses_a_second_read_behind_a_done_move() {
+    let (w, a) = moved_before();
+    w.net.lag(a, true);
+    assert_eq!(
+        w.top_up_quote(&me(), WithdrawAmount::All)
+            .unwrap_err()
+            .code(),
+        "platform.unavailable"
+    );
+    (w.net.after_reads.lock().unwrap()).push_back(Box::new(move |net| net.lag(a, false)));
+    w.top_up_quote(&me(), WithdrawAmount::All).unwrap();
 }

@@ -34,6 +34,8 @@ export const transfer = {
   includeMixed: "Include mixed coins",
   includeMixedNote: "Mixed coins move first, in their own step. Spending them can link them to this wallet, so they lose some privacy.",
   includeMixedMaxOnly: "Mixed coins move in full: use Max, or enter no more than {amount}.",
+  /** A Max that includes mixed coins takes none of them: their move would cost as much as it brings. */
+  mixedStay: "Your mixed coins stay in CoinJoin: they're worth too little to pay for their move.",
   maxMixed: "Continue moves the {amount} of mixed coins first, in their own step. Then use Max again for the rest.",
   amountIn: "Amount ({unit})",
   max: "Max",
@@ -216,6 +218,20 @@ export const transfer = {
   heldCore: "Your Dash is locked or held for another payment.",
   confirmingCore: "Your Dash is still confirming. You can move it in a moment.",
   loading: "Reading your balances…",
+  /** Under From's figure while that balance is read again: the figure is the last one read on this device. */
+  updating: "Still updating",
+  /** In the same place for a balance that was never read on this device: it has no figure yet. */
+  stillReading: "Still loading",
+  /** In the same place once reading it failed: it is read again every few seconds. */
+  readFailed: "Couldn't load. Trying again.",
+  /** In the fee line, once a newer balance or fee no longer fits what was reviewed or approved. Nothing was sent. */
+  changed: "Your balance or the fee changed. Nothing was sent. Check the amount, then continue.",
+  /** The same for a withdrawal of the whole Platform balance, which has no amount to change. */
+  changedWhole: "Your balance or the fee changed. Nothing was sent. Check the new figures, then continue.",
+  /** On the review, when the last check before signing got no answer in time. */
+  checkLate: "The last check took too long, so nothing was sent. Try again.",
+  /** In Cancel's place while the transfer runs: it was pressed after the wallet had already approved the transfer. */
+  cancelTooLate: "Too late to cancel. The transfer is already under way.",
   /** `what` is a route's name (`routeNames`). */
   running: "Running: {what}.",
   show: "Show",

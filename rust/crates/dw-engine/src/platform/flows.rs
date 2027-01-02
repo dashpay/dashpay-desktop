@@ -356,9 +356,16 @@ impl NetworkSession {
                 return Err(PlatformError::GrantInvalid);
             }
             (FlowKind::AcceptAndPay, None | Some(PaymentSource::Core)) => {}
-            (FlowKind::ContactPayFromBalance, Some(PaymentSource::Shielded)) => {}
-            (FlowKind::ContactPayFromBalance, Some(PaymentSource::Platform))
-                if super::contact_payout::refuse_on_mainnet(self).is_ok() => {}
+            (FlowKind::ContactPayFromBalance, Some(source))
+                if source == PaymentSource::Shielded
+                    || (source == PaymentSource::Platform
+                        && super::contact_payout::refuse_on_mainnet(self).is_ok()) =>
+            {
+                self.check_funds_gate(wallet_id, flow)?;
+                if !(self.platform.grant_terms).all_pay_from(wallet_id, source, &grants) {
+                    return Err(PlatformError::GrantInvalid);
+                }
+            }
             (FlowKind::AcceptAndPay | FlowKind::ContactPayFromBalance, Some(source)) => {
                 return Err(payout_source(source));
             }
@@ -366,6 +373,10 @@ impl NetworkSession {
                 return Err(PlatformError::InvalidArgument {
                     detail: "the payment source does not fit the flow".into(),
                 });
+            }
+            // Only the flow that makes its payment takes it.
+            _ if self.platform.grant_terms.any_named(&grants) => {
+                return Err(PlatformError::GrantInvalid);
             }
             _ => {}
         }
@@ -380,6 +391,7 @@ impl NetworkSession {
         // Dropping the owning handle ends it.
         self.require_wallet(&wallet_id).map_err(engine)?;
         let id = lease.id_string();
+        self.platform.grant_terms.carry(&grants, &id);
         // The session owns it until `end_flow`; owners of leases that ended
         // otherwise go now. A lease a lock revoked keeps its owner, so the
         // host can still read the cause, until the reaper ends it an idle

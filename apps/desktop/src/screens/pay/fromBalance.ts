@@ -426,7 +426,8 @@ export class ContactPayFlow extends Model {
       // would pass for this one's. Without that read nothing is sent from Shielded; from Platform the rows' times tell.
       if (shielded) known = new Set((await this.shieldedPayouts()).map((i) => i.reference));
       const listed = shielded ? null : this.platformRows();
-      const grant = { kind: "platformOp" as const, maxDuffs: quote.grant.maxDuffs, maxCredits: quote.grant.maxCredits };
+      const to = { kind: "contact" as const, identity: this.identity, contact: this.contact, credits: quote.credits, source: quote.source };
+      const grant = { kind: "platformOp" as const, maxDuffs: quote.grant.maxDuffs, maxCredits: quote.grant.maxCredits, to };
       const got = await this.grants.withGrant(grant, this.walletId, async (g: AuthGrant) => {
         this.step = "running";
         this.changed();

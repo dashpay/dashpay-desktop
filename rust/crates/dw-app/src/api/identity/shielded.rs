@@ -585,6 +585,8 @@ pub enum ShieldRepairBlockedReason {
     NotReady,
     /// A spend of the wallet's coins is not ChainLocked yet.
     SpendUnsettled,
+    /// The same of one that is in no block, and whose Abandon Activity offers.
+    SpendAbandonable,
     OwnLockUnfinalized,
     /// The move's own payment is recorded and in no block yet: Repair's
     /// resolve stops it, with nothing paid, and its coins come back.
@@ -621,6 +623,7 @@ impl From<&dw_engine::EngineError> for ShieldRepairBlocked {
                 R::RowsUnknown | R::CallRunning | R::JournalUnavailable => B::NotReady,
                 R::LockAbandoned(_) => B::CoinsChecked,
                 R::SpendUnsettled(_) => B::SpendUnsettled,
+                R::SpendAbandonable(_) => B::SpendAbandonable,
                 R::OwnLockUnfinalized(_) => B::OwnLockUnfinalized,
                 R::OwnLockUnconfirmed(_) => B::OwnLockUnconfirmed,
                 R::LockInputsSpent(_) | R::MissesSignedLock(_) => B::LockInputsSpent,
@@ -1447,12 +1450,27 @@ mod tests {
             Some(MovePurposeName::Payment),
             Some(MovePurposeName::Own),
         ] {
-            let what = MovePurposeName::what(said, Some(order()));
+            let what = MovePurposeName::what(said, Some(order()), None).unwrap();
             assert_eq!(what, engine::MoveFor::Purchase(order().into()));
         }
-        let own = MovePurposeName::what(Some(MovePurposeName::Own), None);
-        assert_eq!(own, engine::MoveFor::Own);
-        assert_eq!(MovePurposeName::what(None, None), engine::MoveFor::Payment);
+        let reviewed = ReviewedMove {
+            total_credits: 3,
+            expected_duffs: Some(2),
+            transitions: 1,
+        };
+        let own = |reviewed| MovePurposeName::what(Some(MovePurposeName::Own), None, reviewed);
+        assert_eq!(
+            own(Some(reviewed)).unwrap(),
+            engine::MoveFor::Own(reviewed.into())
+        );
+        assert_eq!(
+            serde_json::to_value(own(None).unwrap_err()).unwrap()["code"],
+            "invalid_argument"
+        );
+        for reviewed in [None, Some(reviewed)] {
+            let payment = MovePurposeName::what(None, None, reviewed).unwrap();
+            assert_eq!(payment, engine::MoveFor::Payment);
+        }
     }
 
     #[test]
@@ -1611,12 +1629,51 @@ impl MovePurposeName {
         }
     }
 
-    /// As [`Self::of`]; a purchase wins over what was said.
-    pub(super) fn what(said: Option<Self>, purchase: Option<PurchaseIntent>) -> engine::MoveFor {
-        match (purchase, Self::of(said)) {
-            (Some(order), _) => engine::MoveFor::Purchase(order.into()),
-            (None, engine::MovePurpose::Payment) => engine::MoveFor::Payment,
-            (None, engine::MovePurpose::Own) => engine::MoveFor::Own,
+    /// As [`Self::of`]; a purchase wins over what was said. `reviewed` is the
+    /// user's own move's, which is refused without it.
+    pub(super) fn what(
+        said: Option<Self>,
+        purchase: Option<PurchaseIntent>,
+        reviewed: Option<ReviewedMove>,
+    ) -> Result<engine::MoveFor, AppError> {
+        match (purchase, Self::of(said), reviewed) {
+            (Some(order), ..) => Ok(engine::MoveFor::Purchase(order.into())),
+            (None, engine::MovePurpose::Payment, _) => Ok(engine::MoveFor::Payment),
+            (None, engine::MovePurpose::Own, Some(reviewed)) => {
+                Ok(engine::MoveFor::Own(reviewed.into()))
+            }
+            (None, engine::MovePurpose::Own, None) => Err(AppError::new(
+                EngineCode::InvalidArgument,
+                "an own move needs what its review showed",
+            )),
+        }
+    }
+}
+
+/// What the review of the user's own move out of Shielded showed: the quote's
+/// `totalCredits`, `expectedDuffs` and `transitions`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewedMove {
+    #[ts(type = "string")]
+    #[serde(with = "crate::dto::credits")]
+    pub total_credits: u64,
+    #[ts(type = "number | null")]
+    pub expected_duffs: Option<u64>,
+    pub transitions: u32,
+}
+
+impl From<ReviewedMove> for engine::ReviewedMove {
+    fn from(r: ReviewedMove) -> Self {
+        let ReviewedMove {
+            total_credits,
+            expected_duffs,
+            transitions,
+        } = r;
+        Self {
+            total_credits,
+            expected_duffs,
+            transitions,
         }
     }
 }

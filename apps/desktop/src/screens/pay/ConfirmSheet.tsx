@@ -50,6 +50,7 @@ import { Avatar } from "../contacts/Avatar";
 import { useActionToast } from "../contacts/afterAction";
 import { targetTitle } from "./CoinControl";
 import { KeepsRoom, reviewStands, type ReviewedPayee } from "./payeeName";
+import { PublicRecipient } from "./PublicRecipient";
 import { AcceptFailed, acceptFailedText, acceptUnderLease, acceptedText, reviewNames } from "./contact";
 import { syncRefusalText } from "./paymentSync";
 import { usePaymentSyncHold } from "./usePaymentSyncHold";
@@ -319,6 +320,12 @@ export function ConfirmSheet({
   // The fee against what the payee gets (after a subtract-fee share; the change is not in it).
   const feeWarn = payFeeWarning(estimate.fee, estimate.totalSent);
   const mixed = mixedSendNotes(coins.coins, estimate, feeWarn !== null);
+  const FeeWarning = compact ? "span" : "p";
+  const feeWarning = feeWarn && (
+    <FeeWarning className="fee-warning" role="alert" data-testid="pay-confirm-fee-warning">
+      {feeWarningText(feeWarn)}
+    </FeeWarning>
+  );
   const toast = useActionToast(walletId);
   const direct = useMemo(() => draft.direct?.(estimate) ?? null, [draft, estimate]);
   const normal = coins.coins !== "mixed" && direct === null;
@@ -1239,6 +1246,7 @@ export function ConfirmSheet({
           ) : tip ? (
             <DetailRow label={t("pay.confirm.payTo")} testId="pay-confirm-user">
               <span className="confirm-label verbatim">{tipName(tip)}</span>
+              <PublicRecipient tip={tip} inRow />
             </DetailRow>
           ) : wallet ? (
             <DetailRow label={t("pay.confirm.payTo")} testId="pay-confirm-wallet">
@@ -1270,6 +1278,8 @@ export function ConfirmSheet({
           <DetailRow label={t("pay.confirm.networkFee")} testId="pay-confirm-fee">
             <AmountText text={shown.exact(estimate.fee)} unitName={unit} glyph={false} />
             {value(estimate.fee, "pay-confirm-fee-fiat")}
+            {/* On a phone the PIN pad covers what follows the list, so it is said where the fee is. */}
+            {compact && feeWarning}
           </DetailRow>
           {feeShown && feeRow}
           {usingShown && usingRow}
@@ -1295,11 +1305,7 @@ export function ConfirmSheet({
             {t("pay.request.expired")}
           </p>
         )}
-        {feeWarn && (
-          <p className="fee-warning" role="alert" data-testid="pay-confirm-fee-warning">
-            {feeWarningText(feeWarn)}
-          </p>
-        )}
+        {!compact && feeWarning}
         {/* Known when the review opens: said before the user authorises it, as the result says after. */}
         {estimate.waitsForIncoming && (
           <p className="fee-warning" data-testid="pay-confirm-waits">

@@ -295,6 +295,16 @@ fn transfer_to_a_foreign_address_is_refused() {
         w.transfer_to(&w.own(), ask, &small).unwrap_err().code(),
         "platform.grant_exceeded"
     );
+    // One issued for a withdrawal to someone else moves nothing here.
+    let named = w.f.grant(2 * DASH);
+    let payment =
+        crate::platform::PlatformPayment::withdrawal(&me(), core.address.as_str(), ask).unwrap();
+    w.f.s.bind_platform_grant(w.f.wallet, &named, payment);
+    assert_eq!(
+        w.transfer_to(&w.own(), ask, &named).unwrap_err().code(),
+        "platform.grant_invalid"
+    );
+    assert!(w.f.unused(&named));
     assert!(w.f.unused(&grant) && w.f.unused(&small));
     assert!(w.net.sent().is_empty());
 }
@@ -693,4 +703,31 @@ fn a_transfer_to_the_platform_addresses_is_off_on_mainnet() {
     t.net.answer(Answer::Applied { fee: TRANSFER_FEE });
     t.send(DASH).unwrap();
     assert_eq!(t.executed(), 1);
+}
+
+/// Everything moved to the wallet's own Platform address is signed as its quote showed it: unchanged it goes, and
+/// with more or less on the identity it is `credits.quote_changed`, nothing
+/// signed and the grant unused.
+#[test]
+fn everything_transferred_is_what_was_approved_or_nothing() {
+    for change in [0i64, 1, -1] {
+        let w = World::new(3 * DASH);
+        let q = w.transfer_quote(WithdrawAmount::All).unwrap();
+        let amount = WithdrawAmount::QuotedAll {
+            credits: q.credits,
+            max_credits: q.grant.max_credits,
+        };
+        w.net.answer(Answer::Applied { fee: q.fee_credits });
+        let now = (3 * DASH).saturating_add_signed(change * DASH as i64);
+        *w.net.balance.lock().unwrap() = Some(now);
+        let grant = w.f.grant(q.grant.max_credits);
+        let signed = w.transfer_to(&q.to, amount, &grant);
+        if change == 0 {
+            assert_eq!(signed.unwrap().credits, q.credits);
+            continue;
+        }
+        assert_eq!(signed.unwrap_err().code(), "credits.quote_changed");
+        assert!(w.f.unused(&grant), "nothing redeemed");
+        assert!(w.executed() == 0, "nothing signed");
+    }
 }

@@ -25,7 +25,7 @@ const { "search-waits-add-contact": _, ...PHONE_WAIT_STATES } = WAIT_STATES;
 // size too. DW_LANG_SHOTS=<dir> also writes <dir>/{phone,narrow}/<state>/<project>-<lang>.png.
 
 /** Repair with an "Add from Dash wallet" whose own payment is recorded and in no block, or stopped. */
-const stuckAdd = (name: string, state: "recorded" | "stopped" | "uncounted", then?: (p: Page) => Promise<void>): Case => ({
+const stuckAdd = (name: string, state: "recorded" | "stopped" | "uncounted" | "abandonable", then?: (p: Page) => Promise<void>): Case => ({
   name,
   scenario: "coinjoin-move",
   open: async (p) => {
@@ -86,6 +86,7 @@ const SHEETS: Case[] = [
   stuckAdd("stop-payment", "recorded", async (p) => void (await p.getByTestId("repair-resolve-paddr/0/funding").tap(), await p.getByTestId("repair-confirm").waitFor())),
   stuckAdd("repair-payment-stopped", "stopped"),
   stuckAdd("repair-coins-uncounted", "uncounted"),
+  stuckAdd("repair-spend-abandonable", "abandonable"),
   paySync("checking"),
   paySync("stopped"),
   paySync("rescanInterrupted"),

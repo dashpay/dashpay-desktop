@@ -109,7 +109,7 @@ const CONTRACT_GROUP_INFO_FRAMING_BYTES: usize = 128;
 /// smaller transitions; a single key above this bound is refused, never clamped.
 pub(crate) const DISCONNECT_FEE_BOUND: u64 = 100_000_000;
 /// Maximum retries to obtain an identity read at proved height >= nonce read height.
-const CONSISTENT_READ_RETRIES: usize = 3;
+pub(super) const CONSISTENT_READ_RETRIES: usize = 3;
 
 /// The concrete bound-root lookup Drive meters when disabling one key
 /// (`disable_identity_keys_operations_v1` -> `new_from_single_key` +
@@ -1370,7 +1370,7 @@ async fn earlier_approval(
 /// An update error that proves nothing was sent. Any other, the library's
 /// flattened broadcast failures included, may follow an accepted update,
 /// so its keys may still land.
-fn refused_unsent(e: &PlatformError) -> bool {
+pub(super) fn refused_unsent(e: &PlatformError) -> bool {
     matches!(
         e,
         PlatformError::SignerUnavailable
@@ -1980,7 +1980,7 @@ pub(crate) async fn clear_spent_conflict_nonces(
     }
 }
 
-async fn put_record(
+pub(super) async fn put_record(
     session: &NetworkSession,
     wallet: WalletId,
     record: ConnectRecord,

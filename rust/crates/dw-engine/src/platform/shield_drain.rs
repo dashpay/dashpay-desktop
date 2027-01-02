@@ -91,22 +91,23 @@ pub(super) fn plan_of(
     if coins.is_empty() {
         return Err(ShieldedError::NothingToMove);
     }
+    let min = drain_floor(pool_fee);
+    let values: Vec<u64> = coins.iter().map(|c| c.value).collect();
+    if super::core_max::mixed_move_brings(&values, min).is_none() {
+        return Err(ShieldedError::BelowMinimum { min, max: None });
+    }
     if coins.len() > MAX_LOCK_INPUTS {
         return Err(ShieldedError::TooManyInputs {
             inputs: coins.len() as u64,
             max: MAX_LOCK_INPUTS as u64,
         });
     }
-    let total_duffs: u64 = coins.iter().map(|c| c.value).sum();
+    let total_duffs: u64 = values.iter().sum();
     let fully_mixed_duffs: u64 = (coins.iter().filter(|c| c.fully_mixed))
         .map(|c| c.value)
         .sum();
     let fee_duffs = crate::fees::asset_lock_drain_fee(coins.len());
-    let duffs = total_duffs.saturating_sub(fee_duffs);
-    let min = drain_floor(pool_fee);
-    if duffs < min {
-        return Err(ShieldedError::BelowMinimum { min, max: None });
-    }
+    let duffs = total_duffs - fee_duffs;
     Ok(MixedShieldQuote {
         inputs: coins.len() as u32,
         total_duffs,

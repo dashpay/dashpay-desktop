@@ -373,7 +373,7 @@ function checkKey(world: World, r: MasternodeRow, role: AttachedKeyRoleName, key
   return "matched";
 }
 
-export const UPDATE_FEE = 452;
+export const UPDATE_FEE = 45_200;
 const BLS_HEX = /^[0-9a-fA-F]{96}$/;
 const TEST_ADDRESS = /^[yz8][1-9A-HJ-NP-Za-km-z]{33}$/;
 /** The lowest keychain index no fixture masternode uses (D13). */
@@ -458,8 +458,8 @@ const changed = ({ world, emit }: Ctx) => emit({ kind: "masternodes", network: w
 // ---------------------------------------------------------------- ProTx owner flows (mn-engine §2.3)
 
 /** The preview's fee by type, and what the second and later previews read with `previewDrift` (D5). */
-export const REG_FEE: Record<MasternodeTypeName, number> = { regular: 453, evonode: 567 };
-export const REG_FEE_DRIFT = 120;
+export const REG_FEE: Record<MasternodeTypeName, number> = { regular: 45_300, evonode: 56_700 };
+export const REG_FEE_DRIFT = 12_000;
 /** Inputs the fixture refuses as Core would (MG-10 §5.1 `reg-*`). */
 export const DUP_SERVICE = "1.2.3.66:19999";
 export const DUP_OPERATOR_KEY = "dd".repeat(48);

@@ -639,6 +639,9 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
        * the wallet locks or the user leaves the app; Face ID or fingerprint confirms any amount, so it
        * is no cap. */
       turnOffText: "Turn off: payments up to your limit won't ask until you lock or leave the app.",
+      /** A switch under Privacy: the PIN pad's keys show no highlight while they are pressed. */
+      hidePresses: "Hide PIN key presses",
+      hidePressesNote: "PIN keys don't light up when you press them. A screen recording can still show the mouse pointer.",
       spendLimit: "Pay without confirming up to",
       spendLimitUnreadable: "This limit couldn't be read, so every payment asks you to confirm it. Set it again.",
     },

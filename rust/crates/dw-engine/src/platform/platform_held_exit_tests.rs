@@ -508,7 +508,7 @@ fn a_cancel_runs_under_the_moves_own_flow() {
     w.net.fund(w.address(0), 5 * DASH);
     let held = w.held_move(one());
     let q = w.cancel_quote_of(&held.id).unwrap();
-    let grants = vec![w.f.grant(q.credits)];
+    let grants = vec![w.payout_grant(q.credits)];
     let source = Some(crate::platform::PaymentSource::Platform);
     let lease = (w.f.engine)
         .block_on(
@@ -1123,6 +1123,26 @@ fn moves_beside_a_payout_sharing_one_document_settle_unattributed() {
     let outcome = moves[2].group.as_ref().expect("the group's outcome");
     assert_eq!(outcome.to.as_deref(), Some("y"));
     assert!(moves[2].activity().unattributed);
+
+    // The debit is what the balances show, and not known when they did not verify:
+    // the fall that read shows is the group's all the same.
+    for strict in [true, false] {
+        let mut moves = group();
+        for m in &mut moves {
+            m.inputs[0].before = 100;
+        }
+        let after = Seen {
+            strict,
+            at: [("a".to_owned(), Some((4, 60)))].into(),
+            ..reached.clone()
+        };
+        let docs = [("x1".to_owned(), true), ("x2".to_owned(), true)].into();
+        settle_payouts(&mut moves, &after, &docs);
+        assert_eq!(states(&moves), [LOST, LOST, DONE]);
+        let debit = moves[2].group.as_ref().unwrap().debit;
+        assert_eq!(debit, strict.then_some(40));
+        assert_eq!(moves[2].inputs[0].unseen, 40);
+    }
 
     // The payout's own document present stays first.
     let mut moves = group();

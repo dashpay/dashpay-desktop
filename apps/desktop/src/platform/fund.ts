@@ -20,10 +20,10 @@ import { toastPendingTransfer } from "../transfer/dispatch";
 import { isAddressSendsOff } from "./mainnetOff";
 import { moveErrorText, onMoveSettledNotify } from "./move";
 import { platformHoldText } from "../api/platformHold";
-import { CORE_TO_PLATFORM_STAGES, RESUME_PLATFORM_FUND_STAGES, MoveProgress, type MoveProgressEvent } from "../transfer/progress";
+import { CORE_TO_PLATFORM_STAGES, RESUME_PLATFORM_FUND_STAGES, MoveCheck, MoveProgress, type CheckEnd, type MoveProgressEvent } from "../transfer/progress";
 import { isRescanFirst, RESCAN_HOLD_TEXT } from "../app/rescanHold";
 
-export type PlatformFundApi = Pick<Backend, "platformFund" | "resumePlatformFund" | "authorize" | "revokeGrant" | "lockStatus" | "paymentAuthentication" | "unlock" | "unlockMixingOnly">;
+export type PlatformFundApi = Pick<Backend, "platformFund" | "resumePlatformFund" | "authorize" | "revokeGrant" | "lockStatus" | "paymentAuthentication" | "unlock" | "unlockMixingOnly"> & Partial<Pick<Backend, "cancelMoveCheck">>;
 
 export type FundStep = "form" | "confirm" | "running" | "done" | "refused";
 
@@ -269,6 +269,10 @@ export function fundErrorText(e: unknown, credits: (c: string) => string, duffs:
 export const fundCanChange = (e: unknown): boolean =>
   isAppError(e) && ["credits.below_minimum", "credits.funding_insufficient", "platform.grant_exceeded", "credits.too_many_inputs", "credits.coins_changed"].includes(e.code);
 
+/** The balance, its coins or the fee are unlike what was reviewed or approved. Too many coins for one payment are not: only
+ * a smaller amount helps, which the refusal says. */
+export const fundMoved = (e: unknown): boolean => isAppError(e) && ["credits.funding_insufficient", "platform.grant_exceeded", "credits.coins_changed"].includes(e.code);
+
 export class PlatformFundFlow extends Model {
   /** The sheet is shown. */
   open = false;
@@ -281,14 +285,18 @@ export class PlatformFundFlow extends Model {
   outcome: PlatformFundOutcome | null = null;
   error: unknown = null;
   running = false;
+  /** Why the sheet came back to the form or the review with nothing sent. */
+  notice: CheckEnd = null;
   readonly grants: GrantModel;
   private readonly progress = new MoveProgress();
+  private readonly check: MoveCheck;
 
   constructor(
     private readonly api: PlatformFundApi,
     readonly walletId: string,
   ) {
     super();
+    this.check = new MoveCheck(api, walletId);
     this.grants = new GrantModel(api);
     this.grants.prompt = PAYMENT_PROMPT;
     this.grants.subscribe(() => this.changed());
@@ -305,7 +313,8 @@ export class PlatformFundFlow extends Model {
   }
 
   recordProgress(event: MoveProgressEvent) {
-    if (this.progress.record(event)) this.changed();
+    const ended = this.check.heard(event);
+    if (this.progress.record(event) || ended) this.changed();
   }
 
   /** Opens the sheet: at a fresh form, or where a running or unseen call is. */
@@ -317,12 +326,14 @@ export class PlatformFundFlow extends Model {
       this.request = null;
       this.outcome = null;
       this.error = null;
+      this.notice = null;
     }
     this.changed();
   }
 
   setText(text: string) {
     this.text = text;
+    this.notice = null;
     this.changed();
   }
 
@@ -331,6 +342,29 @@ export class PlatformFundFlow extends Model {
     this.request = all ? { kind: "add", duffs, all } : { kind: "add", duffs };
     this.step = "confirm";
     this.error = null;
+    this.notice = null;
+    this.changed();
+  }
+
+  /** Whether Cancel may still stop the add that runs: nothing of it is signed yet. */
+  get canCancel(): boolean {
+    return this.running && this.step === "running" && this.check.canCancel;
+  }
+
+  /** Cancel was asked for and came too late. */
+  get cancelTooLate(): boolean {
+    return this.running && this.check.tooLate;
+  }
+
+  cancelCheck() {
+    void this.check.cancel(() => this.changed());
+  }
+
+  /** The balance or the fee is not what the review showed any more: back to the form, which keeps what was typed. */
+  sendBack() {
+    if (this.running) return;
+    this.back();
+    this.notice = "changed";
     this.changed();
   }
 
@@ -338,6 +372,7 @@ export class PlatformFundFlow extends Model {
     if (this.running) return;
     this.step = "form";
     this.error = null;
+    this.notice = null;
     this.grants.cancel();
     this.changed();
   }
@@ -409,6 +444,7 @@ export class PlatformFundFlow extends Model {
     let ran = false;
     this.running = true;
     this.error = null;
+    this.notice = null;
     this.progress.clear();
     this.changed();
     try {
@@ -416,6 +452,7 @@ export class PlatformFundFlow extends Model {
         ran = true;
         this.step = "running";
         const progressId = this.progress.start(request.kind === "add" ? CORE_TO_PLATFORM_STAGES : RESUME_PLATFORM_FUND_STAGES);
+        this.check.begin(request.kind === "add" ? progressId : undefined);
         if (request.kind === "add") this.preparing.start();
         this.changed();
         return request.kind === "add" ? this.api.platformFund(this.walletId, fundAmount(request, coinSet), g.id, progressId) : this.api.resumePlatformFund(this.walletId, request.txid, g.id, progressId);
@@ -429,8 +466,15 @@ export class PlatformFundFlow extends Model {
         this.step = "form";
       } else this.step = "confirm";
     } catch (e) {
-      this.error = e;
-      this.step = "refused";
+      const ended = request.kind === "add" && this.open ? this.check.ended(e, fundMoved) : undefined;
+      if (ended !== undefined) {
+        // Nothing was signed: the approval is gone, what was typed stays.
+        this.notice = ended;
+        this.step = ended === "changed" ? "form" : "confirm";
+      } else {
+        this.error = e;
+        this.step = "refused";
+      }
     } finally {
       this.running = false;
       this.preparing.stop();

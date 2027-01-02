@@ -211,6 +211,7 @@ const IMPLEMENTED: &[&str] = &[
     "DashPay.shielded_most",
     "DashPay.shielded_move",
     "DashPay.shielded_move_finish",
+    "DashPay.cancel_move_check",
     "DashPay.shielded_move_dismiss",
     "DashPay.stop_purchase_moves",
     "DashPay.shielded_moves",
@@ -366,6 +367,7 @@ const NOT_FACADE: &[&str] = &[
     "earlier_payment.rs",
     "fee_bound_tests.rs",
     "fuzzing.rs",
+    "grant_terms.rs",
     "identity_reads.rs",
     "identity_tests.rs",
     "identity_writes.rs",
@@ -486,6 +488,7 @@ const NOT_FACADE: &[&str] = &[
     "trust.rs",
     "trust_tests.rs",
     "unfinished_auto.rs",
+    "unfinished_auto_tests.rs",
     "unfinished_conformance.rs",
     "unfinished_funds.rs",
     "unfinished_locks.rs",
@@ -1372,6 +1375,10 @@ fn error_codes_match_the_contract() {
                 reason: MaxHeldReason::UserLocked,
             },
             ShieldedError::ShieldPending { txid: s() },
+            ShieldedError::EarlierStep {
+                artifact: s(),
+                sending: false,
+            },
             ShieldedError::TooManyInputs { inputs: 0, max: 0 },
             ShieldedError::TooManyNotes {
                 notes: 0,
@@ -1992,7 +1999,9 @@ fn every_unimplemented_call_returns_not_implemented_with_its_name() {
             dp.platform_shield_quote(WithdrawAmount::All)
                 .await
                 .map(drop),
-            dp.platform_shield(WithdrawAmount::All, s()).await.map(drop),
+            dp.platform_shield(WithdrawAmount::All, s(), None)
+                .await
+                .map(drop),
         ] {
             assert_eq!(refused.unwrap_err().code(), "wallet_not_found");
         }
@@ -2047,6 +2056,7 @@ fn every_unimplemented_call_returns_not_implemented_with_its_name() {
             .await
             .map(drop),
             dp.shielded_move_finish(s(), s(), None).await.map(drop),
+            dp.cancel_move_check(1).map(drop),
             dp.shielded_move_dismiss(s()).await.map(drop),
             dp.stop_purchase_moves(s(), s()).await,
             dp.shielded_moves().await.map(drop),

@@ -2172,6 +2172,14 @@ async fn unshield_plan_source(
     Ok((account, spend_quote(credits, fee, Some(duffs))))
 }
 
+/// Whether an unshield to the Core address `to` stays in the wallet.
+pub(crate) async fn pays_itself(lib: &impl ShieldedLib, to: &str) -> Result<bool, ShieldedError> {
+    let Ok(address) = core_address(lib.network(), to) else {
+        return Ok(false);
+    };
+    Ok(lib.owns_core_address(&address).await?)
+}
+
 pub(crate) async fn unshield_quote(
     lib: &impl ShieldedLib,
     credits: u64,
@@ -2677,7 +2685,7 @@ async fn spend(
     session: &Arc<NetworkSession>,
     wallet: WalletId,
     lib: &impl ShieldedLib,
-    credits: u64,
+    (credits, reviewed): (u64, Option<super::ReviewedMove>),
     grant: &str,
     to: &To,
     memo: [u8; MEMO_BYTES],
@@ -2685,7 +2693,11 @@ async fn spend(
     let flow = FlowKind::ShieldedSpend;
     let redeems = session.lease_for(&wallet, grant).is_none();
     let of = (credits, to.quoting());
-    let armed = arm(session, wallet, lib, of, grant, flow).await?;
+    let as_reviewed = |quote: &ShieldedSpendQuote, _: &[ShieldedNote]| {
+        reviewed.map_or(Ok(()), |reviewed| reviewed.check(quote))
+    };
+    let check = (None, as_reviewed);
+    let armed = arm_checked(session, wallet, lib, of, grant, flow, check).await?;
     let lease = armed.lease.clone();
     let sent = send_armed(session, wallet, lib, armed, to, memo).await;
     if redeems && sent.as_ref().is_err_and(super::shielded_move::held_back) {
@@ -2706,24 +2718,13 @@ pub(super) async fn arm<'s>(
     grant: &str,
     flow: FlowKind,
 ) -> Result<Armed<'s>, ShieldedError> {
-    arm_checked(
-        session,
-        wallet,
-        lib,
-        spend,
-        grant,
-        flow,
-        None::<(u32, SpendCheck)>,
-    )
-    .await
+    let any = (None, |_: &ShieldedSpendQuote, _: &[ShieldedNote]| Ok(()));
+    arm_checked(session, wallet, lib, spend, grant, flow, any).await
 }
 
-/// What [`arm_checked`] asks of a spend's quote and the notes it selects from.
-pub(super) type SpendCheck = fn(&ShieldedSpendQuote, &[ShieldedNote]) -> Result<(), ShieldedError>;
-
-/// [`arm`], with the spend's account forced and `check` asked of the quote
-/// and that account's notes under the hold, before the grant's cap is read
-/// or the grant redeemed, so its refusal keeps the grant. A forced account
+/// [`arm`], with the spend's account forced if one is named, and `check` asked
+/// of the quote and its account's notes under the hold, before the grant's cap
+/// is read or the grant redeemed, so its refusal keeps the grant. A forced account
 /// that cannot fund the spend refuses it: another account is never
 /// quoted.
 pub(super) async fn arm_checked<'s>(
@@ -2733,10 +2734,10 @@ pub(super) async fn arm_checked<'s>(
     (credits, quoting): (u64, Quoting<'_>),
     grant: &str,
     flow: FlowKind,
-    check: Option<(
-        u32,
+    (source, check): (
+        Option<u32>,
         impl FnOnce(&ShieldedSpendQuote, &[ShieldedNote]) -> Result<(), ShieldedError>,
-    )>,
+    ),
 ) -> Result<Armed<'s>, ShieldedError> {
     // Again under the wallet's lock, before the quote, the grant or a key.
     unhooked(lib).await?;
@@ -2751,24 +2752,20 @@ pub(super) async fn arm_checked<'s>(
     // redeemed, so every refusal keeps it: a fee above what the grant
     // confirmed is `platform.grant_exceeded`, nothing signed (Opus r1 m1).
     super::shielded_move::settle_for_spend(session, wallet, lib).await?;
-    let source = check.as_ref().map(|(account, _)| *account);
     let (account, quote) = match quoting {
         Quoting::Send(text) => send_quote_source(lib, text, credits, source).await?,
         Quoting::Token(payment) => (SHIELDED_ACCOUNT, token_plan(lib, payment).await?),
         Quoting::Withdraw(_) => unshield_plan_source(lib, credits, source).await?,
         Quoting::Unshield => unshield_to_platform_plan(lib, credits, source).await?,
     };
-    if let Some((forced, check)) = check {
-        if account != forced {
-            return Err(ShieldedError::CoinsChanged);
-        }
-        let notes = lib
-            .spend_sources()
-            .await?
-            .remove(&forced)
-            .unwrap_or_default();
-        check(&quote, &notes)?;
+    if source.is_some_and(|forced| account != forced) {
+        return Err(ShieldedError::CoinsChanged);
     }
+    let notes = match source {
+        Some(forced) => lib.spend_sources().await?.remove(&forced),
+        None => None,
+    };
+    check(&quote, &notes.unwrap_or_default())?;
     let remaining = grant_cap(session, wallet, grant, BudgetPurpose::Credits).await?;
     if quote.total_credits > remaining {
         return Err(PlatformError::GrantExceeded {
@@ -3125,7 +3122,8 @@ pub(super) async fn send_token(
     token_settled(session, wallet, lib).await?;
     // The signing window's limit counts DASH, not tokens.
     session.require_asked(grant).map_err(PlatformError::from)?;
-    spend(session, wallet, lib, 0, grant, &to, [0; MEMO_BYTES]).await?;
+    session.grant_pays(wallet, grant, None)?;
+    spend(session, wallet, lib, (0, None), grant, &to, [0; MEMO_BYTES]).await?;
     Ok(())
 }
 
@@ -3180,7 +3178,7 @@ pub(crate) async fn send(
     };
     let to = To::Shielded(address, to.trim().to_owned());
     let payee = (options.tip).map(|payee| PayeeSlot::set(session, wallet, payee));
-    let spent = spend(session, wallet, lib, credits, grant, &to, memo).await?;
+    let spent = spend(session, wallet, lib, (credits, None), grant, &to, memo).await?;
     drop(payee);
     if spent.state == ShieldedSpendState::Done {
         super::payee_paid(
@@ -3211,7 +3209,7 @@ pub(crate) async fn unshield(
         session,
         wallet,
         lib,
-        credits,
+        (credits, None),
         (to, None),
         grant,
         (confirmed, purpose),
@@ -3227,7 +3225,7 @@ pub(crate) async fn unshield_fee(
     session: &Arc<NetworkSession>,
     wallet: WalletId,
     lib: &impl ShieldedLib,
-    credits: u64,
+    (credits, reviewed): (u64, Option<super::ReviewedMove>),
     (to, purchase): (Option<&str>, Option<MovePurchase>),
     grant: &str,
     (confirmed, purpose): (bool, super::MovePurpose),
@@ -3245,7 +3243,7 @@ pub(crate) async fn unshield_fee(
     let lock = wallet_lock(session, wallet);
     let _spending = lock.lock().await;
     confirm_unrecorded(session, wallet, confirmed).await?;
-    unshield_quote(lib, credits, to).await?;
+    planned(session, unshield_quote(lib, credits, to)).await?;
     let to = match to {
         Some(to) => to.to_owned(),
         None => lib.receive_address().await?,
@@ -3256,7 +3254,7 @@ pub(crate) async fn unshield_fee(
         session,
         wallet,
         lib,
-        credits,
+        (credits, reviewed),
         grant,
         &to_core,
         [0; MEMO_BYTES],
@@ -3279,7 +3277,8 @@ pub(crate) async fn unshield_to_platform(
 ) -> Result<UnshieldToPlatformOutcome, ShieldedError> {
     let to = (to, None);
     let (outcome, _) =
-        unshield_to_platform_fee(session, wallet, lib, credits, to, grant, confirmed).await?;
+        unshield_to_platform_fee(session, wallet, lib, (credits, None), to, grant, confirmed)
+            .await?;
     Ok(outcome)
 }
 
@@ -3291,7 +3290,7 @@ pub(crate) async fn unshield_to_platform_fee(
     session: &Arc<NetworkSession>,
     wallet: WalletId,
     lib: &impl ShieldedLib,
-    credits: u64,
+    (credits, reviewed): (u64, Option<super::ReviewedMove>),
     (to, top_up): (Option<&str>, Option<TopUpIntent>),
     grant: &str,
     confirmed: bool,
@@ -3303,7 +3302,8 @@ pub(crate) async fn unshield_to_platform_fee(
     let address = own_platform_address(lib, to).await?;
     unshield_to_platform_plan(lib, credits, None).await?;
     let to = To::Platform(address, top_up);
-    let spent = spend(session, wallet, lib, credits, grant, &to, [0; MEMO_BYTES]).await?;
+    let of = (credits, reviewed);
+    let spent = spend(session, wallet, lib, of, grant, &to, [0; MEMO_BYTES]).await?;
     let outcome = UnshieldToPlatformOutcome {
         credits,
         balance: spent.balance,
@@ -3516,9 +3516,9 @@ async fn shield_max_gate(
 /// What a Core Max into the pool of `pool_fee` takes and buys, the funding
 /// accounts read under `fence` (`core_max.rs`). With `include_mixed`, the
 /// mixed leg is what "Move mixed coins" to Shielded drains, refused as that
-/// drain refuses (a held or unconfirmed CoinJoin coin, a leg below the
-/// floor) except for too many coins, which that move combines first; each
-/// leg is its own shield, so each pays the pool fee.
+/// drain refuses (a held or unconfirmed CoinJoin coin) except for too many
+/// coins, which that move combines first, and for a leg below the floor, which
+/// stays where it is; each leg is its own shield, so each pays the pool fee.
 async fn shield_max_plan(
     lib: &impl ShieldedLib,
     pool_fee: u64,
@@ -3528,13 +3528,15 @@ async fn shield_max_plan(
 ) -> Result<(ShieldQuote, MaxPlan), ShieldedError> {
     let floor = super::shield_drain::drain_floor(pool_fee);
     let mut read = lib.core_coins(fence).await?;
-    let drain = match include_mixed {
+    let mut drain = match include_mixed {
         true => lib.drain_coins(fence).await?,
         false => Vec::new(),
     };
     if !drain.is_empty() {
         match super::shield_drain::plan_of_max(&drain, pool_fee) {
             Ok(_) | Err(ShieldedError::TooManyInputs { .. }) => {}
+            // Too little to pay for its move: it stays, and the rest goes.
+            Err(ShieldedError::BelowMinimum { .. }) if !read.coins.is_empty() => drain.clear(),
             Err(refused) => return Err(refused),
         }
         let drained: u64 = drain.iter().map(|c| c.value).sum();
@@ -3545,10 +3547,10 @@ async fn shield_max_plan(
         });
         read.coins.extend(mixed);
     }
-    let both =
-        read.coins.iter().any(|c| c.fully_mixed) && read.coins.iter().any(|c| !c.fully_mixed);
-    let shields = if both { 2 } else { 1 };
     let plan = core_max::plan(read, floor, expected)?;
+    let both =
+        plan.coins.iter().any(|c| c.fully_mixed) && plan.coins.iter().any(|c| !c.fully_mixed);
+    let shields = if both { 2 } else { 1 };
     let pool_fees = pool_fee.saturating_mul(shields);
     let quote = ShieldQuote {
         payment_plan: None,
@@ -3628,14 +3630,7 @@ pub(super) async fn or_stuck(
     wallet: WalletId,
     refused: ShieldedError,
 ) -> ShieldedError {
-    let coins = matches!(
-        refused,
-        ShieldedError::FundingInsufficient { .. }
-            | ShieldedError::CoinsLocked
-            | ShieldedError::MaxHeld { .. }
-            | ShieldedError::BelowMinimum { max: Some(_), .. }
-    );
-    if !coins || !session.leases.refresh_funding(wallet).await {
+    if !of_coins(&refused) || !session.leases.refresh_funding(wallet).await {
         return refused;
     }
     match next_step(session, wallet) {
@@ -3644,6 +3639,16 @@ pub(super) async fn or_stuck(
         ) => stuck.into(),
         _ => refused,
     }
+}
+
+fn of_coins(refused: &ShieldedError) -> bool {
+    matches!(
+        refused,
+        ShieldedError::FundingInsufficient { .. }
+            | ShieldedError::CoinsLocked
+            | ShieldedError::MaxHeld { .. }
+            | ShieldedError::BelowMinimum { max: Some(_), .. }
+    )
 }
 
 /// The wallet's shield step `k`.
@@ -3689,6 +3694,66 @@ pub(crate) fn next_step(
     unreachable!("the steps are unbounded")
 }
 
+/// `refused`, a payment's to a Shielded address of which nothing is signed,
+/// where an earlier step is why (also where the coins it leaves are too many
+/// small ones): that one's, by name, as its own code would say that this
+/// payment may have been sent. `own`: this payment's step, which says just
+/// that. Whether a step is open has to be known before the coins are blamed.
+async fn or_earlier(
+    session: &NetworkSession,
+    wallet: WalletId,
+    own: Option<&str>,
+    refused: ShieldedError,
+) -> ShieldedError {
+    use PlatformError::{BroadcastUnknown, Unavailable, WillBeSent};
+    let of_coins = of_coins(&refused) || matches!(refused, ShieldedError::TooManyInputs { .. });
+    let refused = match refused {
+        ShieldedError::Platform(refused) => refused,
+        refused if !of_coins => return refused,
+        refused => match refreshed_step(session, wallet).await {
+            Err(stuck @ (BroadcastUnknown { .. } | WillBeSent { .. } | Unavailable)) => stuck,
+            _ => return refused,
+        },
+    };
+    match &refused {
+        BroadcastUnknown { artifact } | WillBeSent { artifact }
+            if Some(artifact.as_str()) == own =>
+        {
+            let artifact = artifact.clone();
+            BroadcastUnknown { artifact }.into()
+        }
+        _ => earlier_step(refused),
+    }
+}
+
+fn earlier_step(refused: PlatformError) -> ShieldedError {
+    let (artifact, sending) = match refused {
+        PlatformError::BroadcastUnknown { artifact } => (artifact, false),
+        PlatformError::WillBeSent { artifact } => (artifact, true),
+        refused => return refused.into(),
+    };
+    ShieldedError::EarlierStep { artifact, sending }
+}
+
+/// Refuses a payment whose own `step` an earlier call under its approval
+/// recorded and did not prove unsent, before anything can refuse it for
+/// another step: that answer would say that nothing of it was sent.
+async fn own_step_unsent(
+    session: &NetworkSession,
+    wallet: WalletId,
+    step: &str,
+) -> Result<(), PlatformError> {
+    use super::flows::DispatchState as D;
+    let (scope, key) = (format!("shield-dispatch:{wallet}"), step.to_owned());
+    let recorded = (session.appdb_op(move |db| db.setting_kept(&scope, &key))).await?;
+    let status = session.leases.funding_status(wallet, step);
+    if recorded.is_none() || matches!(status, None | Some(D::NotSent)) {
+        return Ok(());
+    }
+    let artifact = step.to_owned();
+    Err(PlatformError::BroadcastUnknown { artifact })
+}
+
 async fn refreshed_step(
     session: &NetworkSession,
     wallet: WalletId,
@@ -3708,6 +3773,14 @@ pub(crate) struct ShieldRecipient {
 pub(super) struct PaymentScan {
     missing: HashSet<Txid>,
     note_index: u64,
+}
+
+/// What a payment to `to` under `grant` records for its step. An approval pays
+/// once, so the step is that payment's alone, and each call under it names it.
+pub(super) fn payment_value(grant: &str, to: &str) -> String {
+    use dashcore::hashes::sha256;
+    let id = sha256::Hash::hash(format!("shield payment {grant}").as_bytes()).to_string();
+    format!("{}:{}", &id[..32], to.trim())
 }
 
 pub(super) fn payment_step(value: &str) -> String {
@@ -3833,9 +3906,15 @@ pub(crate) async fn checked_payment_quote(
     to: &str,
     amount_duffs: u64,
 ) -> Result<ShieldQuote, ShieldedError> {
-    let quote = payment_quote(session, lib, to, amount_duffs).await?;
-    refreshed_step(session, wallet).await?;
-    Ok(quote)
+    let quoted = async {
+        let quote = payment_quote(session, lib, to, amount_duffs).await?;
+        refreshed_step(session, wallet).await?;
+        Ok(quote)
+    };
+    match quoted.await {
+        Err(refused) => Err(or_earlier(session, wallet, None, refused).await),
+        quote => quote,
+    }
 }
 
 pub(crate) async fn payment_quote(
@@ -3924,15 +4003,23 @@ pub(crate) async fn chosen_payment_quote(
     amount_duffs: u64,
     coins: &[OutPoint],
 ) -> Result<ShieldQuote, ShieldedError> {
-    let lock = chosen_payment_lock(session, lib, to, amount_duffs).await?;
-    let fence = (session.coin_fence(wallet).await).map_err(PlatformError::from)?;
-    let chosen = Chosen {
-        coins,
-        fence: &fence,
-        hold: false,
+    let quoted = async {
+        let lock = chosen_payment_lock(session, lib, to, amount_duffs).await?;
+        let fence = (session.coin_fence(wallet).await).map_err(PlatformError::from)?;
+        let chosen = Chosen {
+            coins,
+            fence: &fence,
+            hold: false,
+        };
+        let (quote, _) = chosen_payment_plan(session, lib, to, &lock, &chosen).await?;
+        drop(fence);
+        refreshed_step(session, wallet).await?;
+        Ok(quote)
     };
-    let (quote, _) = chosen_payment_plan(session, lib, to, &lock, &chosen).await?;
-    Ok(quote)
+    match quoted.await {
+        Err(refused) => Err(or_earlier(session, wallet, None, refused).await),
+        quote => quote,
+    }
 }
 
 /// A chosen payment's checks before it takes the wallet's coin fence: the
@@ -4040,9 +4127,17 @@ pub(crate) async fn shield_from(
     keyset_closed(lib)?;
     // Before it waits for anything: one to the same person waits for this one.
     let _makes = recipient.map(|to| super::earlier_payment::Makes::to(session, wallet, to, payee));
+    let own = recipient.map(|to| payment_step(&payment_value(grant, to)));
+    if let Some(own) = &own {
+        own_step_unsent(session, wallet, own).await?;
+    }
     open_for_funding(session, wallet, lib).await?;
     let lock = wallet_lock(session, wallet);
     let _shielding = lock.lock().await;
+    // Again, once an earlier call that still ran has ended.
+    if let Some(own) = &own {
+        own_step_unsent(session, wallet, own).await?;
+    }
     // The amount's plan, or a Core Max's pool fee: it holds the wallet's
     // CoinJoin claim through its funding.
     let (claim, quoted) = match amount {
@@ -4061,7 +4156,12 @@ pub(crate) async fn shield_from(
                     let lock = chosen_payment_lock(session, lib, to, duffs).await?;
                     Planned::Chosen(to, lock, coins)
                 }
-                (Some(to), None) => Planned::Quoted(payment_quote(session, lib, to, duffs).await?),
+                (Some(to), None) => match payment_quote(session, lib, to, duffs).await {
+                    Ok(plan) => Planned::Quoted(plan),
+                    Err(refused) => {
+                        return Err(or_earlier(session, wallet, own.as_deref(), refused).await);
+                    }
+                },
                 (None, None) => Planned::Quoted(shield_plan(session, lib, duffs).await?),
                 (None, Some(_)) => {
                     return Err(
@@ -4071,7 +4171,13 @@ pub(crate) async fn shield_from(
             },
         ),
     };
-    let step = refreshed_step(session, wallet).await?;
+    let step = match refreshed_step(session, wallet).await {
+        Ok(step) => step,
+        Err(earlier) if recipient.is_some() => {
+            return Err(or_earlier(session, wallet, own.as_deref(), earlier.into()).await);
+        }
+        Err(earlier) => return Err(earlier.into()),
+    };
     // Before the coins are held, as it may take a while.
     let admitted = match recipient {
         Some(to) => {
@@ -4095,8 +4201,13 @@ pub(crate) async fn shield_from(
                 fence: &fence,
                 hold: true,
             };
-            let (plan, choice) = chosen_payment_plan(session, lib, to, &lock, &chosen).await?;
-            (plan, Held::Chosen(choice, fence))
+            match chosen_payment_plan(session, lib, to, &lock, &chosen).await {
+                Ok((plan, choice)) => (plan, Held::Chosen(choice, fence)),
+                Err(refused) => {
+                    drop(fence);
+                    return Err(or_earlier(session, wallet, own.as_deref(), refused).await);
+                }
+            }
         }
     };
     let (lease, step) = if let Some(to) = recipient {
@@ -4105,7 +4216,7 @@ pub(crate) async fn shield_from(
             .shield_payment_lease(wallet, grant, plan.total_duffs, binding)
             .await
             .map_err(PlatformError::from)?;
-        let value = format!("{:032x}:{}", rand::random::<u128>(), to.trim());
+        let value = payment_value(grant, to);
         let step = payment_step(&value);
         let key = step.clone();
         let payee = payee
@@ -4281,6 +4392,8 @@ pub(super) async fn finish_lock(
             return Err(PlatformError::BroadcastUnknown { artifact: step }.into());
         }
         return Err(match funded {
+            // Another step that came since this payment's checks.
+            Err(FundError::Refused(e)) if step.starts_with("shield/pay-") => earlier_step(e),
             Err(FundError::Refused(e) | FundError::NotSent(e) | FundError::Rejected(e)) => e.into(),
             Err(FundError::Insufficient { needed, available }) => {
                 let balance = lib.spendable().await.ok();
@@ -6400,9 +6513,10 @@ where
 /// [`on_pool_keyset`] for a quote the user waits on that reads the notes (a
 /// send, an unshield, a move, a token transfer, a contact payout): it takes
 /// a background pass's turn as a spend does ([`SpendWaits`]), as a pass holds
-/// the note store through its scan. Not Max, nor the reads the renderer
-/// refetches on every Shielded event (a pass's first batch sends one): they
-/// would stop the passes that event came from.
+/// the note store through its scan. Not at once for Max, nor for the reads the
+/// renderer refetches on every Shielded event (a pass's first batch sends
+/// one): they would stop the passes that event came from. Those end only a
+/// scan that has stalled ([`past_a_stalled_scan`]).
 pub(crate) async fn on_pool_notes<T, F, Fut>(
     session: &Arc<NetworkSession>,
     wallet_id: WalletId,
@@ -6510,12 +6624,39 @@ where
         if keyset {
             session_keyset_closed(&session)?;
         }
-        let _asks = asks.then(|| SpendWaits::enter(&session));
-        let lib = PwShielded::open(&session, wallet_id).await?;
-        body(Arc::clone(&session), lib).await
+        let work = async {
+            let lib = PwShielded::open(&session, wallet_id).await?;
+            body(Arc::clone(&session), lib).await
+        };
+        if asks {
+            let _asks = SpendWaits::enter(&session);
+            return work.await;
+        }
+        past_a_stalled_scan(&session, work).await
     }))
     .await
     .map_err(|e| PlatformError::from(crate::EngineError::from(e)))?
+}
+
+/// Runs a call that waits out a pass's scan as long as the scan gets on, and
+/// ends one that has read nothing for [`SCAN_STALLS`]: a node that does not
+/// answer, or a quorum SPV has not verified, holds the note store for minutes.
+/// Ended is that one scan, once for all the calls that wait for it. It keeps
+/// none of the notes it read, which the next scan reads again, so that one runs
+/// to its end, whether it succeeds or fails and whatever waits for it
+/// ([`PassPreempt::cut_for_a_read`], kept with the session: a lock or a return
+/// to the app changes nothing about it).
+async fn past_a_stalled_scan<F: Future>(session: &NetworkSession, call: F) -> F::Output {
+    let mut call = std::pin::pin!(call);
+    loop {
+        let looks = scan_stalls_at(session)
+            .unwrap_or_else(|| tokio::time::Instant::now() + session.platform.scan_stalls());
+        tokio::select! {
+            biased;
+            out = &mut call => return out,
+            () = tokio::time::sleep_until(looks) => end_a_stalled_scan(session),
+        }
+    }
 }
 
 /// Tests: makes [`keyset_spends`] answer `on` in `session`, whatever this
@@ -6622,7 +6763,7 @@ pub(crate) async fn sync_info(pw: &PwLib) -> ShieldedSyncInfo {
     let pass_runs = session
         .manager()
         .is_ok_and(|m| m.shielded_sync().is_syncing());
-    info.syncing = pass_runs || session.platform.shielded_refreshes.active();
+    info.syncing = pass_runs || session.platform.shielded_sync_due();
     // Progress is the running pass's own: a refresh ask alone shows none.
     info.scan = hub.shielded_scan().filter(|_| pass_runs);
     info.last_pass_failed = hub.shielded_pass_failed(pw.wallet_id);
@@ -7209,14 +7350,16 @@ impl ShieldedLib for PwShielded {
 
     /// `last_sync_at`: the last pass's end, or a later skip's proof that
     /// the pool is unchanged ([`periodic_pass`]). `syncing` from a move's
-    /// ask for a refresh on ([`Self::refresh_later`]).
+    /// ask for a refresh on ([`Self::refresh_later`]), and after a scan that was
+    /// cut short until one has ended by itself: what it holds may be old. That
+    /// one's failure is `last_pass_failed`.
     fn sync_state(&self) -> SyncState {
         let sync = self.manager.shielded_sync();
         let platform = &self.pw.session.platform;
         let checked = (platform.shielded_checked_at).load(Ordering::Acquire);
         let pass_runs = sync.is_syncing();
         SyncState {
-            syncing: pass_runs || platform.shielded_refreshes.active(),
+            syncing: pass_runs || platform.shielded_sync_due(),
             last_sync_at: (sync.last_sync_unix_seconds()).max((checked != 0).then_some(checked)),
             scan: self.pw.session.hub.shielded_scan().filter(|_| pass_runs),
             last_pass_failed: self.pw.session.hub.shielded_pass_failed(self.pw.wallet_id),
@@ -9735,6 +9878,11 @@ pub(crate) async fn drain_passes(passes: &tokio::sync::RwLock<()>, fence: &HookF
 /// off ([`hold_passes`]); a pass scanning a large pool takes seconds.
 const SPEND_PASS_WAIT: Duration = Duration::from_secs(60);
 
+/// How long a pass's scan may read nothing before a read that waits for the
+/// note store ends it ([`past_a_stalled_scan`]). Past the longest a
+/// node gets for one answer: its connection's limit and then the request's.
+pub(crate) const SCAN_STALLS: Duration = Duration::from_secs(15);
+
 /// How long a first bind waits for a pass in flight before it answers
 /// "not bound yet" (`PwShielded::bind`).
 const BIND_PASS_WAIT: Duration = Duration::from_secs(5);
@@ -9751,6 +9899,17 @@ pub(crate) struct PassPreempt {
     /// The preemptible passes in flight: more than one while passes overlap
     /// before the library's slot.
     active: Vec<Arc<super::trust::Preempt>>,
+    /// The passes in the library's scan that may end for a read that waits,
+    /// and since when: of those that yield to a spend, the ones that can settle
+    /// no payment ([`settles_nothing`]), over accounts looked through before in
+    /// this session. Before that a read has nothing to say of the balance, and
+    /// who asks would take "not ready" for an answer.
+    scanning: Vec<(Arc<super::trust::Preempt>, tokio::time::Instant)>,
+    /// A scan ended for a read, and no background pass has run its course
+    /// since: the next one does. Reads that come every few seconds, on a
+    /// network that answers slowly, so never keep the sync from ending. It may
+    /// still end for a spend or a quote, as ever.
+    cut_for_a_read: bool,
     /// Spends waiting in [`hold_passes`] and quotes in [`on_pool_notes`],
     /// and how many of them ask the passes for their turn (none while a
     /// move's refresh is asked for).
@@ -9814,7 +9973,7 @@ impl Drop for SpendWaits<'_> {
 pub(crate) fn end_scans_at_close(session: &NetworkSession) {
     let mut state = super::runtime::guard(&session.platform.shielded_pass_preempt);
     state.closing = true;
-    state.closable.iter().for_each(|p| p.close());
+    state.closable.iter().for_each(|p| p.end());
 }
 
 /// Whether a pass over `wallets` can settle no spend of the Shielded
@@ -9853,6 +10012,32 @@ async fn settles_nothing(
     true
 }
 
+/// When the library's scan that runs now counts as stalled: [`SCAN_STALLS`]
+/// after it began, or after its last batch. `None` while no scan runs that
+/// ends for a read.
+fn scan_stalls_at(session: &NetworkSession) -> Option<tokio::time::Instant> {
+    let scans = super::runtime::guard(&session.platform.shielded_pass_preempt);
+    stalls_at(session, &scans)
+}
+
+fn stalls_at(session: &NetworkSession, scans: &PassPreempt) -> Option<tokio::time::Instant> {
+    let began = scans.scanning.iter().map(|(_, since)| *since).min()?;
+    let last = session.hub.last_shielded_batch().max(Some(began))?;
+    Some(last + session.platform.scan_stalls())
+}
+
+/// Ends the library's scan for the reads that wait for it, if it has stalled.
+fn end_a_stalled_scan(session: &NetworkSession) {
+    let mut state = super::runtime::guard(&session.platform.shielded_pass_preempt);
+    if stalls_at(session, &state).is_none_or(|at| at > tokio::time::Instant::now()) {
+        return;
+    }
+    let scans = std::mem::take(&mut state.scanning);
+    state.cut_for_a_read = true;
+    scans.iter().for_each(|(pass, _)| pass.end());
+    tracing::info!("a shielded scan that read nothing ended for a read that waits");
+}
+
 /// Tests: the spends waiting in [`hold_passes`] and the quotes in
 /// [`on_pool_notes`].
 #[cfg(test)]
@@ -9868,19 +10053,51 @@ pub(crate) fn preemptible_passes(session: &NetworkSession) -> usize {
         .len()
 }
 
+/// Tests: what the end of a pass with a result does, after a scan that was
+/// `stopped` or one that ended by itself.
+#[cfg(test)]
+pub(crate) fn a_pass_ends(session: &NetworkSession, stopped: bool) {
+    let turn = PassTurn {
+        session,
+        preempt: None,
+        reads: false,
+        owed: false,
+        stopped: AtomicBool::new(stopped),
+    };
+    turn.ran_its_course();
+}
+
+/// Tests: [`PassPreempt::cut_for_a_read`], set to `to` from what it was; a
+/// stand-in scan reports nothing, so no pass over one runs its course.
+#[cfg(test)]
+pub(crate) fn set_cut_for_a_read(session: &NetworkSession, to: bool) -> bool {
+    let mut state = super::runtime::guard(&session.platform.shielded_pass_preempt);
+    std::mem::replace(&mut state.cut_for_a_read, to)
+}
+
 /// A pass's preemptible read phases (#2295). Only a background pass
 /// (periodic, on a receive, or a check's) with no stored spend to redrive, while no
 /// move's refresh is asked for, and not owed a full pass, is preemptible.
-/// Any pass that [`settles_nothing`] ends at a close.
+/// Any pass that [`settles_nothing`] ends at a close. Only one that is both
+/// ends for a read ([`end_a_stalled_scan`]).
 struct PassTurn<'a> {
     session: &'a NetworkSession,
     preempt: Option<Arc<super::trust::Preempt>>,
+    /// Its scan may end for a read.
+    reads: bool,
     owed: bool,
+    /// Its scan was stopped.
+    stopped: AtomicBool,
 }
 
 impl<'a> PassTurn<'a> {
     /// `None` for a `closable` pass once the session closes.
-    fn enter(session: &'a NetworkSession, preemptible: bool, closable: bool) -> Option<Self> {
+    fn enter(
+        session: &'a NetworkSession,
+        preemptible: bool,
+        closable: bool,
+        established: bool,
+    ) -> Option<Self> {
         let preemptible = preemptible && !session.platform.shielded_refreshes.active();
         let mut state = super::runtime::guard(&session.platform.shielded_pass_preempt);
         if closable && state.closing {
@@ -9888,6 +10105,7 @@ impl<'a> PassTurn<'a> {
         }
         let owed = preemptible && state.owed_a_full_pass;
         let yields = preemptible && !owed;
+        let reads = yields && closable && established && !state.cut_for_a_read;
         let preempt = (yields || closable).then(|| {
             let preempt = Arc::new(super::trust::Preempt::default());
             if yields {
@@ -9904,7 +10122,9 @@ impl<'a> PassTurn<'a> {
         Some(Self {
             session,
             preempt,
+            reads,
             owed,
+            stopped: AtomicBool::new(false),
         })
     }
 
@@ -9935,6 +10155,10 @@ impl<'a> PassTurn<'a> {
             return scan.await;
         };
         let batches = self.session.hub.shielded_batches();
+        if self.reads {
+            (super::runtime::guard(&self.session.platform.shielded_pass_preempt).scanning)
+                .push((Arc::clone(preempt), tokio::time::Instant::now()));
+        }
         tokio::select! {
             biased;
             out = &mut scan => out,
@@ -9942,9 +10166,23 @@ impl<'a> PassTurn<'a> {
                 if self.session.hub.shielded_batches() != batches {
                     preempt.cut_a_progressing_scan();
                 }
+                self.stopped.store(true, Ordering::Release);
+                (self.session.platform.shielded_behind).store(true, Ordering::Release);
                 stop();
                 scan.await
             }
+        }
+    }
+
+    /// The pass's scan ran to its end, or failed by itself: reads may end a
+    /// later one again, and the account is no longer behind for a cut. After a
+    /// failure the status says that instead, as without one before: a device
+    /// that is offline shows a balance that may be old, never an endless sync.
+    fn ran_its_course(&self) {
+        if !self.stopped.load(Ordering::Acquire) {
+            super::runtime::guard(&self.session.platform.shielded_pass_preempt).cut_for_a_read =
+                false;
+            (self.session.platform.shielded_behind).store(false, Ordering::Release);
         }
     }
 }
@@ -9956,6 +10194,7 @@ impl Drop for PassTurn<'_> {
         };
         let mut state = super::runtime::guard(&self.session.platform.shielded_pass_preempt);
         state.active.retain(|p| !Arc::ptr_eq(p, preempt));
+        state.scanning.retain(|(p, _)| !Arc::ptr_eq(p, preempt));
         state.closable.retain(|p| !Arc::ptr_eq(p, preempt));
         state.owed_a_full_pass |= preempt.cut_a_wait();
     }
@@ -9993,16 +10232,30 @@ pub(super) async fn hold_passes(
     session: &NetworkSession,
 ) -> Result<tokio::sync::RwLockWriteGuard<'_, ()>, ShieldedError> {
     let _waits = SpendWaits::enter(session);
-    let spends = session.platform.shielded_spends.write();
-    tokio::pin!(spends);
-    if let Ok(held) = tokio::time::timeout(SPEND_PASS_WAIT, &mut spends).await {
-        return Ok(held);
-    }
-    if !session.platform.shielded_refreshes.active() {
-        return Err(PlatformError::Unavailable.into());
-    }
-    (tokio::time::timeout(REFRESH_PASS_WAIT - SPEND_PASS_WAIT, spends).await)
-        .map_err(|_| PlatformError::Unavailable.into())
+    let held = async {
+        let spends = session.platform.shielded_spends.write();
+        tokio::pin!(spends);
+        if let Ok(held) = tokio::time::timeout(SPEND_PASS_WAIT, &mut spends).await {
+            return Ok(held);
+        }
+        if !session.platform.shielded_refreshes.active() {
+            return Err(PlatformError::Unavailable.into());
+        }
+        (tokio::time::timeout(REFRESH_PASS_WAIT - SPEND_PASS_WAIT, spends).await)
+            .map_err(|_| PlatformError::Unavailable.into())
+    };
+    (move_progress::while_checked(held).await).unwrap_or(Err(PlatformError::Cancelled.into()))
+}
+
+/// A spend's plan, read from the notes before it holds the passes off: it takes
+/// a stalled pass's turn as the spend does ([`hold_passes`]), and ends with the
+/// move's check.
+pub(super) async fn planned<T>(
+    session: &NetworkSession,
+    plan: impl Future<Output = Result<T, ShieldedError>>,
+) -> Result<T, ShieldedError> {
+    let _waits = SpendWaits::enter(session);
+    (move_progress::while_checked(plan).await).unwrap_or(Err(PlatformError::Cancelled.into()))
 }
 
 pub(super) const IMPORT_HISTORY_UNAVAILABLE: &str =
@@ -10477,7 +10730,11 @@ async fn pass(
         background && no_pending_redrives(&*coordinator.store().read().await, &wallets);
     let (orphaned, _) = orphaned_dispatches(session, &coordinator, &wallets).await;
     let closable = settles_nothing(session, manager, &wallets, &orphaned).await;
-    let Some(turn) = PassTurn::enter(session, preemptible, closable) else {
+    // Of the accounts this pass scans: a wallet with none, as a watch-only
+    // one, never has a balance to read.
+    let established = (coordinator.registered_subwallets().await.iter())
+        .all(|s| session.hub.shielded_established(WalletId(s.wallet_id)));
+    let Some(turn) = PassTurn::enter(session, preemptible, closable, established) else {
         return PassRun::Stopped;
     };
     let heightless = orphaned
@@ -10509,6 +10766,8 @@ async fn pass(
         let platform = &session.platform;
         let proved = platform.shielded_proved_at.load(Ordering::Acquire);
         let before = (platform.shielded_scan_began).fetch_max(proved, Ordering::AcqRel);
+        // Every account has scanned all there is: nothing is behind either.
+        platform.shielded_behind.store(false, Ordering::Release);
         note_given_up(session, &wallets, before).await;
         return PassRun::Ran(None);
     }
@@ -10549,6 +10808,9 @@ async fn pass(
             summary
         })
         .await;
+    if !summary.is_empty() {
+        turn.ran_its_course();
+    }
     drop(turn);
     end_unreported_scan(session, manager);
     phases.library_sync_ms = lap.next();

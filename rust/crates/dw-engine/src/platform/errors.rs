@@ -1012,6 +1012,11 @@ pub enum ShieldedError {
     /// applies `txid` rather than funding again.
     #[error("the shield {txid} is not applied yet")]
     ShieldPending { txid: String },
+    /// A payment to a Shielded address is refused, with nothing of it signed,
+    /// for an earlier step from the Dash wallet into Shielded: `artifact` may
+    /// have been sent, or (`sending`) is still to be.
+    #[error("the earlier step {artifact} into Shielded is not settled")]
+    EarlierStep { artifact: String, sending: bool },
     /// The shield's asset lock would spend `inputs` coins, more than
     /// `max`: its InstantSend proof would not fit a transition (from about
     /// 65 inputs), which would strand the lock. "Combine coins first."
@@ -1140,6 +1145,7 @@ impl ShieldedError {
             Self::BelowMinimum { .. } => "shielded.below_minimum",
             Self::CoinsLocked | Self::MaxHeld { .. } => "shielded.coins_locked",
             Self::ShieldPending { .. } => "shielded.shield_pending",
+            Self::EarlierStep { .. } => "shielded.earlier_step",
             Self::PoolTooSmall { .. } => "shielded.pool_too_small",
             Self::TooManyInputs { .. } => "shielded.too_many_inputs",
             Self::TooManyNotes { .. } => "shielded.too_many_notes",
