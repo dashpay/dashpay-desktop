@@ -36,6 +36,7 @@ use super::open_sends;
 use super::shielded::PaidFrom;
 use super::shielded_metadata;
 use super::shielded_pool as pool;
+use crate::fork_marks::{ForkMark, mark_of};
 use crate::gate::Lifecycle;
 use crate::history::{TxEntry, WalletHistory};
 use crate::tx_actions::{has_sent_mark, invoice_tx_key};
@@ -67,12 +68,45 @@ const ANSWERED_FORMAT: &str = "1";
 /// In its place, with the block the network replaced: no answer from before that counts.
 const ANSWER_OVER: &str = "0";
 
-fn is_answer(kept: &str) -> bool {
-    kept.split(':').next() == Some(ANSWERED_FORMAT)
+/// What a note says, where it is one of those.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Note {
+    Taken,
+    /// The network took it after it had replaced this block.
+    TakenSince(BlockHash),
+    Over(BlockHash),
 }
 
-fn is_over(kept: &str) -> bool {
-    kept.split(':').next() == Some(ANSWER_OVER)
+impl Note {
+    fn read(kept: &str) -> Option<Self> {
+        if kept == ANSWERED_FORMAT {
+            return Some(Self::Taken);
+        }
+        let (says, block) = kept.split_once(':')?;
+        let block = BlockHash::from_str(block).ok()?;
+        match says {
+            ANSWERED_FORMAT => Some(Self::TakenSince(block)),
+            ANSWER_OVER => Some(Self::Over(block)),
+            _ => None,
+        }
+    }
+
+    /// Whether it is an answer that counts beside the `mark` of a replaced block: one that
+    /// names that block. A mark that a version without these notes made is so known, too.
+    fn counts(self, mark: Option<&ForkMark>) -> bool {
+        match (self, mark) {
+            (Self::Over(_), _) => false,
+            (Self::Taken, mark) => mark.is_none(),
+            (Self::TakenSince(block), mark) => {
+                mark.is_none_or(|mark| block == replaced_block(mark))
+            }
+        }
+    }
+}
+
+/// The block that `mark` says the network replaced, as a note names it.
+fn replaced_block(mark: &ForkMark) -> BlockHash {
+    mark.block.unwrap_or(BlockHash::all_zeros())
 }
 
 pub(crate) fn answered_key(txid: Txid) -> String {
@@ -347,8 +381,11 @@ fn sent_without_note(
     let mut steps = None;
     let mut sent = Vec::new();
     for (txid, tx, coins) in marks.chain(left_out) {
-        let noted = db.setting_lossy(&scope, &answered_key(txid))?;
-        if noted.as_deref().is_some_and(is_answer) {
+        // Where there is a note it alone decides.
+        let noted = db.setting_kept(&scope, &answered_key(txid))?;
+        let mark = mark_of(db, wallet, txid)?;
+        let note = noted.as_ref().and_then(|kept| Note::read(kept.as_deref()?));
+        if note.is_some_and(|note| note.counts(mark.as_ref())) {
             continue;
         }
         let of = db.setting_kept(&scope, &invoice_tx_key(&txid.to_string()))?;
@@ -360,12 +397,7 @@ fn sent_without_note(
                 };
                 match steps.get(&of) {
                     // What it says is from before the network replaced its block.
-                    Some(_)
-                        if noted.as_deref().is_some_and(is_over)
-                            || crate::fork_marks::is_marked(db, wallet, txid)? =>
-                    {
-                        Some(None)
-                    }
+                    Some(_) if noted.is_some() || mark.is_some() => Some(None),
                     Some(id) => Some(crate::send::step_answer(db, wallet, id, txid)?),
                     None if db.setting_kept(&scope, &step_key(txid))?.is_some() => Some(None),
                     None => continue,
@@ -933,13 +965,18 @@ impl NetworkSession {
             let noted = self.appdb_op(move |db| {
                 let (scope, key) = (wallet.to_string(), answered_key(txid));
                 let kept = db.setting_lossy(&scope, &key)?;
-                let is_new =
-                    has_sent_mark(db, wallet, txid)? && !kept.as_deref().is_some_and(is_answer);
+                let note = kept.as_deref().and_then(Note::read);
+                let mark = mark_of(db, wallet, txid)?;
+                let is_new = has_sent_mark(db, wallet, txid)?
+                    && !note.is_some_and(|note| note.counts(mark.as_ref()));
                 if is_new {
-                    let since = (kept.as_deref().filter(|kept| is_over(kept)))
-                        .and_then(|kept| kept.split_once(':'));
+                    let since = match (&mark, note) {
+                        (Some(mark), _) => Some(replaced_block(mark)),
+                        (None, Some(Note::Over(block))) => Some(block),
+                        (None, _) => None,
+                    };
                     let value = match since {
-                        Some((_, block)) => format!("{ANSWERED_FORMAT}:{block}"),
+                        Some(block) => format!("{ANSWERED_FORMAT}:{block}"),
                         None => ANSWERED_FORMAT.to_owned(),
                     };
                     db.set_setting(&scope, &key, Some(&value))?;

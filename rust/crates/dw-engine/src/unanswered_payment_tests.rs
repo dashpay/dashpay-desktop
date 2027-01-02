@@ -284,6 +284,99 @@ fn an_answer_counts_once_it_follows_the_replaced_block() {
     }
 }
 
+/// The headers show it, a peer takes the payment, and only then the sync follows: that
+/// asks at most once more, and the answer after it counts, also after a start.
+#[test]
+fn an_answer_before_the_sync_follows_asks_at_most_once_more() {
+    for change in [true, false] {
+        let when = format!("change {change}");
+        let wallet = Wallet::new();
+        let first = wallet.mined_after_a_start(change);
+        wallet.headers_replace_the_last_block();
+        wallet.assert_asks(1, &[&first], &format!("{when}: the headers show it"));
+        wallet.answers(&first);
+        wallet.assert_asks(1, &[], &format!("{when}: answered"));
+        wallet.replaces_the_last_block();
+        wallet.session().hub.settle_rereads();
+        let asks: &[&Transaction] = if change { &[] } else { &[&first] };
+        wallet.assert_asks(1, asks, &format!("{when}: the sync follows"));
+        wallet.answers(&first);
+        wallet.assert_asks(1, &[], &format!("{when}: answered since"));
+        wallet.start();
+        wallet.assert_asks(1, &[], &format!("{when}: after a start"));
+    }
+}
+
+/// A version that knows no note marked the payment as it followed the replaced block: the
+/// answer from before doesn't count, and one since names that block and does.
+#[test]
+fn a_block_that_an_older_version_saw_replaced_ends_the_answer() {
+    for change in [true, false] {
+        let when = format!("change {change}");
+        let wallet = Wallet::new();
+        let source = CoinSource::Outpoints(vec![wallet.coins[0]]);
+        let amount = if change { COIN / 4 } else { COIN };
+        let (_, seen) = wallet.send(source, amount, !change, Handed::Over, None);
+        let first = seen[0].0.clone();
+        wallet.records(&first);
+        wallet.in_the_next_block(&first);
+        wallet.scan();
+        wait_stored(&wallet.session(), wallet.id, &[first.txid()]);
+        wallet.replaces_the_last_block();
+        wallet.assert_asks(1, &[&first], &format!("{when}: replaced"));
+        let mark = format!("{}{}", crate::fork_marks::FORK_MARK_PREFIX, first.txid());
+        let block = wallet.setting(&mark).expect("it has a mark");
+        let note = answered_key(first.txid());
+        wallet.set(note.clone(), Some("1"));
+        for started in [false, true] {
+            if started {
+                wallet.start();
+            }
+            wallet.assert_asks(1, &[&first], &format!("{when}: started {started}"));
+        }
+        wallet.answers(&first);
+        assert_eq!(wallet.setting(&note), Some(format!("1:{block}")), "{when}");
+        for started in [false, true] {
+            if started {
+                wallet.start();
+            }
+            wallet.assert_asks(1, &[], &format!("{when}: answered, started {started}"));
+        }
+    }
+}
+
+/// An earlier replaced block that is looked at once more asks at most once more.
+#[test]
+fn another_look_at_an_earlier_replaced_block_asks_at_most_once_more() {
+    let wallet = Wallet::new();
+    let first = wallet.pending(&new(&[FOREIGN], 0));
+    let (earlier, later) = (
+        dashcore::BlockHash::from_byte_array([0xa; 32]),
+        dashcore::BlockHash::from_byte_array([0xb; 32]),
+    );
+    let looks_at = |block| {
+        let (id, txid) = (wallet.id, first.txid());
+        let over = wallet.session().appdb_op(move |db| {
+            crate::platform::abandoned_payment::answers_over(db, id, [(txid, block)], false)
+        });
+        for (key, value) in wallet.engine.block_on(over).unwrap() {
+            wallet.set(key, value.as_deref());
+        }
+    };
+    for block in [earlier, later] {
+        looks_at(block);
+        wallet.assert_asks(1, &[&first], "replaced");
+    }
+    wallet.answers(&first);
+    looks_at(later);
+    wallet.assert_asks(1, &[], "answered since");
+    looks_at(earlier);
+    wallet.assert_asks(1, &[&first], "once more, never none");
+    wallet.answers(&first);
+    looks_at(earlier);
+    wallet.assert_asks(1, &[], "answered again");
+}
+
 /// A replaced block with another payment's spend of the same coin ends no answer.
 #[test]
 fn a_replaced_block_ends_only_the_answers_of_what_was_in_it() {
@@ -619,7 +712,15 @@ fn only_a_note_that_reads_is_an_answer() {
     let wallet = Wallet::new();
     let first = wallet.pending(&new(&[FOREIGN], 0));
     wallet.assert_asks(1, &[], "answered");
-    for note in [Some("x"), Some(""), None] {
+    let (block, short) = (format!("2:{}", "0a".repeat(32)), "1:0a");
+    for note in [
+        Some("x"),
+        Some(""),
+        Some(&*block),
+        Some(short),
+        Some("0"),
+        None,
+    ] {
         wallet.set(answered_key(first.txid()), note);
         wallet.assert_asks(1, &[&first], &format!("{note:?}"));
     }

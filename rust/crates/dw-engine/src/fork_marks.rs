@@ -120,10 +120,14 @@ pub(crate) fn load(appdb: &AppDb, wallet: WalletId) -> Result<ForkMarks, dw_appd
         .collect())
 }
 
-/// Whether the record `txid` of `wallet` has a mark, whatever that says.
-pub(crate) fn is_marked(appdb: &AppDb, wallet: WalletId, txid: Txid) -> dw_appdb::Result<bool> {
+/// The mark of the record `txid` of `wallet`.
+pub(crate) fn mark_of(
+    appdb: &AppDb,
+    wallet: WalletId,
+    txid: Txid,
+) -> dw_appdb::Result<Option<ForkMark>> {
     let kept = appdb.setting_kept(&wallet.to_string(), &key(&txid))?;
-    Ok(kept.is_some())
+    Ok(kept.map(|value| ForkMark::read(value.as_deref())))
 }
 
 /// The settings that mark each of `records`, a record and the block the network

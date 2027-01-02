@@ -323,12 +323,18 @@ impl Fixture {
     /// Step 2 of a new route ends with `answer`, asked for by the approval
     /// of its Start; its coin came in a block.
     fn answered(&self, answer: Told) -> (RouteRecord, Txid) {
+        self.answered_from(EXPECTED, answer)
+    }
+
+    /// [`Self::answered`] from a coin of `value`: what it holds past the payment and its
+    /// fee comes back as change.
+    fn answered_from(&self, value: u64, answer: Told) -> (RouteRecord, Txid) {
         let record = authorized_route(self, false);
         let net = Arc::new(Net::default());
         let (tell, told) = tokio::sync::oneshot::channel();
         net.answers.lock().unwrap().push_back(told);
         *self.session.route_auto.broadcaster.lock().unwrap() = Some(net);
-        tip_at(self, 5, vec![funding(&record.own_address, 77, EXPECTED)]);
+        tip_at(self, 5, vec![funding(&record.own_address, 77, value)]);
         tell.send(answer).unwrap();
         self.auto();
         let txid = self.bound(&record.id).map(|t| t.parse().unwrap());
@@ -2536,6 +2542,61 @@ fn an_answer_counts_only_since_the_last_replaced_block() {
         let f = f.reopen();
         assert!(!f.is_asked_about(txid), "{read:?}: answered, after a start");
     }
+}
+
+/// The same with a second step that has change, in the run that sent it and after a start:
+/// the store has its record in the block.
+#[test]
+fn a_second_step_with_change_is_asked_about_out_of_its_block() {
+    for started in [false, true] {
+        let f = fixture(true);
+        let (record, txid) = f.answered_from(EXPECTED + AMOUNT, Ok(()));
+        let paid = f.sent_tx(&record.id);
+        assert_eq!(paid.output.len(), 2, "it has change");
+        let f = if started { f.reopen() } else { f };
+        assert!(!f.is_asked_about(txid), "started {started}: answered");
+        f.mined_in_chain(6, paid);
+        until("its block is there", || {
+            f.entry_of(txid) == Some((Some(6), false))
+        });
+        assert!(!f.is_asked_about(txid), "started {started}: in a block");
+        f.replaced_and_followed(txid);
+        let marked = f.setting(&format!("{}{txid}", crate::fork_marks::FORK_MARK_PREFIX));
+        assert!(marked.is_some(), "started {started}: it had a record there");
+        assert!(f.is_asked_about(txid), "started {started}: replaced");
+        let f = f.reopen();
+        assert!(f.is_asked_about(txid), "started {started}: after a start");
+        f.took(txid);
+        until("it is answered again", || !f.is_asked_about(txid));
+        let f = f.reopen();
+        assert!(!f.is_asked_about(txid), "started {started}: answered since");
+    }
+}
+
+/// Where a second step has a note, that alone decides: one in no known form is no answer,
+/// whatever its route keeps.
+#[test]
+fn the_note_of_a_second_step_alone_decides() {
+    let f = fixture(true);
+    let (record, txid) = f.answered(Ok(()));
+    let f = f.reopen();
+    assert!(f.kept(&record.id).contains("\"taken\""));
+    let note = crate::platform::abandoned_payment::answered_key(txid);
+    assert_eq!(f.setting(&note).as_deref(), Some("1"));
+    for (value, asked) in [
+        (Some("1"), false),
+        (Some("x"), true),
+        (Some(""), true),
+        (Some("1:0a"), true),
+        (None, false),
+    ] {
+        f.set(&note, value);
+        assert_eq!(f.is_asked_about(txid), asked, "{value:?}");
+    }
+    f.set(&note, Some("x"));
+    f.took(txid);
+    until("it is answered", || !f.is_asked_about(txid));
+    assert_eq!(f.setting(&note).as_deref(), Some("1"));
 }
 
 /// So does the answer that Resume brings.
