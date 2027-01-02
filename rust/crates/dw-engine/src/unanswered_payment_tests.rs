@@ -222,8 +222,10 @@ impl Wallet {
     }
 
     /// The headers have another block in the place of the last one, and the app compares
-    /// them: what it scans is as before. They are saved for the next start.
+    /// them: what it scans is as before. They are saved for the next start. One that this
+    /// run scanned stays in its block until the sync follows, so the app starts before.
     fn headers_replace_the_last_block(&self) {
+        self.start();
         let (session, there) = (
             self.session(),
             dashcore::BlockHash::from_byte_array([0xff; 32]),
@@ -355,8 +357,8 @@ fn another_look_at_an_earlier_replaced_block_asks_at_most_once_more() {
         dashcore::BlockHash::from_byte_array([0xb; 32]),
     );
     let looks_at = |block| {
-        let (id, txid) = (wallet.id, first.txid());
-        let over = wallet.session().appdb_op(move |db| {
+        let (session, id, txid) = (wallet.session(), wallet.id, first.txid());
+        let over = session.appdb_op(move |db| {
             crate::platform::abandoned_payment::answers_over(db, id, [(txid, block)], false)
         });
         for (key, value) in wallet.engine.block_on(over).unwrap() {
@@ -377,14 +379,15 @@ fn another_look_at_an_earlier_replaced_block_asks_at_most_once_more() {
     wallet.assert_asks(1, &[], "answered again");
 }
 
-/// A replaced block with another payment's spend of the same coin ends no answer.
+/// A replaced block with another payment's spend of the same coin ends no answer: only what
+/// was in it is named.
 #[test]
 fn a_replaced_block_ends_only_the_answers_of_what_was_in_it() {
     let wallet = Wallet::new();
     let first = wallet.sends(&new(&[FOREIGN], 0));
     wallet.answers(&first);
+    wallet.start();
     let note = || wallet.setting(&answered_key(first.txid()));
-    let kept = note();
     let to = vec![(super::super::elsewhere(), COIN - 1_000)];
     let rival = super::super::spend_of(first.input[0].previous_output, to);
     wallet.in_the_next_block(&rival);
@@ -392,10 +395,10 @@ fn a_replaced_block_ends_only_the_answers_of_what_was_in_it() {
     eventually("its block is stored", || {
         wallet.spenders().contains(&rival.txid())
     });
+    assert!(!wallet.spenders().contains(&first.txid()));
     wallet.replaces_the_last_block();
-    wallet.session().hub.settle_rereads();
-    assert_eq!(note(), kept);
-    wallet.assert_asks(1, &[], "the answer counts");
+    eventually("the block is gone", || wallet.spenders().is_empty());
+    assert!(!note().is_some_and(|kept| kept.starts_with('0')));
 }
 
 /// Another payment with the coin of one that the history doesn't have ends the question

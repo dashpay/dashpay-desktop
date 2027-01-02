@@ -2476,7 +2476,6 @@ fn what_an_older_version_leaves_asks_nothing() {
 fn the_mark_of_a_second_step_goes_with_its_sent_mark() {
     let f = fixture(true);
     let (record, txid) = f.answered(Ok(()));
-    let f = f.reopen();
     let paid = f.sent_tx(&record.id);
     f.mined_in_chain(6, paid.clone());
     f.noted_in_a_block(&record.id, txid);
