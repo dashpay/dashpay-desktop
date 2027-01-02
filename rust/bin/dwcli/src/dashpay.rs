@@ -513,7 +513,9 @@ pub enum IdentityCmd {
         /// (`credits.withdrawal_landed`, `credits.earlier_withdrawal_unknown`,
         /// `credits.earlier_unknown`). Check it first (`identity withdrawals`, the
         /// balance): it may have paid already. Once for each that was checked; the
-        /// answer lists what it passed.
+        /// answer lists what it passed. Once this run's own withdrawal is stored, no
+        /// later run tells of those again, also if this one ends without an answer: it
+        /// prints them to stderr first.
         #[arg(long, action = clap::ArgAction::Count)]
         earlier_read: u8,
     },
