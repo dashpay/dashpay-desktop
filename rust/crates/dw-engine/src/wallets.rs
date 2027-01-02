@@ -450,7 +450,7 @@ impl NetworkSession {
                     .check_grant(&grant_id, GrantKind::Wipe, Some(&id.0))?;
             }
             let mut wipe = Wipe::new(id, grant_id);
-            let accounts = this.accounts_of(id).await?;
+            let accounts = this.accounts_of(id)?;
             for (_, account) in &accounts {
                 this.require_wallet(account)
                     .map_err(|_| EngineError::AccountClosed(account.to_string()))?;

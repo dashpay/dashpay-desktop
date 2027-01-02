@@ -94,13 +94,14 @@ impl NetworkSession {
     }
 
     /// The accounts of `wallet` registered here, open or closed, by number.
-    pub(crate) async fn accounts_of(
+    pub(crate) fn accounts_of(
         &self,
         wallet: WalletId,
     ) -> Result<Vec<(u32, WalletId)>, EngineError> {
-        let rows = self
-            .appdb_op(|db| db.local_settings_of_key(ACCOUNT_OF))
-            .await?;
+        // Not through `appdb_op`: the tests' first-job hold of a removal is
+        // the deletion's.
+        let rows = (self.live()?.appdb.local_settings_of_key(ACCOUNT_OF))
+            .map_err(|e| EngineError::Storage(e.to_string()))?;
         let registered = self.wallets_here()?;
         let mut accounts: Vec<_> = (rows.into_iter())
             .filter_map(|(id, value)| {
@@ -356,7 +357,7 @@ impl NetworkSession {
         let older = (self.hub.history).read(&id, |txs| {
             (txs.values()).any(|tx| tx.context.block_info().is_some_and(|b| b.height() < from))
         });
-        Ok(!older && self.accounts_of(id).await?.is_empty())
+        Ok(!older && self.accounts_of(id)?.is_empty())
     }
 }
 

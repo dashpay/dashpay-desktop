@@ -140,8 +140,8 @@ made on another one; "Add account" or "Look for accounts again" there brings it,
 - **`.dwbackup`:** one file per account, as per wallet. Nothing in it, sealed or plain, names another account.
 - **Show recovery phrase** in an account shows its wallet's phrase and says that it restores every account of the wallet
   in this app.
-- **Backed up** is the wallet's: an account with an `account.of` has the state of its wallet. What is stored for the
-  account itself doesn't count; it is written as "pending", so that an older build never takes it for backed up.
+- **Backed up** is the wallet's: an account with an `account.of` has the state of its wallet. Nothing is stored for
+  the account itself, which an older build reads as not backed up.
 - **Other wallets** given the phrase, the DashPay phone apps included, show the first account only. The app says so
   where an account is added.
 
