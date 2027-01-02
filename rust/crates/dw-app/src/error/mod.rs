@@ -842,7 +842,7 @@ pub struct StoreScreen {
     pub text_key: String,
     pub text: String,
     /// The text's lines by their keys, so a language can show each its own
-    /// way: intro, detail, unchanged, way out.
+    /// way: intro, detail, unchanged, way out, and a second way out where there is one.
     pub lines: Vec<StoreLine>,
     pub buttons: Vec<StoreButton>,
     /// A line under the buttons.
@@ -883,17 +883,12 @@ impl StoreScreen {
             title: screen.title.text.into(),
             text_key: screen.way_out_line.key.into(),
             text: screen.text(folder),
-            lines: [
-                &screen.intro,
-                &screen.detail,
-                &screen.unchanged,
-                &screen.way_out_line,
-            ]
-            .map(|l| StoreLine {
-                key: l.key.into(),
-                text: l.text.replace("{folder}", folder),
-            })
-            .into(),
+            lines: (screen.lines().iter())
+                .map(|l| StoreLine {
+                    key: l.key.into(),
+                    text: l.text.replace("{folder}", folder),
+                })
+                .collect(),
             buttons: (screen.buttons.iter())
                 .map(|b| StoreButton {
                     key: b.key.into(),

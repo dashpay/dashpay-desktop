@@ -45,15 +45,15 @@ export function offersEarlierRestore(refusal: StoreRefusedData): boolean {
   return refusal.screen.buttons.some(({ key }) => key === refused("restore"));
 }
 
-type Detail = "contactsTable" | "shapeMismatch" | "devBuild" | "damaged" | "historyMismatch";
-type WayOut = "previous" | "support" | "restore" | "damaged" | "retired";
+type Detail = "contactsTable" | "shapeMismatch" | "devBuild" | "damaged" | "historyMismatch" | "maybeNewer";
+type WayOut = "previous" | "support" | "restore" | "damaged" | "retired" | "newer";
 
-/** `screen_for`'s screen for a refusal with `detail`, a file this start changed nothing in, and `wayOut`:
+/** `screen_for`'s screen for a refusal with `detail`, a file this start changed nothing in (or `wrote` to), and `wayOut`:
  * its buttons Set up from recovery phrase (damaged or retired), Restore earlier data (restore only), Report a
  * problem (except previous) and Quit; the issues
  * hint with Report a problem. Its text key is its way out's. */
-const refusedScreen = (folder: string, cause: string, detail: Detail, wayOut: WayOut): StoreRefusedData => {
-  const keys = [refused("intro"), refused("detail", detail), refused("unchanged"), refused("wayOut", wayOut)];
+const refusedScreen = (folder: string, cause: string, detail: Detail, wayOut: WayOut, wrote = false): StoreRefusedData => {
+  const keys = [refused("intro"), refused("detail", detail), refused(wrote ? "keep" : "unchanged"), refused("wayOut", wayOut)];
   const lines = keys.map((lineKey) => ({ key: lineKey, text: english(lineKey).replaceAll("{folder}", folder) }));
   const text = `${english(keys[0])}: ${keys.slice(1).map(english).join(" ")}`;
   const reports = wayOut !== "previous";
@@ -214,15 +214,31 @@ export function sampleError(cls: ErrorClass): AppError {
   return { code, message: `fixture: ${code} (${cls})`, data };
 }
 
+/** A file with a stored value that does not read. The start that found it had written to the file by then. */
+const unreadValue = (folder: string): StoreRefusedData => refusedScreen(folder, "StoredValueUnread", "damaged", "damaged", true);
+
+/** The same, and nobody can tell which version opens it: a newer version's way out, then, as a paragraph of its own,
+ * the damaged file's. */
+const eitherWayOut = (folder: string): StoreRefusedData => {
+  const newer = refusedScreen(folder, "StoredValueUnread", "maybeNewer", "newer", true);
+  const { lines, buttons } = unreadValue(folder).screen;
+  const again = { key: refused("startAgain"), text: english(refused("startAgain")) };
+  const text = `${newer.screen.text}\n\n${again.text} ${lines[3].text}`;
+  return { ...newer, screen: { ...newer.screen, text, lines: [...newer.screen.lines, again, lines[3]], buttons } };
+};
+
 /** `screen_for`'s screens, each with the variant that gives it: a fork file this build can't read yet, for
  * the version before (Quit only); one whose layout is off (Report a problem); a migrated file with a
- * verified backup (Restore earlier data); and a damaged store or retired backup (Set up from recovery phrase). */
+ * verified backup (Restore earlier data); a damaged store or retired
+ * backup (Set up from recovery phrase); and a stored value that does not read, of whatever version. */
 export const STORE_SCREENS = {
   refusedPrevious: (folder: string) => refusedScreen(folder, "RetiredPoolWithoutAdopter", "contactsTable", "previous"),
   refusedSupport: (folder: string) => refusedScreen(folder, "ForkStoreShapeMismatch", "shapeMismatch", "support"),
   refusedRestore: (folder: string) => refusedScreen(folder, "PreHistoryFork", "devBuild", "restore"),
   damaged: (folder: string) => refusedScreen(folder, "SnapshotSourceDamaged", "damaged", "damaged"),
   retiredBackup: (folder: string) => refusedScreen(folder, "SchemaHistoryMismatch", "historyMismatch", "retired"),
+  unreadValue,
+  eitherWayOut,
 };
 
 export type StoreScreenName = keyof typeof STORE_SCREENS;

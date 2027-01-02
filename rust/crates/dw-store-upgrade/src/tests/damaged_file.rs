@@ -84,6 +84,31 @@ fn first_applied(f: &Fixture) -> String {
         .unwrap()
 }
 
+/// A rule is the file's own, also one that this version doesn't know: a row that keeps it is
+/// no damage, and one that breaks it is. A log beside the file has the check see both.
+#[test]
+fn a_rule_of_another_version_is_no_damage() {
+    for keeps in [true, false] {
+        let f = current();
+        let word = if keeps { "new-word" } else { "no-such-word" };
+        hot_wal(
+            &f,
+            &format!(
+                "PRAGMA ignore_check_constraints = ON;
+                 ALTER TABLE wallets ADD COLUMN later TEXT CHECK (later IN ('new-word'));
+                 INSERT INTO wallets (wallet_id, network, birth_height, later)
+                 VALUES (zeroblob(32), 'regtest', 0, '{word}')"
+            ),
+        );
+        assert!(log(&f).is_file());
+        if keeps {
+            assert_opens(&f, word);
+        } else {
+            assert_damaged(&f, word);
+        }
+    }
+}
+
 #[test]
 fn a_damaged_file_is_refused_with_its_log_as_without() {
     for with_log in [false, true] {

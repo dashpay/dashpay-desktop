@@ -334,6 +334,24 @@ fn a_replaced_block_ends_an_answer_with_change_and_without() {
     }
 }
 
+/// So it does where the sent mark of the payment does not read.
+#[test]
+fn a_replaced_block_ends_an_answer_whose_sent_mark_does_not_read() {
+    for change in [true, false] {
+        let when = format!("change {change}");
+        let wallet = Wallet::new();
+        let first = wallet.mined_after_a_start(change);
+        let txid = first.txid();
+        super::super::sent_marks_do_not_read(&wallet.session(), wallet.id, txid);
+        wallet.replaces_the_last_block();
+        wallet.taken_back(&first, false, &when);
+        let note = wallet.setting(&answered_key(txid));
+        assert!(note.is_some_and(|note| note.starts_with("0:")), "{when}");
+        wallet.start();
+        wallet.stands(&first, false, false, &format!("{when}: after a start"));
+    }
+}
+
 /// How the app comes to follow what only the headers show.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Follows {

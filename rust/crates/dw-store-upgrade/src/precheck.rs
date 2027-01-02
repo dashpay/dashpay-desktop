@@ -318,6 +318,20 @@ pub(crate) fn finding(report: rusqlite::Result<Vec<String>>) -> Option<String> {
     }
 }
 
+/// The lines of the `report` of a file upstream refuses that name damage in it. None where the
+/// machine could not read a page, nor of broken links, which the next start can repair
+/// ([`REPAIRED_TABLES`]). Upstream looks with a connection that can write, and only for one
+/// does SQLite check the rules of the tables: [`damage_inside`] finds all but those.
+pub fn named_damage(report: &str) -> Vec<&str> {
+    let of_links = |line: &&str| {
+        line.starts_with("foreign_key_check: ") || line.ends_with(" further foreign-key violations")
+    };
+    if finding(Ok(vec![report.to_owned()])).is_none() {
+        return Vec::new();
+    }
+    report.lines().filter(|line| !of_links(line)).collect()
+}
+
 /// Whether `line` of SQLite's report names a page the machine could not read:
 /// "Tree 8 page 9: unable to get the page. error code=266", or, without the
 /// code, "Freelist: failed to get page 7".
@@ -569,7 +583,7 @@ fn persistence_fault(e: &PersistenceError) -> bool {
 /// Upstream failing to decode stored bytes: a defect of the data, whatever
 /// its sources say (a consensus decode reports a short blob as an
 /// `UnexpectedEof` I/O error).
-pub(crate) fn decode_defect(e: &WalletStorageError) -> bool {
+pub fn decode_defect(e: &WalletStorageError) -> bool {
     matches!(
         e,
         WalletStorageError::ConsensusCodec { .. }
