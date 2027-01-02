@@ -454,11 +454,14 @@ impl NetworkSession {
             for (_, account) in &accounts {
                 this.require_wallet(account)
                     .map_err(|_| EngineError::AccountClosed(account.to_string()))?;
+            }
+            // The wallet's own hold too, before the first account goes.
+            for id in (accounts.iter().map(|(_, account)| *account)).chain([id]) {
                 let held = crate::platform::shielded_pool::removal_hold(
                     &this,
                     &live.manager,
                     &live.appdb,
-                    *account,
+                    id,
                 );
                 if let Some(hold) = held.await {
                     return Err(EngineError::ShieldedSpendHeld(hold));
