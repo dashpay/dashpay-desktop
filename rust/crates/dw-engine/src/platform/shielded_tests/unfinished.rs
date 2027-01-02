@@ -1923,6 +1923,32 @@ fn an_unused_shield_stays_ready_while_platform_is_silent() {
     }
 }
 
+/// Platform was away for so long that an unused lock reads Checking: the first
+/// sync pass that reaches it again has the lock asked about, and it is Ready
+/// without the ten minutes' wait.
+#[test]
+fn an_unused_shield_is_ready_again_once_platform_is_back() {
+    let fx = Fixture::new(0);
+    let lib = Arc::new(FakeShielded {
+        locks: vec![lock(2, LockStatus::InstantSendLocked)],
+        ..FakeShielded::default()
+    });
+    let at = restored(2, &lib, SpentRead::Unread);
+    let passed = |reached| (fx.s.hub.auto_checks).passed(fx.wallet, LockKindId::Shielded, reached);
+    passed(false);
+    assert_eq!(check_all(&fx, &lib), [(at, SpentRead::Unread)]);
+    age(&fx, Duration::from_secs(150));
+    assert!(due(&fx, &lib).is_empty());
+
+    (lib.spent_reads.lock().unwrap()).insert(at, SpentRead::Unspent);
+    assert!(passed(true), "the hosts read the list again");
+    assert_eq!(check_all(&fx, &lib), [(at, SpentRead::Unspent)]);
+    assert_eq!(
+        state_of(&fx, &lib),
+        [(LockOrigin::Restored, UnfinishedState::Ready)]
+    );
+}
+
 /// The other device uses its lock right after Platform said it is unused:
 /// once its note is in the balance, the lock no longer counts as on its way,
 /// and it is asked about at once.

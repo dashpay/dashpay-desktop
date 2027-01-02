@@ -26,6 +26,10 @@
 //!   kind does not keep: it stays Checking, held as before, with Check
 //!   again; not read again before [`RECHECK_AFTER`], so every pass ends.
 //!
+//! Platform reached again after a sync pass failed: each lock whose read had
+//! no answer is read once more at once ([`AutoChecks::passed`]), not only
+//! when its wait is over.
+//!
 //! After [`UNREAD_IN_A_ROW`] reads in a row with no proved answer (Platform
 //! unreachable), the pass notes every lock still due as unanswered and
 //! ends, so their Check again shows at once. A read holds no lock; what it
@@ -97,6 +101,10 @@ struct Asked {
     moves: u64,
 }
 
+/// How old a read with no answer must be before Platform's return has it made
+/// again, so a connection that comes and goes asks no more often than this.
+const ASKS_ON_RETURN: Duration = Duration::from_secs(2 * 60);
+
 /// How many reads in a row with no proved answer end a pass.
 pub(crate) const UNREAD_IN_A_ROW: u32 = 3;
 
@@ -124,6 +132,45 @@ impl AutoChecks {
     pub(crate) fn forget(&self, wallet: &WalletId) {
         let mut kinds = self.kinds.lock().unwrap_or_else(PoisonError::into_inner);
         kinds.retain(|(w, _), _| w != wallet);
+    }
+
+    /// A sync pass of the balance `kind` pays into ended, `reached` whether
+    /// Platform answered it. The first that did since one that did not has
+    /// the reads with no answer made again, once. A pass of reads under way
+    /// may still fail for the outage, so its end is waited for. Whether the
+    /// hosts should read the list again: for those, for a wait that ended, or
+    /// for a proof that did, which a timer tells too late after a sleep.
+    pub(crate) fn passed(&self, wallet: WalletId, kind: LockKindId, reached: bool) -> bool {
+        let checks = self.of(wallet, kind);
+        let checked = &mut *checks.lock();
+        let now = Moment::now();
+        let ended: Vec<OutPoint> = (checked.unspent.iter())
+            .filter(|(_, when)| when.slept(now).is_some_and(|age| age >= UNUSED_HOLDS))
+            .map(|(at, _)| *at)
+            .collect();
+        for at in &ended {
+            checked.unspent.remove(at);
+            checked.put_off.insert(*at, 0);
+        }
+        let mut tells = !ended.is_empty();
+        checked.lost |= !reached;
+        if !reached {
+            return tells;
+        }
+        let old = |when: &Moment| when.since(now) >= ASKS_ON_RETURN;
+        if checked.lost && !checked.running && checked.held.values().all(old) {
+            checked.lost = false;
+            checked.again.extend(checked.held.keys());
+            tells |= !checked.held.is_empty();
+        }
+        let remembered = checked.unspent.keys().chain(checked.held.keys());
+        let over: Vec<OutPoint> = (remembered.copied())
+            .filter(|at| !checked.fresh(at, now))
+            .collect();
+        for at in over {
+            tells |= checked.told.insert(at);
+        }
+        tells
     }
 
     /// The balance `kind` pays into moved: what came may be a lock proved
@@ -170,6 +217,14 @@ struct Checked {
     wakes: Option<Instant>,
     /// How often the balance moved ([`AutoChecks::balance_moved`]).
     moves: u64,
+    /// The last sync pass did not reach Platform, or one before it and no
+    /// read was made again since ([`AutoChecks::passed`]).
+    lost: bool,
+    /// The locks to read again now, whatever their wait.
+    again: HashSet<OutPoint>,
+    /// The locks whose wait ended, as the hosts were told, with no answer
+    /// since.
+    told: HashSet<OutPoint>,
 }
 
 impl Checked {
@@ -186,7 +241,8 @@ impl Checked {
     }
 
     fn fresh(&self, at: &OutPoint, now: Moment) -> bool {
-        (self.read_at(at)).is_some_and(|when| when.since(now) < self.wait(at))
+        !self.again.contains(at)
+            && (self.read_at(at)).is_some_and(|when| when.since(now) < self.wait(at))
     }
 
     /// When `at` was proved unused, while that still holds.
@@ -198,6 +254,8 @@ impl Checked {
     /// [`KindChecks::note`].
     fn note(&mut self, at: OutPoint, read: SpentRead) -> bool {
         let now = Moment::now();
+        self.told.remove(&at);
+        self.again.remove(&at);
         self.unspent.remove(&at);
         self.held.remove(&at);
         self.put_off.remove(&at);
@@ -360,12 +418,14 @@ impl KindChecks {
 
     /// The first of `locks`, every lock the caller would check, that no
     /// recent read answered. What was remembered of any other is dropped.
-    pub(super) fn first_due(&self, locks: &[OutPoint]) -> Option<OutPoint> {
+    pub(crate) fn first_due(&self, locks: &[OutPoint]) -> Option<OutPoint> {
         let now = Moment::now();
         let mut checked = self.lock();
         checked.unspent.retain(|at, _| locks.contains(at));
         checked.held.retain(|at, _| locks.contains(at));
         checked.put_off.retain(|at, _| locks.contains(at));
+        checked.again.retain(|at| locks.contains(at));
+        checked.told.retain(|at| locks.contains(at));
         (locks.iter().copied()).find(|at| !checked.fresh(at, now))
     }
 
@@ -375,6 +435,7 @@ impl KindChecks {
         let mut checked = self.lock();
         for at in locks {
             if !checked.fresh(at, now) {
+                checked.again.remove(at);
                 checked.held.insert(*at, now);
             }
         }
@@ -391,6 +452,7 @@ impl KindChecks {
         let now = Moment::now();
         let mut checked = self.lock();
         for at in locks {
+            checked.again.remove(at);
             checked.held.insert(*at, now);
         }
     }
@@ -435,6 +497,8 @@ pub(crate) async fn due(kind: &impl LockKind, checks: &KindChecks) -> Vec<OutPoi
         checked.unspent.retain(|at, _| listed.contains(at));
         checked.held.retain(|at, _| listed.contains(at));
         checked.put_off.retain(|at, _| listed.contains(at));
+        checked.again.retain(|at| listed.contains(at));
+        checked.told.retain(|at| listed.contains(at));
     }
     if restored.is_empty() {
         return restored;
