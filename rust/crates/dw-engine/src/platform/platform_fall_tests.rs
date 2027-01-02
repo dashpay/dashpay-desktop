@@ -1314,3 +1314,108 @@ fn what_another_device_spends_is_listed_as_gone() {
         }
     }
 }
+
+/// A wallet with a done move of its second address, and its first listed with 10
+/// DASH and the only one the next move can draw from, the last read at a height
+/// far above where a test network starts over.
+fn before_a_start_over() -> (World, [PlatformAddress; 2]) {
+    let w = World::generated();
+    let (a, b) = (w.address(0), w.address(1));
+    w.activity();
+    w.net.fund(b, 5 * DASH);
+    w.move_all(&w.f.grant(5 * DASH)).unwrap();
+    w.net.fund(a, 10 * DASH);
+    w.net.height.store(5_000, Ordering::SeqCst);
+    assert_eq!(rows_of(&w, a), (10 * DASH, 0));
+    (w, [a, b])
+}
+
+impl World {
+    /// The test network starts over, `a` at `nonce` with `credits` there.
+    fn starts_over(&self, [a, b]: [PlatformAddress; 2], (nonce, credits): (u32, u64)) {
+        let mut state = self.net.state.lock().unwrap();
+        *state.get_mut(&a).unwrap() = (nonce, credits);
+        *state.get_mut(&b).unwrap() = (0, 0);
+        self.net.height.store(10, Ordering::SeqCst);
+    }
+}
+
+/// What a move took on a test network before that was started over is no part of
+/// what arrives on it since, also where another device used its nonce again.
+#[test]
+fn a_move_done_before_a_network_started_over_adds_nothing_to_what_arrives() {
+    for nonce in [0, 1] {
+        let (mut w, at) = before_a_start_over();
+        let moved = w.move_to(one(), &w.to, &w.f.grant(2 * DASH)).unwrap();
+        assert_eq!(moved.state, PlatformActivityState::Done);
+        assert!(w.moves().iter().any(MoveRecord::unread));
+        w.starts_over(at, (nonce, 2 * DASH));
+        assert_eq!(rows_of(&w, at[0]), (12 * DASH, 0), "{nonce}");
+        w.net.fund(at[0], 5 * DASH);
+        for _ in 0..2 {
+            assert_eq!(rows_of(&w, at[0]), (17 * DASH, 0), "{nonce}, later");
+            w.reopen();
+            w.net.tick();
+        }
+        assert_eq!(w.read_balance(at[0]), 7 * DASH);
+    }
+}
+
+/// A move still open when a test network starts over, answered before or not: what
+/// arrives beside it is listed less what the address lost since, once it lands there
+/// or another device takes its nonce.
+#[test]
+fn a_move_open_while_a_network_starts_over_adds_nothing_to_what_arrives() {
+    for (answered, lands) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("answered: {answered}, lands: {lands}");
+        let (mut w, at) = before_a_start_over();
+        w.net.then(Act::Lost);
+        let open = w.move_to(one(), &w.to, &w.f.grant(2 * DASH)).unwrap();
+        assert_eq!(open.state, PlatformActivityState::Pending, "{case}");
+        let sent = w.net.sent().len() - 1;
+        let mut moves = w.moves();
+        let it = moves.iter_mut().find(|m| m.id == open.id).unwrap();
+        it.answered = answered;
+        w.store(&moves);
+        w.starts_over(at, (0, 2 * DASH));
+        assert_eq!(rows_of(&w, at[0]), (10 * DASH, 0), "{case}, open");
+        w.net.fund(at[0], 5 * DASH);
+        let took = if lands {
+            assert!(w.net.execute_sent(sent));
+            DASH + w.net.fee()
+        } else {
+            w.net.state.lock().unwrap().get_mut(&at[0]).unwrap().0 = 1;
+            w.net.lose(at[0], DASH / 10);
+            DASH / 10
+        };
+        w.net.tick();
+        for _ in 0..2 {
+            assert_eq!(rows_of(&w, at[0]), (17 * DASH - took, 0), "{case}");
+            w.reopen();
+            w.net.tick();
+        }
+        assert_eq!(w.read_balance(at[0]), 7 * DASH - took, "{case}");
+        w.net.fund(at[0], 3 * DASH);
+        assert_eq!(rows_of(&w, at[0]), (20 * DASH - took, 0), "{case}, later");
+    }
+}
+
+/// An add read while it was open on a test network before that was started over, and
+/// applied there again: its rise is its own, not received.
+#[test]
+fn a_fund_open_while_a_network_starts_over_is_not_received() {
+    let (w, at) = before_a_start_over();
+    drop(w.fund_of(1, at[0], 5 * DASH));
+    w.net.fund(at[0], 5 * DASH);
+    assert_eq!(rows_of(&w, at[0]), (10 * DASH, 0), "read while open");
+    w.starts_over(at, (0, 0));
+    assert_eq!(rows_of(&w, at[0]), (10 * DASH, 0), "started over");
+    w.net.fund(at[0], 5 * DASH);
+    w.fund_adds(1, at[0], 5 * DASH, 5 * DASH);
+    for _ in 0..2 {
+        w.net.tick();
+        assert_eq!(rows_of(&w, at[0]), (10 * DASH, 0), "applied again");
+    }
+    w.net.fund(at[0], 3 * DASH);
+    assert_eq!(rows_of(&w, at[0]), (13 * DASH, 0), "later");
+}

@@ -2280,7 +2280,9 @@ impl Fall {
         let mut falls: BTreeMap<String, Self> = BTreeMap::new();
         for m in moves {
             let kept = m.credits.saturating_sub(m.given());
-            let open = m.fee_taken.is_none() && !m.answered;
+            // An answer of before a test network was started over says nothing.
+            let known = m.answered && m.inputs.iter().all(|i| i.before > 0);
+            let open = m.fee_taken.is_none() && !known;
             for i in (m.inputs.iter())
                 .filter(|i| i.unseen > 0 && Self::counts(m, &i.address, seen, baseline))
             {
@@ -4230,13 +4232,20 @@ async fn observe(
                 m.seen_at = Some(OLD_CHAIN);
             }
             for input in &mut m.inputs {
-                if done && old {
+                if done {
+                    // Also where another device used its nonce here again: what
+                    // it took there is no part of these balances.
                     input.unseen = 0;
-                } else if !done {
+                } else {
                     // What it held on the old chain says nothing of this one.
                     input.before = 0;
                 }
             }
+        }
+        // Applied here again, what was read of a fund there is still to come.
+        for fund in (funds.iter_mut()).filter(|f| f.state == PlatformActivityState::Pending) {
+            fund.absorbed = 0;
+            fund.claims.clear();
         }
     }
     settle_with(moves, seen, exits);

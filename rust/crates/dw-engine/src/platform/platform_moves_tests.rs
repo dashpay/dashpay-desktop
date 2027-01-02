@@ -2404,6 +2404,7 @@ fn one_open_move_leaves_the_fall_open() {
         let mut m = record(id, 1, &[("a", nonce)]);
         (m.state, m.rule) = (PlatformActivityState::Done, FALL_RULE);
         (m.answered, m.inputs[0].unseen) = (answered, 1);
+        m.inputs[0].before = 9;
         m
     };
     for (first, second) in [(true, true), (true, false), (false, true), (false, false)] {
