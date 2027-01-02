@@ -6621,6 +6621,36 @@ mod tests {
         assert!(!pays(21, None, false));
     }
 
+    /// The wallet has as many of the four small denominations as it may, all mixed, and
+    /// 0.89 of 12 DASH to go: the only one it could still make, of 10 DASH, is more than
+    /// any queue would take, so its fee is not paid. With room for a smaller one it is.
+    #[test]
+    fn denominations_are_made_only_where_one_can_be_mixed() {
+        let settings = CoinJoinSettings {
+            denoms_goal: 10,
+            denoms_hard_cap: 10,
+            target_amount_dash: 12,
+            ..CoinJoinSettings::default()
+        };
+        let made = |of_the_smallest: usize| {
+            let none = rounds::ROUNDS_NOT_DENOMINATED;
+            let mut coins = vec![coin(99, 11 * DASH, false, none, false, A)];
+            let stock = [10, 10, 10, of_the_smallest];
+            let values = (DENOMINATIONS[1..].iter().zip(stock))
+                .flat_map(|(value, n)| std::iter::repeat_n(*value, n));
+            coins.extend((1..).zip(values).map(|(n, v)| coin(n, v, true, 4, true, C)));
+            let view = view_of(coins);
+            let plan = view.pass_plan(dashcore::Network::Testnet, &settings, None);
+            match plan.step {
+                PassStep::Denominate(_, plan) => Some(plan.outputs),
+                PassStep::NotEnough => None,
+                _ => panic!("neither"),
+            }
+        };
+        assert_eq!(made(10), None);
+        assert!(made(9).unwrap().contains(&SMALLEST_DENOMINATION));
+    }
+
     /// Goal 10 (gap 5): ten fully mixed 0.01 coins and no 0.1 promote (ten
     /// 0.001 coins keep them from being demoted); one locked, nine are left
     /// and nothing does. Without V24 nothing does either.
