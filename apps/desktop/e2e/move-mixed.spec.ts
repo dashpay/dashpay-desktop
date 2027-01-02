@@ -334,7 +334,7 @@ test("Return to Core with unknown outcome offers Try again (resend)", async ({ p
   expect(errors).toEqual([]);
 });
 
-// A CoinJoin coin too small for the move stays out of Max's quote: Continue goes on with the Dash wallet's own coins,
+// A CoinJoin coin too small for the move is not offered for Max: Continue goes on with the Dash wallet's own coins,
 // and starts no move of mixed coins, which would find nothing.
 for (const [route, go] of [["coreToShielded", "shielded-go"], ["coreToPlatform", "platform-fund-go"]] as const)
   for (const [name, duffs, mixed] of [["too small to move", 10_000, false], ["large enough to move", 30_000_000, true]] as const)
@@ -343,10 +343,11 @@ for (const [route, go] of [["coreToShielded", "shielded-go"], ["coreToPlatform",
       await page.getByTestId("toolbar").waitFor();
       await oneCoinJoinCoin(page, duffs);
       await openTransfer(page, route);
-      await page.getByTestId("transfer-include-mixed").check();
+      if (mixed) await page.getByTestId("transfer-include-mixed").check();
       await page.getByTestId("transfer-max").click();
       await expect(page.getByTestId("transfer-amount")).not.toHaveValue("");
       await expect(page.getByTestId("transfer-continue")).toBeEnabled();
+      await expect(page.getByTestId("transfer-include-mixed")).toHaveCount(mixed ? 1 : 0);
       await page.getByTestId("transfer-continue").click();
       if (mixed) {
         await expect(body(page)).toHaveAttribute("data-step", "confirm");

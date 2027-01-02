@@ -560,7 +560,7 @@ test("In progress: each state's row and action; nothing on a conflicted one", as
   expect(await seriousAxeViolations(page)).toEqual([]);
   // A dissolution still sends again: the confirm names the row's debit (penalty and fee), and the grant sends it.
   await page.getByTestId(`mn-op-resend-${OP_DISSOLVE}`).click();
-  await expect(page.getByTestId("mn-op-resend-text")).toHaveText("Send the same transaction again. At most 25.00000453 tDASH leaves your wallet.");
+  await expect(page.getByTestId("mn-op-resend-text")).toHaveText("Send the same transaction again. At most 25.000453 tDASH leaves your wallet.");
   await page.getByTestId("mn-op-resend-passphrase").fill("demo");
   await page.getByTestId("mn-op-resend-confirm").click();
   await expect(page.getByTestId("mn-op-resend-sheet")).toHaveCount(0);
@@ -632,7 +632,7 @@ for (const theme of ["light", "dark"] as const)
     await page.getByTestId("reg-passphrase").fill("demo");
     await page.getByTestId("reg-submit").click();
     await expect(page.getByTestId("reg-done-body")).toBeVisible();
-    expect(await lastCap(page)).toBe(573);
+    expect(await lastCap(page)).toBe(57_300);
     expect(errors).toEqual([]);
   });
 
