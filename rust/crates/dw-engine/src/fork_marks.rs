@@ -127,19 +127,45 @@ pub(crate) fn is_marked(appdb: &AppDb, wallet: WalletId, txid: Txid) -> dw_appdb
 }
 
 /// The settings that mark each of `records`, a record and the block the network
-/// replaced, `locked` those with a verified InstantSend lock. What was noted of the
-/// network's answer goes with the block: nobody can tell again.
+/// replaced, `locked` those with a verified InstantSend lock. What is noted of the network's
+/// answer ends with them (`abandoned_payment::answers_over`).
 pub(crate) fn writes(
     records: &[(Txid, BlockHash)],
     locked: &HashSet<Txid>,
 ) -> Vec<(String, Option<String>)> {
     (records.iter())
-        .flat_map(|(txid, block)| {
+        .map(|(txid, block)| {
             let value = ForkMark::value(block, locked.contains(txid));
-            let answered = crate::platform::abandoned_payment::answered_key(*txid);
-            [(key(txid), Some(value)), (answered, None)]
+            (key(txid), Some(value))
         })
         .collect()
+}
+
+/// The transactions that spent coins of `wallet` in blocks above `height` that are
+/// `replaced`, each with its block, as wallet.sqlite has them (read-only). One that pays
+/// the wallet nothing has no record in its block where that was read after a start.
+pub(crate) fn spenders(
+    db_path: &Path,
+    wallet: &[u8; 32],
+    height: u32,
+    replaced: impl Fn(u32, &BlockHash) -> bool,
+) -> Result<BTreeMap<Txid, BlockHash>, rusqlite::Error> {
+    let conn = read_only(db_path)?;
+    let mut stmt = conn.prepare(
+        "SELECT spender_txid, height, block_hash FROM core_block_spends \
+         WHERE wallet_id = ?1 AND height > ?2",
+    )?;
+    let mut rows = stmt.query(rusqlite::params![&wallet[..], i64::from(height)])?;
+    let mut out = BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        let (txid, height, hash): (Vec<u8>, u32, Vec<u8>) = (row.get(0)?, row.get(1)?, row.get(2)?);
+        if let (Ok(txid), Ok(hash)) = (Txid::from_slice(&txid), BlockHash::from_slice(&hash))
+            && replaced(height, &hash)
+        {
+            out.insert(txid, hash);
+        }
+    }
+    Ok(out)
 }
 
 fn key(txid: &Txid) -> String {
@@ -340,7 +366,22 @@ impl ForkMarker {
                 .filter(|(_, (height, _))| *height > fork)
                 .map(|(txid, (_, hash))| (txid, hash)),
         );
-        if marks.is_empty() {
+        // A spend goes with its block, so one that is there is in it again. A record stays:
+        // it was in that block since only where its mark went.
+        let mut spent = spenders(&self.db_path, &wallet, fork, |_, _| true)
+            .map_err(|e| format!("reading the coins spent above a fork: {e}"))?;
+        spent.retain(|txid, _| !marks.contains_key(txid));
+        let appdb = self.appdb()?;
+        let over = (|| {
+            let marked = load(&appdb, WalletId(wallet))?;
+            let known =
+                |t: &Txid, b: &BlockHash| marked.get(t).is_some_and(|m| m.block == Some(*b));
+            let anew = marks.iter().filter(|(txid, block)| !known(txid, block));
+            let anew = anew.chain(&spent).map(|(txid, block)| (*txid, *block));
+            crate::platform::abandoned_payment::answers_over(&appdb, WalletId(wallet), anew, true)
+        })()
+        .map_err(|e| format!("reading what was answered above a fork: {e}"))?;
+        if marks.is_empty() && over.is_empty() {
             return Ok(());
         }
         let txids: Vec<Txid> = marks.keys().copied().collect();
@@ -349,8 +390,9 @@ impl ForkMarker {
             None => txids.iter().copied().collect(),
         };
         let records: Vec<_> = marks.iter().map(|(t, h)| (*t, *h)).collect();
-        let writes = writes(&records, &locked);
-        self.mark(&*self.appdb()?, wallet, &writes, txids.into_iter())
+        let mut writes = writes(&records, &locked);
+        writes.extend(over);
+        self.mark(&appdb, wallet, &writes, txids.into_iter())
             .map_err(|e| format!("storing the records a fork replaced: {e}"))?;
         tracing::warn!(wallet = %WalletId(wallet), fork, records = marks.len(), "marked the stored records a fork replaced the block of");
         #[cfg(test)]
@@ -427,6 +469,15 @@ fn carried(
         })
 }
 
+fn read_only(db_path: &Path) -> Result<rusqlite::Connection, rusqlite::Error> {
+    let conn = rusqlite::Connection::open_with_flags(
+        db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    Ok(conn)
+}
+
 /// The records of `wallet` wallet.sqlite holds in a block above `height`,
 /// with that block's hash (read-only).
 fn mined_above(
@@ -434,11 +485,7 @@ fn mined_above(
     wallet: &[u8; 32],
     height: u32,
 ) -> Result<BTreeMap<Txid, BlockHash>, rusqlite::Error> {
-    let conn = rusqlite::Connection::open_with_flags(
-        db_path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    let conn = read_only(db_path)?;
     let mut stmt = conn.prepare(
         "SELECT txid, block_hash FROM core_transactions \
          WHERE wallet_id = ?1 AND height > ?2 AND block_hash IS NOT NULL",

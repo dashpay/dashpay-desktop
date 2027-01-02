@@ -185,22 +185,38 @@ pub(crate) fn step_keys(
         .collect())
 }
 
+/// The settings that a sent mark is, each with its value.
+type SentRows = Vec<(String, Option<String>)>;
+
 /// The transaction bound to the key `invoice` (hex) of one of `wallet`'s two-step
-/// payments, while that is marked sent.
+/// payments, while that is marked sent, and the rows that say so, as far as they read.
 pub(super) fn sent_step(
     db: &AppDb,
     wallet: WalletId,
     invoice: &str,
-) -> dw_appdb::Result<Option<dashcore::Txid>> {
-    let prefix = crate::tx_actions::INVOICE_TX_PREFIX;
-    let rows = db.settings_with_prefix_lossy(&wallet.to_string(), prefix)?;
+) -> dw_appdb::Result<Option<(dashcore::Txid, SentRows)>> {
+    use crate::tx_actions::{INVOICE_TX_PREFIX, SENT_PREFIX, SENT_TX_PREFIX, has_sent_mark};
+    let scope = wallet.to_string();
+    let rows = db.settings_with_prefix_lossy(&scope, INVOICE_TX_PREFIX)?;
     let bound = (rows.iter())
         .find(|(_, value)| value.as_deref() == Some(invoice))
-        .and_then(|(key, _)| key.get(prefix.len()..)?.parse().ok());
-    match bound {
-        Some(txid) if crate::tx_actions::has_sent_mark(db, wallet, txid)? => Ok(Some(txid)),
-        _ => Ok(None),
+        .and_then(|(key, _)| key.get(INVOICE_TX_PREFIX.len()..)?.parse().ok());
+    let Some(txid) = bound else {
+        return Ok(None);
+    };
+    if !has_sent_mark(db, wallet, txid)? {
+        return Ok(None);
     }
+    let mut sent = Vec::new();
+    for prefix in [SENT_PREFIX, SENT_TX_PREFIX] {
+        let key = format!("{prefix}{txid}");
+        match db.setting_kept(&scope, &key)? {
+            Some(Some(value)) => sent.push((key, Some(value))),
+            Some(None) => {}
+            None => sent.push((key, None)),
+        }
+    }
+    Ok(Some((txid, sent)))
 }
 
 /// What is kept of the answer to `txid`, the second step of the two-step payment `id`.

@@ -1001,14 +1001,23 @@ impl NetworkSession {
                     None => route_more::sent_step(db, wallet, &invoice)?,
                     Some(_) => None,
                 };
-                let was_step = was_step.map(abandoned_payment::step_key);
+                let (mark, sent) = match was_step {
+                    Some((txid, sent)) => (Some(abandoned_payment::step_key(txid)), sent),
+                    None => (None, Vec::new()),
+                };
                 if new.is_none() {
                     writes.push((&scope, &beside, None));
                 }
-                if let Some(mark) = &was_step {
+                if let Some(mark) = &mark {
                     writes.push((&scope, mark, Some("1")));
                 }
-                db.set_scoped_settings_if_durable(Some((&scope, &key, Some(&old))), &writes)
+                // The mark goes with the sent mark: not once that went meanwhile.
+                let mut guards = vec![(scope.as_str(), key.as_str(), Some(old.as_str()))];
+                guards.extend(
+                    (sent.iter())
+                        .map(|(key, value)| (scope.as_str(), key.as_str(), value.as_deref())),
+                );
+                db.set_scoped_settings_guarded_durable(&guards, &writes)
             })
             .await?;
         if !written {
@@ -2647,7 +2656,7 @@ impl NetworkSession {
             Ok(asks) => asks,
             Err(error) => {
                 tracing::debug!(%wallet, %error, "what stands before a two-step payment is looked at again at a later read");
-                if v.record.auto && offers {
+                if v.record.auto && offers && !matches!(v.auto, RouteAuto::Refused(_)) {
                     v.auto = RouteAuto::Armed;
                 }
                 return;

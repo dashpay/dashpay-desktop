@@ -2510,21 +2510,20 @@ fn an_answer_counts_only_since_the_last_replaced_block() {
         let (record, txid) = f.answered(Ok(()));
         let mut f = f.reopen();
         assert!(!f.is_asked_about(txid), "{read:?}: answered");
+        f.mined_in_chain(6, f.sent_tx(&record.id));
+        until("its block is there", || {
+            f.entry_of(txid) == Some((Some(6), false))
+        });
+        if read == Read::WhileMined {
+            f.noted_in_a_block(&record.id, txid);
+        }
+        assert!(!f.is_asked_about(txid), "{read:?}: in a block");
         if read == Read::Closed {
-            let block = dashcore::BlockHash::from_byte_array([6; 32]);
-            for (key, value) in crate::fork_marks::writes(&[(txid, block)], &Default::default()) {
-                f.set(&key, value.as_deref());
-            }
+            f.active_header(6, dashcore::BlockHash::from_byte_array([0xff; 32]));
+            f.engine.block_on(f.session.note_replaced_blocks());
+            crate::chain_gaps::tests::write_headers(f.session.data_dir(), 0, |_| true);
             f = f.reopen();
         } else {
-            f.mined_in_chain(6, f.sent_tx(&record.id));
-            until("its block is there", || {
-                f.entry_of(txid) == Some((Some(6), false))
-            });
-            if read == Read::WhileMined {
-                f.noted_in_a_block(&record.id, txid);
-            }
-            assert!(!f.is_asked_about(txid), "{read:?}: in a block");
             f.replaced_and_followed(txid);
         }
         let says = ["\"taken\"", "\"mined\""][usize::from(read == Read::WhileMined)];

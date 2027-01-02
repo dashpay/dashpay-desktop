@@ -17,9 +17,11 @@ use crate::chain_gaps::SavedHeaders;
 use crate::coins::appdb_job;
 use crate::events::SessionHub;
 use crate::fork_marks::ForkMarker;
+use crate::platform::abandoned_payment::answers_over;
 use crate::replay_record::ReplayRecords;
 use crate::scanned_block::{Block, OnChain, REPLACED_AT_MOST, ScannedBlock, back_to, on_chain};
 use crate::session::NetworkSession;
+use crate::tx_actions::as_settings;
 use crate::{EngineError, WalletId};
 
 pub(crate) const KEY: &str = "off_chain";
@@ -690,6 +692,22 @@ impl Closed<'_> {
         let started = note.clone();
         appdb_job(Arc::clone(self.appdb), move |db| started.write(db, wallet)).await?;
         crate::chain_files::cut(self.data_dir, "off_chain.started")?;
+        // Before those spends go: nothing else names a payment without a record there.
+        let (path, chain) = (wallet_db.clone(), holds.clone());
+        let spent = tokio::task::spawn_blocking(move || {
+            let chain: HashMap<u32, BlockHash> =
+                chain.iter().map(|e| (e.height, e.chain)).collect();
+            crate::fork_marks::spenders(&path, &wallet.0, 0, |height, block| {
+                chain.get(&height).is_some_and(|there| there != block)
+            })
+        })
+        .await?
+        .map_err(|e| EngineError::Storage(format!("what spent the coins there: {e}")))?;
+        let over = move |db: &AppDb| {
+            let over = answers_over(db, wallet, spent, false)?;
+            db.set_settings_durable(&wallet.to_string(), &as_settings(&over))
+        };
+        appdb_job(Arc::clone(self.appdb), over).await?;
         let (records, mut locked) = {
             let (persister, holds) = (Arc::clone(self.persister), holds.clone());
             let dir = self.data_dir.to_path_buf();
@@ -720,7 +738,11 @@ impl Closed<'_> {
         note.awaited.extend(records.iter().map(|r| r.0));
         let scope = wallet.to_string();
         let local = local_scope(&scope);
+        let replaced = records.clone();
+        let over = move |db: &AppDb| answers_over(db, wallet, replaced, false);
+        let over = appdb_job(Arc::clone(self.appdb), over).await?;
         let mut more: Vec<_> = (crate::fork_marks::writes(&records, &locked).into_iter())
+            .chain(over)
             .map(|(key, value)| (scope.clone(), key, value))
             .collect();
         more.push((local.clone(), KEY.into(), note.encode()));
@@ -1054,9 +1076,12 @@ impl NetworkSession {
         let known = move |db: &AppDb| crate::fork_marks::load(db, wallet);
         let known = appdb_job(Arc::clone(&live.appdb), known).await?;
         locked.extend(known.iter().filter(|(_, m)| m.locked).map(|(t, _)| *t));
-        let marks = crate::fork_marks::writes(&records, &locked);
-        let forks = Arc::clone(&live.store.forks);
-        let write = move |db: &AppDb| forks.mark(db, wallet.0, &marks, txids.into_iter());
+        let mut marks = crate::fork_marks::writes(&records, &locked);
+        let (forks, replaced) = (Arc::clone(&live.store.forks), records.clone());
+        let write = move |db: &AppDb| {
+            marks.extend(answers_over(db, wallet, replaced, false)?);
+            forks.mark(db, wallet.0, &marks, txids.into_iter())
+        };
         appdb_job(Arc::clone(&live.appdb), write).await?;
         let out = history.with_wallet(wallet, |h| h.take_out_stored(&records, &locked));
         self.hub.pump.mark_history(wallet, Some(&out));

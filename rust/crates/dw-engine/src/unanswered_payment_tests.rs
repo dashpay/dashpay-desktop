@@ -53,7 +53,8 @@ impl Wallet {
         };
         dash_spv::EventHandler::on_sync_event(&*self.session().hub, &answer);
         eventually("the answer is kept", || {
-            self.setting(&answered_key(tx.txid())).is_some()
+            let kept = self.setting(&answered_key(tx.txid()));
+            kept.is_some_and(|kept| kept.starts_with('1'))
         });
     }
 
@@ -186,6 +187,122 @@ fn a_payment_the_history_does_not_have_is_asked_about() {
     wait_stored(&wallet.session(), wallet.id, &[first.txid()]);
     forget(&first);
     wallet.assert_asks(1, &[], "in a block");
+}
+
+impl Wallet {
+    /// A payment that the network took, with change or none, in a block that is read
+    /// after a start: without change the store has no record of it there.
+    fn mined_after_a_start(&self, change: bool) -> Transaction {
+        let source = CoinSource::Outpoints(vec![self.coins[0]]);
+        let amount = if change { COIN / 4 } else { COIN };
+        let (_, seen) = self.send(source, amount, !change, Handed::Over, None);
+        let tx = seen[0].0.clone();
+        assert_eq!(tx.output.len(), 1 + usize::from(change));
+        self.records(&tx);
+        self.assert_asks(1, &[], "answered");
+        self.restart();
+        self.in_the_next_block(&tx);
+        self.scan();
+        eventually("its block is stored", || {
+            self.spenders().contains(&tx.txid())
+        });
+        self.assert_asks(1, &[], "in a block");
+        tx
+    }
+
+    /// What spent the wallet's coins in the blocks its store knows.
+    fn spenders(&self) -> Vec<Txid> {
+        let db = self
+            .session()
+            .data_dir()
+            .join(crate::session::WALLET_DB_FILE);
+        let all = |_, _: &dashcore::BlockHash| true;
+        let spent = crate::fork_marks::spenders(&db, &self.id.0, 0, all);
+        spent.unwrap().into_keys().collect()
+    }
+
+    /// The headers have another block in the place of the last one, and the app compares
+    /// them: what it scans is as before. They are saved for the next start.
+    fn headers_replace_the_last_block(&self) {
+        let (session, there) = (
+            self.session(),
+            dashcore::BlockHash::from_byte_array([0xff; 32]),
+        );
+        let chain = [(self.tip.get(), there)];
+        super::super::own_spend_disk_tests::header_chain(&session, &chain);
+        self.engine.block_on(session.note_replaced_blocks());
+        self.engine.block_on(session.settle_fork_marks(self.id));
+        session.hub.settle_rereads();
+        crate::chain_gaps::tests::write_headers(session.data_dir(), 0, |_| true);
+    }
+}
+
+/// A replaced block ends the answer of a payment with change and of one without, which has
+/// no record there. The wallet follows it, and the next starts change nothing.
+#[test]
+fn a_replaced_block_ends_an_answer_with_change_and_without() {
+    for change in [true, false] {
+        let when = format!("change {change}");
+        let wallet = Wallet::new();
+        let first = wallet.mined_after_a_start(change);
+        wallet.replaces_the_last_block();
+        wallet.assert_asks(1, &[&first], &format!("{when}: replaced"));
+        wallet.start();
+        wallet.assert_asks(1, &[&first], &format!("{when}: after a start"));
+        wallet.answers(&first);
+        wallet.assert_asks(1, &[], &format!("{when}: answered again"));
+        wallet.start();
+        wallet.assert_asks(1, &[], &format!("{when}: answered, after a start"));
+    }
+}
+
+/// The headers show it while the app runs or at its next start. An answer from before that
+/// is over, and one since then counts, also when a later start looks at that block again.
+#[test]
+fn an_answer_counts_once_it_follows_the_replaced_block() {
+    for change in [true, false] {
+        for (before, closed) in [(false, false), (true, false), (false, true)] {
+            let when = format!("change {change}, before {before}, closed {closed}");
+            let wallet = Wallet::new();
+            let first = wallet.mined_after_a_start(change);
+            if before {
+                wallet.answers(&first);
+            }
+            wallet.headers_replace_the_last_block();
+            if closed {
+                wallet.start();
+            }
+            wallet.assert_asks(1, &[&first], &format!("{when}: replaced"));
+            wallet.answers(&first);
+            wallet.assert_asks(1, &[], &format!("{when}: answered since"));
+            for _ in 0..2 {
+                wallet.start();
+                assert!(!wallet.spenders().contains(&first.txid()), "taken back");
+                wallet.assert_asks(1, &[], &format!("{when}: after a start"));
+            }
+        }
+    }
+}
+
+/// A replaced block with another payment's spend of the same coin ends no answer.
+#[test]
+fn a_replaced_block_ends_only_the_answers_of_what_was_in_it() {
+    let wallet = Wallet::new();
+    let first = wallet.sends(&new(&[FOREIGN], 0));
+    wallet.answers(&first);
+    let note = || wallet.setting(&answered_key(first.txid()));
+    let kept = note();
+    let to = vec![(super::super::elsewhere(), COIN - 1_000)];
+    let rival = super::super::spend_of(first.input[0].previous_output, to);
+    wallet.in_the_next_block(&rival);
+    wallet.scan();
+    eventually("its block is stored", || {
+        wallet.spenders().contains(&rival.txid())
+    });
+    wallet.replaces_the_last_block();
+    wallet.session().hub.settle_rereads();
+    assert_eq!(note(), kept);
+    wallet.assert_asks(1, &[], "the answer counts");
 }
 
 /// Another payment with the coin of one that the history doesn't have ends the question
@@ -530,7 +647,9 @@ fn a_payment_out_of_its_block_is_asked_about() {
         wallet.assert_asks(1, &[], &format!("{when}: in a block"));
         wallet.replaces_the_last_block();
         eventually("the answer goes with the block", || {
-            wallet.setting(&note).is_none()
+            wallet
+                .setting(&note)
+                .is_some_and(|kept| kept.starts_with("0:"))
         });
         wallet.assert_asks(1, &[&first], &format!("{when}: out of it"));
         wallet.start();

@@ -24,7 +24,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::Arc;
 
-use dashcore::{Address, OutPoint, ScriptBuf, Transaction, Txid};
+use dashcore::{Address, BlockHash, OutPoint, ScriptBuf, Transaction, Txid};
 use dpp::address_funds::OrchardAddress;
 use dpp::platform_value::string_encoding::Encoding;
 use serde::{Deserialize, Serialize};
@@ -61,8 +61,19 @@ pub(crate) fn recipient_key(txid: &str) -> String {
     format!("{RECIPIENT_PREFIX}{txid}")
 }
 
-/// What [`ANSWERED_PREFIX`] keeps.
+/// What [`ANSWERED_PREFIX`] keeps: with [`ANSWER_OVER`] after it, and the block, where the
+/// answer came once the network had replaced that.
 const ANSWERED_FORMAT: &str = "1";
+/// In its place, with the block the network replaced: no answer from before that counts.
+const ANSWER_OVER: &str = "0";
+
+fn is_answer(kept: &str) -> bool {
+    kept.split(':').next() == Some(ANSWERED_FORMAT)
+}
+
+fn is_over(kept: &str) -> bool {
+    kept.split(':').next() == Some(ANSWER_OVER)
+}
 
 pub(crate) fn answered_key(txid: Txid) -> String {
     format!("{ANSWERED_PREFIX}{txid}")
@@ -75,6 +86,28 @@ pub(crate) const STEP_PREFIX: &str = "second-step:";
 
 pub(crate) fn step_key(txid: Txid) -> String {
     format!("{STEP_PREFIX}{txid}")
+}
+
+/// The settings that end the answers to those of `replaced` that `wallet` sent, each with the
+/// block the network replaced. One that came since counts, when that block is looked at
+/// another time, unless the payment was in it `again`.
+pub(crate) fn answers_over(
+    db: &dw_appdb::AppDb,
+    wallet: WalletId,
+    replaced: impl IntoIterator<Item = (Txid, BlockHash)>,
+    again: bool,
+) -> dw_appdb::Result<Vec<(String, Option<String>)>> {
+    let scope = wallet.to_string();
+    let mut over = Vec::new();
+    for (txid, block) in replaced {
+        let key = answered_key(txid);
+        let kept = db.setting_lossy(&scope, &key)?;
+        let known = kept.is_some_and(|kept| kept.ends_with(&format!(":{block}")));
+        if (again || !known) && has_sent_mark(db, wallet, txid)? {
+            over.push((key, Some(format!("{ANSWER_OVER}:{block}"))));
+        }
+    }
+    Ok(over)
 }
 
 /// Whether `kept`, a payment's [`ask_key`], says only that others went past it: it
@@ -314,6 +347,10 @@ fn sent_without_note(
     let mut steps = None;
     let mut sent = Vec::new();
     for (txid, tx, coins) in marks.chain(left_out) {
+        let noted = db.setting_lossy(&scope, &answered_key(txid))?;
+        if noted.as_deref().is_some_and(is_answer) {
+            continue;
+        }
         let of = db.setting_kept(&scope, &invoice_tx_key(&txid.to_string()))?;
         let step = match of.flatten() {
             Some(of) => {
@@ -323,7 +360,12 @@ fn sent_without_note(
                 };
                 match steps.get(&of) {
                     // What it says is from before the network replaced its block.
-                    Some(_) if crate::fork_marks::is_marked(db, wallet, txid)? => Some(None),
+                    Some(_)
+                        if noted.as_deref().is_some_and(is_over)
+                            || crate::fork_marks::is_marked(db, wallet, txid)? =>
+                    {
+                        Some(None)
+                    }
                     Some(id) => Some(crate::send::step_answer(db, wallet, id, txid)?),
                     None if db.setting_kept(&scope, &step_key(txid))?.is_some() => Some(None),
                     None => continue,
@@ -331,10 +373,6 @@ fn sent_without_note(
             }
             None => None,
         };
-        let noted = db.setting_lossy(&scope, &answered_key(txid))?;
-        if noted.as_deref() == Some(ANSWERED_FORMAT) {
-            continue;
-        }
         sent.push(Sent {
             txid,
             tx,
@@ -894,10 +932,17 @@ impl NetworkSession {
         for wallet in wallets {
             let noted = self.appdb_op(move |db| {
                 let (scope, key) = (wallet.to_string(), answered_key(txid));
-                let is_new = has_sent_mark(db, wallet, txid)?
-                    && db.setting_lossy(&scope, &key)?.as_deref() != Some(ANSWERED_FORMAT);
+                let kept = db.setting_lossy(&scope, &key)?;
+                let is_new =
+                    has_sent_mark(db, wallet, txid)? && !kept.as_deref().is_some_and(is_answer);
                 if is_new {
-                    db.set_setting(&scope, &key, Some(ANSWERED_FORMAT))?;
+                    let since = (kept.as_deref().filter(|kept| is_over(kept)))
+                        .and_then(|kept| kept.split_once(':'));
+                    let value = match since {
+                        Some((_, block)) => format!("{ANSWERED_FORMAT}:{block}"),
+                        None => ANSWERED_FORMAT.to_owned(),
+                    };
+                    db.set_setting(&scope, &key, Some(&value))?;
                 }
                 Ok(is_new)
             });
