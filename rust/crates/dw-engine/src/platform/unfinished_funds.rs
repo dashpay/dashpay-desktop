@@ -26,6 +26,7 @@
 //! removed). Neither settles the lock.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use dashcore::{OutPoint, ScriptBuf, Txid};
@@ -60,6 +61,8 @@ pub(crate) struct FundLocks<'a, L> {
     applied: Mutex<Option<Applied>>,
     /// The credits the last settle recorded.
     credited: Mutex<Option<u64>>,
+    /// The last [`LockKind::unknown_locks`] could not read the fund records.
+    unread: AtomicBool,
 }
 
 struct Applied {
@@ -76,7 +79,14 @@ impl<'a, L: FundLib> FundLocks<'a, L> {
             lib,
             applied: Mutex::default(),
             credited: Mutex::default(),
+            unread: AtomicBool::new(false),
         }
+    }
+
+    /// Whether the last list was made without the fund records, which could not
+    /// be read: what reads Checking there may be one that was never tried.
+    pub(crate) fn unread(&self) -> bool {
+        self.unread.load(Ordering::Relaxed)
     }
 
     /// The credits the last settle recorded as the fund's.
@@ -166,7 +176,9 @@ impl<L: FundLib> LockKind for FundLocks<'_, L> {
         let mut outpoints = self.marks(Mark::Unknown).await;
         let rows = self.lib.fund_lock_rows().await;
         let locks = rows.iter().map(|l| l.info.outpoint);
-        outpoints.extend(platform_moves::may_be_applied(self.session, self.wallet, locks).await);
+        let (may_be, read) = platform_moves::may_be_applied(self.session, self.wallet, locks).await;
+        self.unread.store(!read, Ordering::Relaxed);
+        outpoints.extend(may_be);
         Marks {
             outpoints,
             txids: HashSet::new(),

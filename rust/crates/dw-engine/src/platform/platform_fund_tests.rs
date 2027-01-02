@@ -4320,6 +4320,8 @@ fn an_add_whose_record_cannot_be_read_reads_checking() {
             Stored::None => Ready,
             _ => Checking,
         };
+        let blocks = quote_of(&fx, &lib, 1_000_000).is_err();
+        assert_eq!(blocks, stands == Ready, "a new one, {stored:?}");
         lib.silent.store(true, Ordering::SeqCst);
         let listed: HashMap<_, _> = state_of(&fx, &lib).into_iter().collect();
         assert_eq!(listed[&outpoint], stands, "{stored:?}");
@@ -4335,7 +4337,55 @@ fn an_add_whose_record_cannot_be_read_reads_checking() {
     }
 }
 
-/// So does every open Add while none of the records can be read.
+/// While none of the records can be read and an Add is open, a new one is
+/// refused at the quote and at a Confirm shown before, the approval unused:
+/// the open one may be one that can still be finished. Once they are read
+/// again the next try goes through, beside an Add that may have been taken.
+#[cfg(debug_assertions)]
+#[test]
+fn a_new_add_waits_until_the_records_can_be_read() {
+    let fx = Fixture::new(0);
+    let lib = Arc::new(FakeFund::new(&fx));
+    let open = own_open_fund(&fx, &lib);
+    stopped_after_its_signature(&fx, open);
+    let path = fx.s.data_dir().join(dw_appdb::APP_DB_FILE);
+    let unreadable = || {
+        let point = "settings.read_platform_address/fund/";
+        dw_appdb::fault::arm(&path, point, dw_appdb::fault::Stage::Before);
+    };
+    let pending = CreditsError::FundPending {
+        txid: open.txid.to_string(),
+    };
+    quote_of(&fx, &lib, 1_000_000).unwrap();
+    let grant = grant(&fx, exact_grant(&fx, 1_000_000), 0);
+    let wallet = fx.wallet;
+    let confirm = || {
+        let g = grant.clone();
+        run(&fx, &lib, move |s, lib| async move {
+            let amount = FundAmount::Duffs { duffs: 1_000_000 };
+            fund::fund(&s, wallet, &*lib, amount, &g).await
+        })
+    };
+    unreadable();
+    assert_eq!(quote_of(&fx, &lib, 1_000_000).unwrap_err(), pending);
+    unreadable();
+    assert_eq!(confirm().unwrap_err(), pending);
+    assert!(fx.unused(&grant));
+    assert_eq!(lib.funds.load(Ordering::SeqCst), 1, "no coin is locked");
+
+    quote_of(&fx, &lib, 1_000_000).unwrap();
+    lib.answer(Answer::Done(Some(estimate())));
+    let added = confirm().unwrap();
+    assert!(
+        matches!(added.state, PlatformFundState::Applied { .. }),
+        "{added:?}"
+    );
+    assert_ne!(added.txid, open.txid.to_string());
+    assert_eq!(states_of(&fx, &lib)[0].1, UnfinishedState::Checking);
+}
+
+/// Every open Add reads Checking while none of the records can be read.
+#[cfg(debug_assertions)]
 #[test]
 fn an_add_reads_checking_while_the_records_cannot_be_read() {
     let fx = Fixture::new(0);

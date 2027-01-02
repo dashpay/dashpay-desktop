@@ -1250,12 +1250,12 @@ pub(crate) async fn fund_record(
 
 /// Which of the fund locks `locks` an apply may have used whose outcome was
 /// not recorded: their record is pending and armed, or can't be read. Not one
-/// whose first apply runs now.
+/// whose first apply runs now. And whether the records were read at all.
 pub(crate) async fn may_be_applied(
     session: &NetworkSession,
     wallet: WalletId,
     locks: impl IntoIterator<Item = OutPoint>,
-) -> HashSet<OutPoint> {
+) -> (HashSet<OutPoint>, bool) {
     let mut running = first_applies(session, wallet);
     let records = match Store::of(session, wallet) {
         Ok(store) => store.fund_rows().await,
@@ -1275,9 +1275,10 @@ pub(crate) async fn may_be_applied(
             Some(Some(r)) => r.signed_for() && r.vout == at.vout,
         },
     };
-    (locks.into_iter())
+    let may_be = (locks.into_iter())
         .filter(|at| !running.contains(at) && may(at))
-        .collect()
+        .collect();
+    (may_be, records.is_some())
 }
 
 /// What [`arm_fund`] did.
@@ -3473,6 +3474,9 @@ impl Store {
                 let record = value
                     .and_then(|v| serde_json::from_str::<FundRecord>(&v).ok())
                     .filter(|r| r.txid == txid);
+                if record.is_none() {
+                    tracing::warn!(%key, "an unreadable Platform-address fund record");
+                }
                 Some((txid, record))
             })
             .collect())
