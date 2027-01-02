@@ -265,7 +265,7 @@ fn a_request_executes_once_in_any_order_of_writes() {
             random ^= random << 17;
             (random % n as u64) as usize
         };
-        // A withdrawal goes past a retired Disconnect, so not in one run.
+        // Withdrawals and a retired Disconnect are not mixed yet.
         let withdraws = seed % 2 == 0;
         for _ in 0..60 {
             match draw(8) {
