@@ -60,7 +60,8 @@ use dpp::document::{Document, DocumentV0, DocumentV0Getters};
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::core_script::CoreScript;
 use dpp::identity::identity_nonce::{
-    IDENTITY_NONCE_VALUE_FILTER, validate_identity_nonce_update, validate_new_identity_nonce,
+    IDENTITY_NONCE_VALUE_FILTER, MAX_MISSING_IDENTITY_REVISIONS, validate_identity_nonce_update,
+    validate_new_identity_nonce,
 };
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey};
@@ -487,6 +488,13 @@ pub(crate) fn takes(state: u64, k: u64, id: Identifier) -> bool {
     } else {
         validate_identity_nonce_update(state, k, id).is_valid()
     }
+}
+
+/// Whether Drive executes a write at nonce `k`: [`takes`] also passes one exactly
+/// as far below the newest as the window is long, which storing the nonce refuses.
+pub(super) fn executes(state: u64, k: u64, id: Identifier) -> bool {
+    let tip = state & IDENTITY_NONCE_VALUE_FILTER;
+    takes(state, k, id) && tip.saturating_sub(k) < MAX_MISSING_IDENTITY_REVISIONS
 }
 
 /// Reads of a withdrawal's document before one recent enough decides: the

@@ -60,7 +60,7 @@ impl Sim {
     fn open(&self) -> Vec<u64> {
         let state = self.w.net.state();
         (self.flights.iter().map(Flight::nonce))
-            .filter(|n| takes(state, *n, id(ME)))
+            .filter(|n| nonce_after(state, *n).is_some())
             .collect()
     }
 
@@ -175,7 +175,7 @@ impl Sim {
     fn execute(&mut self, n: usize) {
         let flight = self.flights.remove(n);
         let nonce = flight.nonce();
-        if !takes(self.w.net.state(), nonce, id(ME)) {
+        if nonce_after(self.w.net.state(), nonce).is_none() {
             return;
         }
         let request = match flight {
@@ -344,7 +344,7 @@ fn enabling_keys_takes_an_older_tries_nonce_beside_a_later_change() {
 }
 
 /// Random orders of enabling keys, a key change an app asks for in DashPay Sign at
-/// the next nonce or a later one, kept there and sent at any time, a retired
+/// the next nonce or a later one, also past the window, kept there and sent at any time, a retired
 /// Disconnect and restarts, each write executing late, at any time or never.
 /// Beside an open change of the same revision enabling takes no nonce but one of a
 /// change the session knows to be open, of whatever revision, and no more changes of
@@ -389,8 +389,14 @@ fn enabling_keys_adds_no_charge_in_any_order_of_writes() {
                     let flights = sim.flights.len();
                     let _ = sim.enable();
                     if let Some(Flight::Keys((_, nonce, revision, _))) = sim.flights.get(flights) {
-                        let state = sim.w.net.state();
-                        known.retain(|(_, k)| takes(state, *k, id(ME)));
+                        let (state, tip) = (sim.w.net.state(), sim.next() - 1);
+                        let held: BTreeSet<u64> = (sim.flights[..flights].iter())
+                            .filter(|f| matches!(f, Flight::Keys(_)))
+                            .map(Flight::nonce)
+                            .chain(kept.as_ref().map(|k| k.nonce))
+                            .collect();
+                        known.retain(|(_, k)| held.contains(k));
+                        known.retain(|(_, k)| *k > tip || nonce_after(state, *k).is_some());
                         let beside = known.iter().any(|(r, _)| r == revision);
                         let adds = known.iter().all(|(_, k)| k != nonce);
                         assert!(!(beside && adds), "seed {seed}: {nonce} beside {known:?}");
@@ -400,7 +406,7 @@ fn enabling_keys_adds_no_charge_in_any_order_of_writes() {
                 }
                 2 | 3 if kept.is_none() => {
                     let revision = sim.w.f.net.revision(id(ME));
-                    let change = sim.keep_change(sim.next() + draw(3) as u64);
+                    let change = sim.keep_change(sim.next() + [0, 1, 2, 24][draw(4)]);
                     approved.entry(revision).or_default().insert(change.nonce);
                     known.insert((revision, change.nonce));
                     kept = Some(change);
