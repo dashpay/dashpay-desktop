@@ -524,6 +524,20 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
       expect(seen).toHaveBeenCalledTimes(said ? 1 : 0);
     });
 
+    it.each([
+      ["says what came of it meanwhile", "fundingUnknown", { kind: "failed", text: repairErrorText(appError("no_peers")) }],
+      ["is free where its payment has gone on", "instantSend", { kind: "idle" }],
+    ] as const)("the same page, opened again, %s", async (_what, waiting, state) => {
+      const { model, api, leave, answer } = await pressed();
+      leave();
+      await answer(appError("no_peers"));
+      expect(model.state).toEqual(running);
+      api.registrations.mockResolvedValue([reg("r1", waiting)]);
+      model.open();
+      await vi.waitFor(() => expect(model.state).toEqual(state));
+      expect(model.busy).toBe(false);
+    });
+
     /** An open page that still reads the stuck payments to say an answer nobody saw. */
     async function reading() {
       const all = await pressed();

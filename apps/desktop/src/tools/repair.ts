@@ -414,11 +414,12 @@ export class RepairModel extends Model {
     if (this.#waiting !== waiting) return;
     const { kept, answer, answered } = waiting;
     const there = this.#kept.get(this.#key) === kept;
-    const used = this.state !== before || before.kind === "working" || before.kind === "confirming";
+    // A page that began it itself still shows it: nothing else runs there.
+    const used = this.state !== before || before.kind === "confirming" || (before.kind === "working" && before !== kept.working);
     if (there && used) return this.changed();
     this.#waiting = null;
     if (there) this.#kept.delete(this.#key);
-    if (!there || !this.#holds(answer, kept.working.step)) return this.changed();
+    if (!there || !this.#holds(answer, kept.working.step)) return this.state === kept.working ? this.#set({ kind: "idle" }) : this.changed();
     this.#set(answer);
     this.#told = true;
     answered?.();
