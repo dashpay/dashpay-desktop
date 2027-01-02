@@ -547,16 +547,36 @@ impl FundRecord {
     /// What it is done with: what its apply's `outcome` says it added and
     /// whether that is the estimate, but the estimate where one of `moves` not
     /// read yet drew from its address and the outcome can't be the fund's alone.
+    /// A create may have taken its fee alone (F10), which the outcome lacks then.
     fn credited(&self, moves: &[MoveRecord], outcome: (u64, bool)) -> (u64, bool) {
         let alone = self.credits..self.duffs.saturating_mul(CREDITS_PER_DUFF);
-        let drawn = (moves.iter())
+        let mut drew = (moves.iter())
             .filter(|m| m.group.is_none())
             .filter(|m| m.state == PlatformActivityState::Pending || m.holds() || m.unread())
-            .any(|m| m.inputs.iter().any(|i| i.address == self.address));
-        match drawn && !alone.contains(&outcome.0) {
-            true => (self.credits, true),
-            false => outcome,
+            .filter(|m| m.inputs.iter().any(|i| i.address == self.address))
+            .peekable();
+        if drew.peek().is_some() && !alone.contains(&outcome.0) {
+            return (self.credits, true);
         }
+        let fee_alone = drew.any(|m| m.kind == MoveKind::Register && !m.answered);
+        (outcome.0, outcome.1 || fee_alone)
+    }
+
+    /// Takes what a `pending` fund of its address read for what is still to be
+    /// read of it: either may have made that rise, and the other one's comes yet.
+    fn read_as(&mut self, pending: &mut Self) {
+        let n = self.unseen.min(pending.absorbed);
+        self.unseen -= n;
+        self.absorbed += n;
+        pending.absorbed -= n;
+        let claimed: u64 = pending.claims.iter().map(|c| c.credits).sum();
+        let mut over = claimed.saturating_sub(pending.absorbed);
+        for claim in pending.claims.iter_mut().rev() {
+            let less = over.min(claim.credits);
+            claim.credits -= less;
+            over -= less;
+        }
+        pending.claims.retain(|c| c.credits > 0);
     }
 
     /// Done as `credits` added, of which what was read while pending is no
@@ -1661,35 +1681,33 @@ impl MoveRecord {
         (self.inputs.iter()).all(|i| seen.nonce(&i.address).is_some_and(|n| n < i.nonce))
     }
 
-    /// Done as `seen` shows it: the fee its inputs' balances lost beyond
-    /// the withdrawal (unknown when a balance before is not on record or
-    /// they do not add up), and each input's fall the move's, its credits
-    /// and, on the fee source, the fee.
+    /// Done as `seen` shows it: the fee its fee source lost beyond its amount
+    /// (unknown when a balance before is not on record or another input did not
+    /// fall by just its own), and each input's fall the move's, its credits and,
+    /// on the fee source, the fee.
     fn done(&mut self, seen: &Seen) {
         self.state = PlatformActivityState::Done;
-        let before: Option<u64> = (self.inputs.iter())
-            .map(|i| (i.before > 0).then_some(i.before))
+        let beyond: Option<u64> = (self.inputs.iter())
+            .map(|i| {
+                let fell = (i.before).checked_sub(seen.credits(&i.address).unwrap_or(0))?;
+                let beyond = fell.checked_sub(i.credits)?;
+                (i.fee_source || beyond == 0).then_some(beyond)
+            })
             .sum();
-        let after: u64 = (self.inputs.iter())
-            .map(|i| seen.credits(&i.address).unwrap_or(0))
-            .sum();
-        let withdrawn: u64 = self.inputs.iter().map(|i| i.credits).sum();
-        if before.is_some() {
+        if self.inputs.iter().all(|i| i.before > 0) {
             self.rule = FALL_RULE;
         }
         if self.fee_from_output {
             // The recipient's output paid the fee: the inputs fell by their
             // amounts alone, and nothing here shows the fee.
             self.fee_taken = None;
-            self.answered |= before.and_then(|b| b.checked_sub(after)) == Some(withdrawn);
+            self.answered |= beyond == Some(0);
             for input in &mut self.inputs {
                 input.unseen = input.credits;
             }
             return;
         }
-        self.fee_taken = before
-            .and_then(|b| b.checked_sub(after))
-            .and_then(|fell| fell.checked_sub(withdrawn));
+        self.fee_taken = beyond;
         let fee = self.fee_taken.unwrap_or(self.fee_credits);
         for input in &mut self.inputs {
             input.unseen = input.credits + if input.fee_source { fee } else { 0 };
@@ -2180,14 +2198,11 @@ impl Fall {
         let mut falls: BTreeMap<String, Self> = BTreeMap::new();
         for m in moves {
             let kept = m.credits.saturating_sub(m.given());
-            // More than planned may be what another input lost beside the move.
-            let alone = m.fee_from_output || m.inputs.len() == 1;
-            let fee = m.fee_taken.filter(|fee| alone || *fee <= kept);
-            let open = fee.is_none() && !m.answered;
+            let open = m.fee_taken.is_none() && !m.answered;
             for i in (m.inputs.iter())
                 .filter(|i| i.unseen > 0 && Self::counts(m, &i.address, seen, baseline))
             {
-                let (least, most) = match fee {
+                let (least, most) = match m.fee_taken {
                     None if i.fee_source => (i.credits, i.unseen.max(i.credits + kept)),
                     _ => (i.unseen, i.unseen),
                 };
@@ -4104,6 +4119,16 @@ async fn observe(
             let settled = moves.iter_mut().zip(&before).filter(|(_, m)| m.unread());
             settled.for_each(|(m, _)| m.rule = HOLD_RULE);
         }
+        let (mut pending, mut applied): (Vec<&mut FundRecord>, Vec<_>) = (funds.iter_mut())
+            .filter(|f| f.unseen > 0 || f.absorbed > 0)
+            .partition(|f| f.state == PlatformActivityState::Pending);
+        for fund in &mut applied {
+            for other in &mut pending {
+                if other.address == fund.address {
+                    fund.read_as(other);
+                }
+            }
+        }
         // A pending move's inputs, and those of a group whose nonces are
         // taken while no evidence names its member yet (C3-9, P8, #762):
         // the member settled later carries the fall.
@@ -4125,15 +4150,12 @@ async fn observe(
         let mut falls = Fall::to_read(moves, seen, baseline.as_ref());
         let recent = |at: u64| unix_now().saturating_sub(at) < FUND_WAIT_SECS;
         // A proof from before a done move is not compared for an address the
-        // baseline does not list, or with an applied fund to read there: it shows
-        // what the move took as still there.
+        // baseline does not list: it shows what the move took as still there.
         let older = |m: &&MoveRecord| m.group.is_none() && !m.reached(seen) && recent(m.at);
         for m in moves.iter().filter(older) {
             let inputs = m.inputs.iter().filter(|i| i.unseen > 0);
             let addresses = inputs.map(|i| &i.address);
-            let waits = |a: &&String| {
-                listed(baseline.as_ref(), a).is_none() || !applied_to(funds, a).is_empty()
-            };
+            let waits = |a: &&String| listed(baseline.as_ref(), a).is_none();
             held.extend(addresses.filter(waits).cloned());
         }
         // A proof behind an applied fund would spend its rise on what came
@@ -4215,19 +4237,14 @@ async fn observe(
                 *arriving.entry(address.clone()).or_default() += off(&applied_to(funds, address));
             }
             // A restored wallet's balances from before its first read are no
-            // rows, moved or not: only what a fund added is read as its own.
+            // rows, moved or not.
             let mut came = balances.clone();
-            for (address, fall) in &falls {
+            for (address, fall) in falls.iter().filter(|_| !seed_silently) {
                 let is = came.entry(address.clone()).or_default();
                 let arrived = arriving.get(address).copied().unwrap_or(0);
                 let off = off(&applied_to(funds, address));
                 let had = listed(baseline.as_ref(), address).unwrap_or(0);
-                let undone = fall.undone(*is, had, arrived, off);
-                *is = if seed_silently {
-                    undone.min(is.saturating_add(arrived))
-                } else {
-                    undone
-                };
+                *is = fall.undone(*is, had, arrived, off);
             }
             let (mut found, mut next) = changes(
                 baseline.as_ref().map(|b| &b.balances),

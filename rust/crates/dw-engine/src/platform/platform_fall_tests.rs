@@ -303,6 +303,7 @@ fn a_move_open_at_an_update_is_read_by_this_version() {
                 m.inputs[0].before = 0;
             }
         });
+        w.unmark();
         w.reopen();
         w.net.fund(a, 3 * DASH);
         w.net.tick();
@@ -847,6 +848,127 @@ fn a_fund_that_added_more_than_its_estimate_is_not_received() {
         }
         w.net.fund(a, DASH);
         assert_eq!(rows_of(&w, a), (listed + DASH, 0), "{came}, later");
+    }
+}
+
+/// A pending "Add from Dash wallet" to an address listed before keeps nothing
+/// back beside a move: what comes is listed but for what the fund may add.
+#[test]
+fn a_pending_fund_to_a_listed_address_holds_nothing_back() {
+    let (w, a) = listed_with_ten();
+    drop(w.fund_of(1, a, 2 * DASH));
+    w.move_to(one(), &w.to, &w.f.grant(2 * DASH)).unwrap();
+    w.net.fund(a, 3 * DASH);
+    w.net.tick();
+    assert_eq!(rows_of(&w, a), (11 * DASH, 0));
+    w.net.fund(a, 2 * DASH);
+    w.net.tick();
+    assert_eq!(rows_of(&w, a), (13 * DASH, 0), "the fund landed");
+}
+
+/// A node shows the first of two moves: the other's fall is still read once it
+/// shows too.
+#[test]
+fn a_fall_a_node_behind_does_not_show_is_read_later() {
+    let (mut w, a) = listed_with_ten();
+    let hold = w.held_for_a_fund(a);
+    w.move_to(one(), &w.to, &w.f.grant(2 * DASH)).unwrap();
+    w.net.tick();
+    let behind = w.platform();
+    w.move_to(one(), &w.to, &w.f.grant(2 * DASH)).unwrap();
+    w.net.tick();
+    let now = w.platform();
+    drop(hold);
+    w.reopen();
+    w.answered_at(behind.0, &behind.1);
+    assert_eq!(rows_of(&w, a), (10 * DASH, 0), "behind");
+    assert_eq!(w.moves().iter().filter(|m| m.unread()).count(), 1);
+    w.answered_at(now.0, &now.1);
+    assert_eq!(rows_of(&w, a), (10 * DASH, 0));
+}
+
+/// A move of a day ago is read now, by a node behind a fund just applied: the
+/// address waits no longer for the move, and the fund is not received later.
+#[test]
+fn a_fund_behind_a_move_of_a_day_ago_is_not_received() {
+    let (mut w, a) = listed_with_ten();
+    let hold = w.held_for_a_fund(a);
+    w.move_to(one(), &w.to, &w.f.grant(2 * DASH)).unwrap();
+    w.a_day_later();
+    w.net.tick();
+    let behind = w.platform();
+    let fund = w.fund_of(1, a, 2 * DASH);
+    w.net.tick();
+    w.net.fund(a, 2 * DASH);
+    w.fund_adds(1, a, 2 * DASH, 2 * DASH);
+    let now = w.platform();
+    drop((hold, fund));
+    w.reopen();
+    w.answered_at(behind.0, &behind.1);
+    assert_eq!(rows_of(&w, a), (10 * DASH, 0), "behind");
+    w.answered_at(now.0, &now.1);
+    assert_eq!(rows_of(&w, a), (10 * DASH, 0));
+    w.net.fund(a, DASH);
+    assert_eq!(rows_of(&w, a), (11 * DASH, 0), "later");
+}
+
+/// Two funds to one address, both outcomes lost: the second lands, and the first
+/// takes its rise. Found landed, the second has that rise, and the first lands
+/// as its own: neither is received, and what comes later is.
+#[test]
+fn a_fund_whose_rise_another_took_leaves_the_others_landing_its_own() {
+    for waits in [false, true] {
+        let (mut w, a) = listed_with_ten();
+        let first = w.fund_of(1, a, 2 * DASH);
+        drop(first);
+        let second = w.fund_of(2, a, DASH);
+        drop(second);
+        w.net.fund(a, DASH);
+        w.net.tick();
+        assert_eq!(rows_of(&w, a), (10 * DASH, 0));
+        w.fund_ends(2, a, DASH, (DASH, true));
+        w.reopen();
+        for _ in 0..3 {
+            w.net.tick();
+            assert_eq!(rows_of(&w, a), (10 * DASH, 0));
+            if waits {
+                w.proof_wait_over();
+            }
+        }
+        w.net.fund(a, 2 * DASH);
+        w.net.tick();
+        assert_eq!(rows_of(&w, a), (10 * DASH, 0), "{waits}, the first lands");
+        w.fund_ends(1, a, 2 * DASH, (2 * DASH, true));
+        w.net.tick();
+        assert_eq!(rows_of(&w, a), (10 * DASH, 0), "{waits}, found landed");
+        w.net.fund(a, 3 * DASH);
+        assert_eq!(rows_of(&w, a), (13 * DASH, 0), "{waits}, later");
+    }
+}
+
+/// A create that failed in its block took its fee alone: what a fund was measured
+/// to add beside it lacks that fee, which is not received.
+#[test]
+fn a_fund_measured_beside_a_failed_create_is_not_received() {
+    let (estimate, adds) = beside_adds();
+    let fee = adds - estimate;
+    let (w, a) = with_ten(World::new());
+    let hold = w.fund_of_estimate(1, a, 2 * DASH, estimate);
+    w.net.fund(a, adds);
+    let mut row = w.row(1);
+    row.funding = 5 * DASH;
+    w.net.then(Act::StopsAfterSigning);
+    let _ = w.pass(&mut row, true);
+    {
+        let mut state = w.net.state.lock().unwrap();
+        let there = state.get_mut(&a).unwrap();
+        *there = (there.0 + 1, there.1 - fee);
+    }
+    w.fund_adds(1, a, 2 * DASH, adds - fee);
+    drop(hold);
+    for _ in 0..3 {
+        w.net.tick();
+        assert_eq!(rows_of(&w, a).0, 10 * DASH);
     }
 }
 

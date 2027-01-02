@@ -115,8 +115,13 @@ struct Wallet {
     /// Payments: height, address, credits.
     arrived: Vec<(u64, String, u64)>,
     elsewhere: BTreeMap<String, u64>,
-    /// What 1.0.3 listed beyond what arrived, which stays listed.
+    /// What 1.0.3 listed beyond what arrived, which stays listed, and what it
+    /// recorded a fund to have added less than it did, which nothing shows later.
     beyond: BTreeMap<String, u64>,
+    /// Falls it spent that its read did not show, which are then listed as gone.
+    lost: BTreeMap<String, u64>,
+    /// Payments not listed yet that a fund or a fall at the address took.
+    taken: BTreeMap<String, u64>,
     /// 1.0.3 runs now, and whether it may run at all and has.
     earlier: bool,
     versions: bool,
@@ -168,6 +173,8 @@ impl Wallet {
             arrived: Vec::new(),
             elsewhere: BTreeMap::new(),
             beyond: BTreeMap::new(),
+            taken: BTreeMap::new(),
+            lost: BTreeMap::new(),
             log: Vec::new(),
             open: BTreeSet::new(),
             counts: Counts::new(),
@@ -292,9 +299,15 @@ impl Wallet {
             fund.absorbed += n;
             *left -= n;
         }
-        for input in self.moves.iter_mut().flat_map(|m| &mut m.inputs) {
-            if unseen.get(&input.address) == Some(&0) {
-                input.unseen = 0;
+        for m in &mut self.moves {
+            let shown = m.reached(seen);
+            for input in &mut m.inputs {
+                if unseen.get(&input.address) == Some(&0) {
+                    if !shown {
+                        *self.lost.entry(input.address.clone()).or_default() += input.unseen;
+                    }
+                    input.unseen = 0;
+                }
             }
         }
         for fund in &mut self.funds {
@@ -352,14 +365,17 @@ impl Wallet {
                 return Err(format!("{a}: {received} listed, {arrived} arrived"));
             }
             // A payment no larger than a move's fee can be taken for a part of it.
-            let fees: u64 = self.sent.iter().map(|s| s.fee.max(KEPT)).sum();
-            let gone = self.elsewhere.get(a).copied().unwrap_or(0) + fees;
+            let from = |s: &&Sent| s.inputs.iter().any(|i| i.address == *a);
+            let fees: u64 = (self.sent.iter().filter(from))
+                .map(|s| s.fee.max(KEPT))
+                .sum();
+            let of = |map: &BTreeMap<String, u64>| map.get(a).copied().unwrap_or(0);
+            let gone = of(&self.elsewhere) + of(&self.lost) + fees;
             if sum(a, true) > gone {
                 return Err(format!("{a}: {} listed as gone", sum(a, true)));
             }
         }
-        self.count(&seen, &before, &listed).await;
-        Ok(())
+        self.count(&seen, &before, &listed).await
     }
 
     /// Counts the payments to each address this read compared.
@@ -368,10 +384,11 @@ impl Wallet {
         seen: &Seen,
         (moves, funds, was): &(Vec<MoveRecord>, Vec<FundRecord>, Listed),
         listed: &Listed,
-    ) {
+    ) -> Result<(), String> {
         let baseline = self.store.baseline().await.unwrap().unwrap();
         for a in &self.addresses {
-            if baseline.height != seen.height
+            if !seen.at.contains_key(a)
+                || baseline.height != seen.height
                 || baseline.balances.get(a).copied() != seen.credits(a).filter(|c| *c > 0)
             {
                 continue;
@@ -381,11 +398,32 @@ impl Wallet {
                 .collect();
             let arrived: u64 = here.iter().map(|&i| self.arrived[i].2).sum();
             let key = (a.clone(), false);
-            let rows = listed.get(&key).unwrap_or(&0) - was.get(&key).unwrap_or(&0);
+            let rows = (listed.get(&key).copied().unwrap_or(0))
+                .saturating_sub(was.get(&key).copied().unwrap_or(0));
             let unread = |m: &MoveRecord| {
                 m.state != PlatformActivityState::Done
                     || m.inputs.iter().any(|i| i.address == *a && i.unseen > 0)
             };
+            // What a fund took for its own is listed when it lands, and what a move
+            // not read yet took of a rise once it is.
+            let taken = self.taken.entry(a.clone()).or_default();
+            let beyond = self.beyond.get(a).copied().unwrap_or(0);
+            if rows > arrived + *taken + beyond && !self.earlier {
+                return Err(format!("{a}: {rows} listed now, {arrived} arrived"));
+            }
+            let later = (self.moves.iter())
+                .any(|m| unread(m) && m.inputs.iter().any(|i| i.address == *a))
+                || funds.iter().any(|f| f.address == *a);
+            *taken = match later {
+                true => (*taken + arrived).saturating_sub(rows),
+                false => 0,
+            };
+            let used = self.elsewhere.contains_key(a)
+                || funds.iter().any(|f| f.address == *a)
+                || (moves.iter().flat_map(|m| &m.inputs)).any(|i| i.address == *a);
+            if rows < arrived && !used {
+                return Err(format!("{a}: {rows} listed now of {arrived} arrived"));
+            }
             let read: Vec<&MoveRecord> = (self.moves.iter())
                 .filter(|m| m.inputs.iter().any(|i| i.address == *a) && !unread(m))
                 .filter(|m| moves.iter().find(|w| w.id == m.id).is_some_and(unread))
@@ -403,7 +441,7 @@ impl Wallet {
             } else if !read.is_empty() {
                 "a move's fee took it"
             } else {
-                "other"
+                "a move not read yet took it"
             };
             let how = match rows {
                 _ if rows >= arrived => "",
@@ -415,16 +453,25 @@ impl Wallet {
                 self.open.remove(i);
             });
         }
+        Ok(())
     }
 
     /// What a node may answer now.
     fn answer(&mut self) -> Seen {
         let behind = self.random.pick(&[0, 0, 0, 1, 2]);
         let seen = &self.blocks[(self.blocks.len() - 1).saturating_sub(behind)];
-        match seen.height >= self.oldest {
+        let mut seen = match seen.height >= self.oldest {
             true => seen.clone(),
             false => self.blocks.last().unwrap().clone(),
+        };
+        // The read may lack an address, but none a move drew from.
+        if !self.earlier && self.addresses.len() > 1 && self.random.one_in(10) {
+            let lacks = self.random.pick(&self.addresses);
+            if !(self.moves.iter().flat_map(|m| &m.inputs)).any(|i| i.address == lacks) {
+                seen.at.remove(&lacks);
+            }
         }
+        seen
     }
 
     async fn moves(&mut self) -> Result<(), String> {
@@ -530,7 +577,7 @@ impl Wallet {
             return;
         }
         let address = self.random.pick(&self.addresses);
-        let lock = self.random.pick(&[UNIT, 2 * UNIT]);
+        let lock = self.random.pick(&[UNIT, 2 * UNIT, 5 * UNIT]);
         let n = self.adding.len() as u8 + 1;
         let mut fund = FundRecord::pending(numbered_lock(n, lock), address.clone(), lock - FEE);
         fund.armed = true;
@@ -538,7 +585,7 @@ impl Wallet {
             txid: fund.txid.clone(),
             was: self.chain[&address].1,
             address,
-            adds: lock - self.random.pick(&[FEE / 2, FEE]),
+            adds: lock - self.random.pick(&[FEE / 2, FEE, FEE, FEE + FEE / 2]),
             held: true,
             landed: false,
         });
@@ -547,7 +594,9 @@ impl Wallet {
     }
 
     fn fund_lands(&mut self) {
-        if let Some(f) = self.adding.iter_mut().find(|f| !f.landed) {
+        let mut waiting: Vec<&mut Adding> = self.adding.iter_mut().filter(|f| !f.landed).collect();
+        if !waiting.is_empty() {
+            let f = waiting.swap_remove(self.random.next() as usize % waiting.len());
             f.landed = true;
             self.chain.get_mut(&f.address).unwrap().1 += f.adds;
             self.log.push(format!("fund {} landed", f.txid));
@@ -555,14 +604,20 @@ impl Wallet {
         }
     }
 
-    /// The apply ends: proved, its outcome lost, or refused without having landed.
+    /// An apply ends: proved, its outcome lost, or not landed; or a fund whose
+    /// outcome was lost is found landed, and counts as its estimate.
     fn fund_ends(&mut self) {
-        let Some(f) = self.adding.iter_mut().find(|f| f.held) else {
-            return;
+        let open = |f: &&mut Adding| {
+            let of = |r: &&FundRecord| r.txid == f.txid;
+            self.funds.iter().find(of).unwrap().state == PlatformActivityState::Pending
         };
-        f.held = false;
+        let mut open: Vec<&mut Adding> = self.adding.iter_mut().filter(open).collect();
+        if open.is_empty() {
+            return;
+        }
+        let f = open.swap_remove(self.random.next() as usize % open.len());
         let fund = self.funds.iter_mut().find(|r| r.txid == f.txid).unwrap();
-        if f.landed && !self.random.one_in(5) {
+        if f.landed && f.held && !self.random.one_in(4) {
             let gained = self.chain[&f.address].1.saturating_sub(f.was);
             let lock = fund.duffs * CREDITS_PER_DUFF;
             let measured = self.random.pick(&[f.adds, gained.min(lock)]);
@@ -575,9 +630,14 @@ impl Wallet {
                 here.entry(f.txid.clone()).or_default().proved = true;
             }
             self.oldest = self.oldest.max(self.blocks.last().unwrap().height);
-        } else if f.landed {
+        } else if f.landed && !f.held {
             fund.complete(fund.credits, true);
         }
+        let unrecorded = f.adds.saturating_sub(fund.credits);
+        if fund.state == PlatformActivityState::Done && self.ran_earlier {
+            *self.beyond.entry(f.address.clone()).or_default() += unrecorded;
+        }
+        f.held = false;
         self.log.push(format!("fund ends {fund:?}"));
     }
 
@@ -690,6 +750,14 @@ impl Wallet {
             return Err(format!("balances {baseline:?}, on the chain {chain:?}"));
         }
         let before = self.listed().await;
+        for a in &self.addresses {
+            let listed = before.get(&(a.clone(), false)).copied().unwrap_or(0);
+            let sum = match listed < self.arrived_by(a, self.height()) {
+                true => "addresses with less listed than arrived at the end",
+                false => "addresses with all listed at the end",
+            };
+            *self.counts.entry(sum.into()).or_default() += 1;
+        }
         for a in self.addresses.clone() {
             self.arrives(&a, 3 * UNIT);
         }
@@ -769,7 +837,13 @@ fn no_sequence_lists_more_than_arrived() {
     }
     wrong.sort_by_key(String::len);
     let all: Vec<&str> = wrong.iter().filter_map(|e| e.lines().next()).collect();
-    assert!(wrong.is_empty(), "{all:#?}\n{}", wrong[0]);
+    let shortest = wrong
+        .iter()
+        .take(4)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    assert!(wrong.is_empty(), "{all:#?}\n{shortest}");
     assert!(
         settled * 3 > sequences * 2,
         "{settled} of {sequences} settled"

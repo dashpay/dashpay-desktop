@@ -2336,6 +2336,41 @@ fn a_fall_doubts_a_proof_that_may_be_behind_a_fund() {
     }
 }
 
+/// What an address is taken to hold without its moves, of 1,000 they were planned
+/// on and 900 to 950 taken, 980 with a fee above the planned one.
+#[test]
+fn a_fall_is_added_back_by_what_the_balances_show() {
+    let fall = Fall {
+        first: (1, 1_000),
+        at: 0,
+        least: 900,
+        most: 980,
+        planned: 950,
+        open: false,
+    };
+    for ((is, had, arrived, off), undone, why) in [
+        ((60, 0, 0, 0), 1_000, "shown"),
+        ((25, 0, 0, 0), 1_000, "shown, its fee above the planned one"),
+        ((30, 0, 5, 0), 930, "beside a fund that fee is not shown"),
+        ((10, 0, 0, 0), 990, "more fell than they took"),
+        ((10, 0, 500, 0), 910, "a fund may explain it"),
+        ((200, 0, 0, 20), 1_080, "the least, short"),
+        ((200, 1_095, 0, 20), 1_096, "short, still a rise"),
+        ((20, 400, 560, 0), 960, "what was listed, and the fund"),
+        ((20, 400, 700, 0), 1_000, "at most what they took"),
+    ] {
+        assert_eq!(fall.undone(is, had, arrived, off), undone, "{why}");
+    }
+    let open = Fall {
+        least: 0,
+        open: true,
+        ..fall
+    };
+    for (is, undone) in [(10, 990), (300, 1_000), (1_100, 1_100)] {
+        assert_eq!(open.undone(is, 0, 0, 0), undone, "open, {is}");
+    }
+}
+
 /// The app is closed after a fund that landed before the move was proved and
 /// before a read: nothing tells that from a node behind the fund. What came,
 /// then or while the address waits, is listed once no proof can be behind it,
