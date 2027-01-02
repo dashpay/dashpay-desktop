@@ -23,7 +23,7 @@ param(
     [string] $UpdateTo = '',
     [string] $UpdateSha = '',
     [string] $UpdateSetupSha = '',
-    # With the stand-in for github.com: also a kill in the download, a first start without network and a kill in the sync.
+    # With the stand-in for github.com: also a kill in the download, a first start without network and two kills in the sync.
     [string] $SlowFile = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -463,23 +463,31 @@ function Figures {
     "$wallet; $([regex]::Match($exact, '^[\d.,]+').Value) tDASH"
     $all | ForEach-Object { Write-Host "figure: $_" }
 }
-# What Home's history loses after the update, or '' when nothing. Home shows the newest rows only, so later payments push old ones
-# out at the end; what is left of the old ones keeps its order. Compared by amount: a row's time and state may change. A move into
-# Shielded can read "Shield" with the amount that arrived or, after a restart, "Top Up" with the amount that left: one and the same.
+# What Home's history loses after the update, or '' when nothing. Every row of before has to be there again, compared by amount and in
+# any order: time and state may change, and with them the order of payments in one block. A row without an amount only counts as a row;
+# where the new version adds one, it pushes out the oldest. A move into Shielded can read "Shield" with the amount that arrived or,
+# after a restart, "Top Up" with the amount that left: one and the same. Home shows five rows, so the loss of one of several equal
+# rows is not seen when an equal, older one moves up, and a payment made in the meantime counts as a loss (the run has the wallet to itself).
 function Lost-Rows([string[]] $before, [string[]] $after) {
-    if ($after.Count -lt $before.Count) { return "$($after.Count) rows, $($before.Count) before the update" }
-    $amounts = { param($rows) @($rows | ForEach-Object { if ($_ -cmatch '^(Shield|Top Up) ') { 'Shield/Top Up' } else { [regex]::Match($_, '\S*\d[.,]\d+(?= t?DASH)').Value } }) }
-    $old = @(& $amounts $before)
-    $new = @(& $amounts $after)
-    for ($more = 0; $more -lt $new.Count; $more++) {
-        $n = [Math]::Min($old.Count, $new.Count - $more)
-        if ((@($old | Select-Object -First $n) -join ' ') -ceq (@($new | Select-Object -Skip $more -First $n) -join ' ')) { return '' }
+    $keys = { param($rows) @($rows | ForEach-Object {
+        if ($_ -cmatch '^(Shield|Top Up) ') { 'Shield/Top Up' }
+        elseif ($_ -match '\S*\d[.,]\d+(?= t?DASH)') { $Matches[0] }
+        else { '?' }
+    }) }
+    $old = @(& $keys $before)
+    $new = @(& $keys $after)
+    $said = "rows $($new -join ' '), but $($old -join ' ') before the update"
+    if ($new.Count -lt $old.Count) { return $said }
+    $added = [Math]::Max(0, @($new -ceq '?').Count - @($old -ceq '?').Count)
+    $left = [System.Collections.Generic.List[string]] $new
+    foreach ($row in @($old | Select-Object -First ($old.Count - $added))) {
+        if ($row -cne '?' -and -not $left.Remove($row)) { return $said }
     }
-    "rows $($new -join ' '), but $($old -join ' ') before the update"
+    ''
 }
 # The history rows Home shows, to a file and the log.
 function Write-Rows([string] $name) {
-    $rows = @(Elements | Where-Object { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $_.Current.Name -match '^(?!Dash |Shielded \d|\d).*\d[.,]\d+ t?DASH' } | ForEach-Object { $_.Current.Name -replace '\s+', ' ' })
+    $rows = @(Elements | Where-Object { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $_.Current.Name -match '^(?!Dash |Shielded \d|\d).*(\d[.,]\d+ t?DASH|Amount not known|\b\d{1,2}:\d\d [AP]M\b)' } | ForEach-Object { $_.Current.Name -replace '\s+', ' ' })
     $days = @(TextsMatching '^(Today|Yesterday|Date unknown|[A-Z][a-z]+ \d+.*)$')
     @("days: $($days -join ', ')") + $rows | Set-Content (Join-Path $Out "history-$name.txt") -Encoding utf8
     Write-Host "history ${name}: days $($days -join ', ')"

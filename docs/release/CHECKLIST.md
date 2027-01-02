@@ -288,7 +288,8 @@ jq -r '.metadata.component.name, (.components | length)' dashpay-desktop-X.Y.Z-s
       Check for updates, installs it and restarts into `X.Y.Z` (and the same on macOS and Windows).
       `ship.sh` starts this for macOS and Linux. For Windows: `gh workflow run rc-smoke.yml -f tag=vOLD -f sha=<its commit>
       -f update_to=X.Y.Z -f update_sha=<its commit>`, and before it is Latest also `-f update_sums=<SHA-256 of its SHA256SUMS>`
-      with `-f signing=<signing run>` while the files are not published. Nobody has to be at a machine.
+      with `-f signing=<signing run>` while the files are not published. Nobody has to be at a machine. It compares the
+      balance of the test wallet that the macOS and Linux app tests pay from, so it waits for those runs, and they for it.
 ### Before a stable release becomes Latest
 
 The three app tests that `ci/release/ship.sh` starts cover a new install. This plan covers people who already have a
