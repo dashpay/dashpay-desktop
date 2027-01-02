@@ -5919,6 +5919,56 @@ fn an_app_stopped_between_the_two_reads_starts_over_with_both() {
     assert_eq!((w.moves(), w.rows_and_baseline()), before);
 }
 
+/// #643: only what the two reads contradict is of the old chain. A move made on the
+/// new one before they came keeps its nonce from a read behind it. Mutant: let go
+/// of every done move.
+#[test]
+fn a_move_made_before_a_restart_was_seen_keeps_its_nonce() {
+    let (w, a) = read_again_at(crate::DashNetwork::Regtest, 10, 0);
+    let held = w.net.state.lock().unwrap().remove(&a).unwrap();
+    let b = w.address(1);
+    w.net.fund(b, 5 * DASH);
+    let moved = w.move_all(&w.f.grant(5 * DASH)).unwrap();
+    assert_eq!(moved.state, PlatformActivityState::Done);
+    assert_eq!(w.net.sent().last().unwrap()[&b].0, 1);
+    w.net.fund(b, 5 * DASH);
+    w.net.state.lock().unwrap().insert(a, held);
+    w.activity();
+    let marks: Vec<_> = (w.moves().iter())
+        .map(|m| (m.inputs[0].address.clone(), m.seen_at == Some(OLD_CHAIN)))
+        .collect();
+    let on = |a| bech32m(&a, w.f.s.vault.network());
+    assert_eq!(marks, [(on(a), true), (on(b), false)]);
+    w.net.lag(b, true);
+    assert_eq!(
+        w.quote(WithdrawAmount::All).unwrap_err().code(),
+        "platform.unavailable"
+    );
+}
+
+/// #643: a payment done on the old chain is not what a retry on the new one did,
+/// at the same nonce and on the same terms.
+#[test]
+fn an_old_chains_payment_is_no_retrys() {
+    let mut old = record("old", 1, &[("a", 1)]);
+    old.done(&seen(5_000, &[("a", Some(1))]));
+    let mut held = record("held", 2, &[("a", 1)]);
+    held.state = PlatformActivityState::Failed;
+    held.can_land = false;
+    let amount = WithdrawAmount::Credits {
+        credits: held.credits,
+    };
+    let to = held.to.clone();
+    let mut moves = vec![old, held];
+    let decided = |moves: &[MoveRecord]| {
+        let m = retry_decision(moves, "held", (&to, amount));
+        m.unwrap().unwrap().id.clone()
+    };
+    assert_eq!(decided(&moves), "old");
+    moves[0].seen_at = Some(OLD_CHAIN);
+    assert_eq!(decided(&moves), "held");
+}
+
 /// The mark of an old chain in a done move is read as a height nowhere: it
 /// settles nothing, shows nothing and is stored and read back as it is.
 #[test]
