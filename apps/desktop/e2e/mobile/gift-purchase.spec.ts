@@ -291,6 +291,223 @@ test("the seller just signed in to stays chosen while its prices load, and nothi
   await expect(buy).toBeEnabled();
 });
 
+/** What the buyer chose on the purchase: none of it may change unasked. */
+const choices = (page: Page) =>
+  page.getByTestId("gift-purchase-pane").evaluate((pane) => {
+    const find = (testId: string) => pane.querySelector(`[data-testid="${testId}"]`);
+    return {
+      seller: find("gift-provider-picker")?.getAttribute("data-provider"),
+      fixed: find("gift-mode-fixed")?.getAttribute("aria-pressed"),
+      typed: (find("gift-custom-input") as HTMLInputElement | null)?.value,
+      picked: [...pane.querySelectorAll(".gift-chip-btn.is-selected")].map((el) => el.textContent),
+      cards: find("gift-quantity-value")?.textContent ?? "1",
+    };
+  });
+
+const PRICES = { ctx: "ctx_gift_card_merchant", piggy: "gift_card_products", bitrefill: "bitrefill_gift_card_merchant" } as const;
+
+/** Every read of the seller's prices waits until the returned answer is given, then fails or is right. */
+async function nextPrices(page: Page, seller: keyof typeof PRICES, fails: boolean) {
+  const held = await page.evaluateHandle(({ command, fails }) => {
+    const f = window.__dwFixture!;
+    f.fail(command, fails ? "none" : null);
+    const asked = () => f.calls.filter((c) => c === command).length;
+    return { before: asked(), asked, release: f.hold(command, undefined, true) };
+  }, { command: PRICES[seller], fails });
+  return async () => {
+    await expect.poll(() => held.evaluate((h) => h.asked() - h.before), "the prices are read").toBeGreaterThan(0);
+    await page.waitForTimeout(100);
+    return () => held.evaluate((h) => h.release());
+  };
+}
+
+/** Back in the app minutes later, the network up again: prices that old are read again. */
+const comeBack = (page: Page) =>
+  page.evaluate(() => {
+    const now = Date.now;
+    Date.now = () => now.call(Date) + 300_000;
+    let hidden = true;
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (hidden ? "hidden" : "visible") });
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("offline"));
+    hidden = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("online"));
+  });
+
+async function signInToCtx(page: Page) {
+  const step = page.getByTestId("gift-seller-step");
+  await page.getByTestId("gift-quote-submit").tap();
+  await step.getByLabel("Email", { exact: true }).fill("ctx@example.invalid");
+  await step.getByRole("button", { name: "Send login code" }).tap();
+  await step.getByLabel("Verification code", { exact: true }).fill("123456");
+  return async () => {
+    await step.getByRole("button", { name: "Verify" }).tap();
+    await expect(step).toHaveCount(0);
+  };
+}
+
+async function signInToPiggy(page: Page) {
+  const step = page.getByTestId("gift-seller-step");
+  await page.getByTestId("gift-provider-picker").tap();
+  await page.getByTestId("gift-offer-piggy").tap();
+  await page.getByTestId("gift-quote-submit").tap();
+  await step.getByLabel("Email", { exact: true }).fill("fixture@example.invalid");
+  await step.getByLabel("I accept the PiggyCards terms and conditions").check();
+  await step.getByRole("button", { name: "Send email code" }).tap();
+  await step.getByLabel("Email code", { exact: true }).fill("123456");
+  return async () => {
+    await step.getByRole("button", { name: "Verify email" }).tap();
+    await expect(step).toHaveCount(0);
+  };
+}
+
+/** Each way the prices of the seller chosen are read again: how it is set up, then what has them read. */
+const READS: { name: string; seller: keyof typeof PRICES; total: string; ready: (page: Page) => Promise<() => Promise<void>> }[] = [
+  {
+    name: "CTX's, after the sign-in to it, for an amount nobody else sells",
+    seller: "ctx",
+    total: "$35.15",
+    ready: async (page) => {
+      await page.getByTestId("gift-mode-custom").tap();
+      await page.getByTestId("gift-custom-input").fill("37");
+      return signInToCtx(page);
+    },
+  },
+  {
+    name: "CTX's, after the sign-in to it, for an amount Bitrefill sells too",
+    seller: "ctx",
+    total: "$47.50",
+    ready: async (page) => {
+      await page.getByTestId("gift-mode-custom").tap();
+      await page.getByTestId("gift-custom-input").fill("50");
+      return signInToCtx(page);
+    },
+  },
+  {
+    name: "CTX's, back in the app",
+    seller: "ctx",
+    total: "$35.15",
+    ready: async (page) => {
+      await page.getByTestId("gift-mode-custom").tap();
+      await page.getByTestId("gift-custom-input").fill("37");
+      await (await signInToCtx(page))();
+      await expect(page.getByTestId("gift-quote-submit")).toBeEnabled();
+      return () => comeBack(page);
+    },
+  },
+  {
+    name: "PiggyCards', after the sign-in to it",
+    seller: "piggy",
+    total: "$48.25",
+    ready: async (page) => {
+      await page.getByTestId("gift-mode-fixed").tap();
+      await page.getByTestId("gift-amount-5000").tap();
+      return signInToPiggy(page);
+    },
+  },
+  {
+    name: "PiggyCards', back in the app with three cards chosen",
+    seller: "piggy",
+    total: "$72.39",
+    ready: async (page) => {
+      await page.getByTestId("gift-mode-fixed").tap();
+      await page.getByTestId("gift-amount-5000").tap();
+      await (await signInToPiggy(page))();
+      await page.getByTestId("gift-amount-2500").tap();
+      for (let i = 0; i < 2; i += 1) await page.getByTestId("gift-quantity-more").tap();
+      await expect(page.getByTestId("gift-summary")).toContainText("3 × $25.00");
+      return () => comeBack(page);
+    },
+  },
+  {
+    name: "Bitrefill's, back in the app",
+    seller: "bitrefill",
+    total: "$10.50",
+    ready: async (page) => {
+      await page.getByTestId("gift-mode-fixed").tap();
+      await page.getByTestId("gift-amount-1000").tap();
+      await page.getByTestId("gift-provider-picker").tap();
+      await page.getByTestId("gift-offer-bitrefill").tap();
+      return () => comeBack(page);
+    },
+  },
+];
+
+for (const { name, seller, total, ready } of READS) {
+  test(`prices that come late or fail change nothing chosen: ${name}`, async ({ page }) => {
+    await openCard(page, "light");
+    const buy = page.getByTestId("gift-quote-submit");
+    const read = await ready(page);
+    const before = await choices(page);
+    expect(before.seller).toBe(seller);
+    const same = async (when: string) => expect(await choices(page), when).toEqual(before);
+
+    const first = await nextPrices(page, seller, true);
+    await read();
+    const fail = await first();
+    await same("while they are read");
+    await fail();
+    await expect(buy).toHaveText("Try again");
+    await same("once they failed");
+    const at = await places(page);
+
+    for (const fails of [true, false]) {
+      const next = await nextPrices(page, seller, fails);
+      await buy.tap();
+      const answer = await next();
+      await same("while they are asked again");
+      await expect(buy).toBeDisabled();
+      expect(await places(page), "nothing moves").toEqual(at);
+      await answer();
+      if (!fails) break;
+      await expect(buy).toHaveText("Try again");
+      await same("once they failed again");
+    }
+    await expect(buy).toHaveText("Buy");
+    await expect(buy).toBeEnabled();
+    await same("once they are right");
+    await expect(page.getByTestId("gift-summary")).toContainText(total);
+  });
+}
+
+test("with every price failed the seller signed in to stays, whatever amount is typed and whoever answers first", async ({ page }) => {
+  await openCard(page, "light");
+  const picker = page.getByTestId("gift-provider-picker");
+  const typed = page.getByTestId("gift-custom-input");
+  const buy = page.getByTestId("gift-quote-submit");
+  await page.getByTestId("gift-mode-custom").tap();
+  await typed.fill("37");
+  await (await signInToCtx(page))();
+  await expect(buy).toBeEnabled();
+  await page.evaluate(() => {
+    for (const c of ["ctx_gift_card_merchant", "bitrefill_gift_card_merchant", "cardsrelay_gift_card_merchant"] as const) window.__dwFixture!.fail(c, "none");
+  });
+  await comeBack(page);
+  await expect(buy).toHaveText("Try again");
+  const at = await places(page);
+  for (const amount of ["", "3", "37", "3", "50"]) {
+    await typed.fill(amount);
+    await expect(picker, `at ${amount}`).toHaveAttribute("data-provider", "ctx");
+    expect(await places(page), `at ${amount}`).toEqual(at);
+  }
+  await expect(buy).toHaveText("Try again");
+
+  await page.evaluate(() => window.__dwFixture!.fail("bitrefill_gift_card_merchant", null));
+  const ctx = await nextPrices(page, "ctx", false);
+  await comeBack(page);
+  const answer = await ctx();
+  await picker.tap();
+  await expect(page.getByTestId("gift-offer-bitrefill")).toContainText("$52.50");
+  await page.keyboard.press("Escape");
+  await expect(picker).toHaveAttribute("data-provider", "ctx");
+  await expect(buy).toBeDisabled();
+  await answer();
+  await expect(buy).toHaveText("Buy");
+  await expect(picker).toHaveAttribute("data-provider", "ctx");
+  await expect(page.getByTestId("gift-summary")).toContainText("$47.50");
+});
+
 test("a seller whose prices fail after its sign-in stays chosen, says so and is asked again", async ({ page }) => {
   await openCard(page, "light");
   const picker = page.getByTestId("gift-provider-picker");
@@ -308,6 +525,7 @@ test("a seller whose prices fail after its sign-in stays chosen, says so and is 
   await expect(buy).toHaveText("Try again");
   await expect(picker).toHaveAttribute("data-provider", "ctx");
   await expect(picker).toContainText("Price unavailable");
+  await expect(page.getByTestId("gift-custom-input")).toHaveValue("50");
   await expect(page.getByTestId("gift-notice")).toHaveText("CTX could not complete this request. Try again.");
 
   await page.evaluate(() => window.__dwFixture!.fail("ctx_gift_card_merchant", null));

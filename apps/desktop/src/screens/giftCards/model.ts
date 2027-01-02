@@ -952,12 +952,14 @@ export type NoPrice = "loading" | "failed" | "signIn";
 /** The seller the purchase uses for an amount, and its offer. The one `shown` with the amount stays, and so does the
  * buyer's pick, until it has answered and doesn't sell it: while it has no price (`noPrice`) nobody takes its place.
  * `offers` are those for the amount and the number of cards, best first; a seller whose account is not read yet is
- * taken by itself only when no other sells it. */
+ * taken by itself only when no other sells it. With no offer at all, it is one of `others`, which said they sell it and
+ * now have no price. */
 export function sellerFor(
   offers: readonly ProviderOffer[],
-  { shown, preferred, noPrice, accountUnread }: {
+  { shown, preferred, others, noPrice, accountUnread }: {
     shown: ProviderId | null;
     preferred: ProviderId | null;
+    others: readonly ProviderId[];
     noPrice: (provider: ProviderId) => NoPrice | undefined;
     accountUnread: (provider: ProviderId) => boolean;
   },
@@ -966,6 +968,10 @@ export function sellerFor(
     if (provider === null) continue;
     const offer = offers.find((o) => o.provider === provider);
     if (offer) return { offer, waiting: null };
+    const why = noPrice(provider);
+    if (why) return { offer: null, waiting: { provider, noPrice: why } };
+  }
+  for (const provider of offers.length === 0 ? others : []) {
     const why = noPrice(provider);
     if (why) return { offer: null, waiting: { provider, noPrice: why } };
   }

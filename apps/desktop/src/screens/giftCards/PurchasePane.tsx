@@ -136,6 +136,10 @@ export async function placeGiftOrder(
   return { provider: "piggy", id: order.id, preview: { merchantName, cents: cents * quantity, currency: "USD" }, initialPiggyOrder: order };
 }
 
+/** Failed, or asked again after its first read failed: what the catalogue says of it is no price to buy at. */
+const unansweredYet = (q: { isError: boolean; data: unknown; errorUpdateCount: number } | undefined) =>
+  q !== undefined && (q.isError || (q.data === undefined && q.errorUpdateCount > 0));
+
 export function PurchasePane({
   merchant,
   wallet,
@@ -258,28 +262,28 @@ export function PurchasePane({
   const failedCtxQuery = ctxSignedIn ? ctxDetailQueries.find((q) => q.isError) ?? null : null;
   const ctxAnyFailed = failedCtxQuery !== null;
   const bitrefillFailed = merchant.bitrefill !== null && bitrefillDetail.isError;
-  const ctxOffers = useMemo(() => {
-    if (!ctxSignedIn) return merchant.ctxOffers;
-    return merchant.ctxOffers.flatMap((listing, idx) => {
-      const q = ctxDetailQueries[idx];
-      if (q?.isError) return [];
-      return [q?.data ?? listing];
-    });
-  }, [ctxSignedIn, merchant.ctxOffers, ctxDetailQueries]);
+  // A seller that fails has no price, but keeps the amounts it last said it sells: the page and what is chosen on it stay.
+  const ctxListed = useMemo(
+    () => (ctxSignedIn ? merchant.ctxOffers.map((listing, idx) => ctxDetailQueries[idx]?.data ?? listing) : merchant.ctxOffers),
+    [ctxSignedIn, merchant.ctxOffers, ctxDetailQueries],
+  );
+  const ctxOffers = useMemo(
+    () => (ctxSignedIn ? ctxListed.filter((_, idx) => !unansweredYet(ctxDetailQueries[idx])) : ctxListed),
+    [ctxSignedIn, ctxListed, ctxDetailQueries],
+  );
   const failedCardsrelayQuery = cardsrelayDetailQueries.find((q) => q.isError) ?? null;
   const cardsrelayAnyFailed = failedCardsrelayQuery !== null;
-  const cardsrelayOffers = useMemo(
-    () =>
-      merchant.cardsrelayOffers.flatMap((listing, idx) => {
-        const q = cardsrelayDetailQueries[idx];
-        if (q?.isError) return [];
-        return q?.data ? cardsrelayBySaving({ ...q.data, currency: listing.currency, hasLogo: listing.hasLogo, delayed: listing.delayed, countries: listing.countries }) : [listing];
-      }),
-    [merchant.cardsrelayOffers, cardsrelayDetailQueries],
-  );
-  const cardsrelayHasAmounts = cardsrelayOffers.some((o) => o.values.length > 0 || o.min !== null);
-  const products = piggyFailed ? null : (piggyProducts.data ?? null);
-  const effectiveBitrefill = bitrefillFailed ? null : (bitrefillDetail.data ?? null);
+  const [cardsrelayListed, cardsrelayOffers] = useMemo(() => {
+    const each = merchant.cardsrelayOffers.map((listing, idx) => {
+      const data = cardsrelayDetailQueries[idx]?.data;
+      return data ? cardsrelayBySaving({ ...data, currency: listing.currency, hasLogo: listing.hasLogo, delayed: listing.delayed, countries: listing.countries }) : [listing];
+    });
+    return [each.flat(), each.filter((_, idx) => !unansweredYet(cardsrelayDetailQueries[idx])).flat()];
+  }, [merchant.cardsrelayOffers, cardsrelayDetailQueries]);
+  const productsListed = piggyProducts.data ?? null;
+  const products = piggyFailed ? null : productsListed;
+  const bitrefillListed = bitrefillDetail.data ?? null;
+  const effectiveBitrefill = bitrefillFailed ? null : bitrefillListed;
   const comparingPiggy =
     merchant.piggy !== null && piggySignedIn && (piggyProducts.isPending || piggyProducts.isFetching);
   const comparingCtx =
@@ -313,14 +317,13 @@ export function PurchasePane({
     (comparingBitrefill && ctxOffers.length === 0 && products === null);
 
   const options = useMemo(
-    () => resolveAmountOptions(ctxOffers, products, effectiveBitrefill, cardsrelayOffers),
-    [ctxOffers, products, effectiveBitrefill, cardsrelayOffers],
+    () => resolveAmountOptions(ctxListed, productsListed, bitrefillListed, cardsrelayListed),
+    [ctxListed, productsListed, bitrefillListed, cardsrelayListed],
   );
   const loading =
     !settled ||
     signInOffers === null ||
-    (othersLoading && !cardsrelayHasAmounts) ||
-    (comparingCardsrelay && options.fixedValues.length === 0 && options.range === null);
+    ((othersLoading || comparingCardsrelay) && options.fixedValues.length === 0 && options.range === null);
 
   const hasFixed = options.fixedValues.length > 0;
   const hasRange = options.range !== null;
@@ -331,37 +334,37 @@ export function PurchasePane({
             (c) =>
               pickOffersForAmount(
                 c,
-                ctxOffers,
+                ctxListed,
                 merchant.piggy?.brand.id ?? null,
-                products,
+                productsListed,
                 signedIn,
-                effectiveBitrefill,
-                cardsrelayOffers,
+                bitrefillListed,
+                cardsrelayListed,
               ).length > 0,
           )
         : [],
-    [options.range, ctxOffers, merchant.piggy?.brand.id, products, ctxSignedIn, piggySignedIn, bitrefillSignedIn, cardsrelaySignedIn, effectiveBitrefill, cardsrelayOffers],
+    [options.range, ctxListed, merchant.piggy?.brand.id, productsListed, ctxSignedIn, piggySignedIn, bitrefillSignedIn, cardsrelaySignedIn, bitrefillListed, cardsrelayListed],
   );
   const discounts = useMemo(
     () =>
       computeDiscountBreakdown(
         options,
         presets,
-        ctxOffers,
+        ctxListed,
         merchant.piggy?.brand.id ?? null,
-        products,
+        productsListed,
         signedIn,
-        effectiveBitrefill,
-        cardsrelayOffers,
+        bitrefillListed,
+        cardsrelayListed,
       ),
-    [options, presets, ctxOffers, merchant.piggy?.brand.id, products, ctxSignedIn, piggySignedIn, bitrefillSignedIn, cardsrelaySignedIn, effectiveBitrefill, cardsrelayOffers],
+    [options, presets, ctxListed, merchant.piggy?.brand.id, productsListed, ctxSignedIn, piggySignedIn, bitrefillSignedIn, cardsrelaySignedIn, bitrefillListed, cardsrelayListed],
   );
 
   const [mode, setMode] = useState<"fixed" | "custom">(() => (hasFixed ? "fixed" : "custom"));
   const userPickedMode = useRef(false);
   const [fixedCents, setFixedValue] = useState<number | null>(null);
   const [customInput, setCustomValue] = useState("");
-  // One amount at a time: a seller that fails can take its amounts or a mode away, and no other amount steps in.
+  // One amount at a time: a seller can answer that it no longer sells one, and no other amount steps in.
   const amountSet = useRef(false);
   const setFixedCents = (value: number) => {
     amountSet.current = true;
@@ -411,6 +414,18 @@ export function PurchasePane({
       cardsrelayOffers,
     );
   }, [cents, ctxOffers, merchant.piggy?.brand.id, products, ctxSignedIn, piggySignedIn, bitrefillSignedIn, cardsrelaySignedIn, effectiveBitrefill, cardsrelayOffers]);
+  const listedForOne = useMemo(() => {
+    if (cents === null || cents <= 0) return [];
+    return pickOffersForAmount(
+      cents,
+      ctxListed,
+      merchant.piggy?.brand.id ?? null,
+      productsListed,
+      signedIn,
+      bitrefillListed,
+      cardsrelayListed,
+    );
+  }, [cents, ctxListed, merchant.piggy?.brand.id, productsListed, ctxSignedIn, piggySignedIn, bitrefillSignedIn, cardsrelaySignedIn, bitrefillListed, cardsrelayListed]);
 
   const [preferredChoice, setPreferredChoice] = useState<{ key: string; provider: ProviderId } | null>(null);
   const preferredProvider = preferredChoice?.key === merchant.key ? preferredChoice.provider : null;
@@ -422,7 +437,7 @@ export function PurchasePane({
   // How many cards of which value: another value starts at one again.
   const [wanted, setWanted] = useState<{ cents: number; count: number } | null>(null);
   useEffect(() => setWanted((w) => (w?.cents === cents ? w : null)), [cents]);
-  const maxCards = cents === null ? 1 : Math.max(1, ...offersForOne.map((o) => mostCards(o, cents)));
+  const maxCards = cents === null ? 1 : Math.max(1, ...listedForOne.map((o) => mostCards(o, cents)));
   const cards = wanted !== null && wanted.cents === cents ? Math.min(wanted.count, maxCards) : 1;
   const offers = useMemo(
     () => (cents === null ? offersForOne : offersForOne.map((o) => offerForCards(o, cards, cents, products))),
@@ -453,15 +468,26 @@ export function PurchasePane({
   const shownKey = `${merchant.key} ${cents} ${wantedCards}`;
   const shownProvider = shown?.key === shownKey ? shown.provider : null;
   const sellable = offers.filter(sellsAsMany);
-  const { offer: chosen, waiting: unpriced } = sellerFor(sellable, { shown: shownProvider, preferred: preferredProvider, noPrice, accountUnread });
-  if (!loading && chosen && chosen.provider !== shownProvider) setShown({ key: shownKey, provider: chosen.provider });
+  const accountsFirst = (providers: ProviderId[]) => [...providers.filter((p) => signedIn[p]), ...providers.filter((p) => !signedIn[p])];
+  const everListed = accountsFirst(providerCatalogs(ctxListed, productsListed, bitrefillListed, cardsrelayListed).map((c) => c.provider));
+  const { offer: chosen, waiting: unpriced } = sellerFor(sellable, {
+    shown: shownProvider,
+    preferred: preferredProvider,
+    others: cents !== null ? accountsFirst(listedForOne.filter(sellsAsMany).map((o) => o.provider)) : catalogs.length === 0 ? everListed : [],
+    noPrice,
+    accountUnread,
+  });
   // The seller wanted before the amount is: the user's pick, else the best of those signed in to, else the best.
   const firstChoice =
     unpriced?.provider ??
     catalogs.find((c) => c.provider === preferredProvider)?.provider ??
+    (cents === null ? catalogs.find((c) => c.provider === shownProvider)?.provider : undefined) ??
     (catalogs.find((c) => signedIn[c.provider]) ?? catalogs.find((c) => !accountUnread(c.provider)) ?? catalogs[0])?.provider ??
+    everListed[0] ??
     null;
   const pickedProvider = chosen?.provider ?? firstChoice;
+  const held = chosen?.provider ?? unpriced?.provider ?? (cents === null ? firstChoice : null);
+  if (!loading && held && held !== shownProvider) setShown({ key: shownKey, provider: held });
   const expectedProvider = preferredProvider ?? firstChoice;
   const passedOver = chosen !== null && expectedProvider !== null && !noPrice(expectedProvider) && !sellable.some((o) => o.provider === expectedProvider) ? expectedProvider : null;
   const listed = [...new Set([...merchantProviders(merchant), ...joinable.map((o) => o.provider), ...(unpriced ? [unpriced.provider] : [])])];
@@ -474,16 +500,16 @@ export function PurchasePane({
   // What the seller says of the card before it is paid: how to use it, its terms.
   const said =
     pickedProvider === "cardsrelay"
-      ? cardsrelayTexts(cardsrelayOffers, chosen?.provider === "cardsrelay" ? chosen.merchantId : null, cardsrelayDetailQueries.some((q) => q.isPending))
-      : pickedProvider === "bitrefill" && effectiveBitrefill
-        ? { instructions: effectiveBitrefill.instructions, terms: null, links: effectiveBitrefill.links }
+      ? cardsrelayTexts(cardsrelayListed, chosen?.provider === "cardsrelay" ? chosen.merchantId : null, cardsrelayDetailQueries.some((q) => q.isPending))
+      : pickedProvider === "bitrefill" && bitrefillListed
+        ? { instructions: bitrefillListed.instructions, terms: null, links: bitrefillListed.links }
         : null;
   // Bitrefill's product says where it works; the catalogue may only repeat the country it was asked for.
   const worksIn =
     pickedProvider === null
       ? null
-      : pickedProvider === "bitrefill" && effectiveBitrefill
-        ? effectiveBitrefill.country || null
+      : pickedProvider === "bitrefill" && bitrefillListed
+        ? bitrefillListed.country || null
         : cardCountry(merchant, pickedProvider, country, chosen?.provider === "cardsrelay" ? chosen.merchantId : null);
   const providerName = useProviderName();
   /** What a seller failed to answer is read again when it is picked. */
@@ -587,20 +613,18 @@ export function PurchasePane({
           max: formatMoney(options.range.max, currency),
         })
       : rangeText;
-  const maxDiscountBps =
-    piggyFailed || ctxAnyFailed
-      ? options.bestDiscountBps
-      : Math.max(options.bestDiscountBps, merchant.bestDiscountBps);
+  const maxDiscountBps = Math.max(options.bestDiscountBps, merchant.bestDiscountBps);
   const activeDiscountBps = chosen && chosen.discountBps !== null && chosen.discountBps > 0 ? chosen.discountBps : 0;
   const headerDiscountBps = Math.max(activeDiscountBps, maxDiscountBps);
-  const loadError =
-    piggyFailed && ctxOffers.length === 0 && effectiveBitrefill === null
+  const loadError = hasFixed || hasRange
+    ? null
+    : piggyFailed && ctxOffers.length === 0 && effectiveBitrefill === null
       ? companyMessage(piggyProducts.error, t("giftCards.providerError"))
       : ctxAnyFailed && ctxOffers.length === 0 && products === null && effectiveBitrefill === null
         ? companyMessage(failedCtxQuery.error, t("giftCards.ctx.providerError"))
-        : bitrefillFailed && ctxOffers.length === 0 && products === null && !cardsrelayHasAmounts
+        : bitrefillFailed && ctxOffers.length === 0 && products === null
           ? companyMessage(bitrefillDetail.error, t("giftCards.bitrefill.providerError"))
-          : cardsrelayAnyFailed && !cardsrelayHasAmounts && ctxOffers.length === 0 && products === null && effectiveBitrefill === null
+          : cardsrelayAnyFailed && ctxOffers.length === 0 && products === null && effectiveBitrefill === null
             ? companyMessage(failedCardsrelayQuery.error, t("giftCards.cardsrelay.providerError"))
             : null;
   const needsPiggyOnlySignIn = !loading && !hasFixed && !hasRange && merchant.piggy !== null && merchantProviders(merchant).length === 1 && !piggySignedIn;
@@ -610,9 +634,9 @@ export function PurchasePane({
     !hasFixed &&
     !hasRange &&
     !needsPiggyOnlySignIn &&
-    effectiveBitrefill !== null &&
-    effectiveBitrefill.inStock &&
-    !effectiveBitrefill.supportsDash;
+    bitrefillListed !== null &&
+    bitrefillListed.inStock &&
+    !bitrefillListed.supportsDash;
   const elsewhere = alsoAt(merchant);
   const onlySeller = listed.length === 1 ? listed[0] : null;
   // What stands over the button while it can't be pressed, or after a press that failed: drawn over the page

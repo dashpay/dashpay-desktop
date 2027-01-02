@@ -200,12 +200,13 @@ describe("gift card provider offers", () => {
   });
 
   describe("the seller an amount is bought from", () => {
-    const at = (cents: number, options: { shown?: ProviderId; preferred?: ProviderId; noPrice?: Partial<Record<ProviderId, NoPrice>>; unread?: ProviderId[] } = {}) => {
+    const at = (cents: number, options: { shown?: ProviderId; preferred?: ProviderId; others?: ProviderId[]; noPrice?: Partial<Record<ProviderId, NoPrice>>; unread?: ProviderId[] } = {}) => {
       const offers = pickOffersForAmount(cents, CTX, "45", PIGGY, { ...SIGNED_IN, ctx: true, piggy: true });
       const left = offers.filter((o) => !options.noPrice?.[o.provider]);
       const { offer, waiting } = sellerFor(left, {
         shown: options.shown ?? null,
         preferred: options.preferred ?? null,
+        others: options.others ?? [],
         noPrice: (p) => options.noPrice?.[p],
         accountUnread: (p) => options.unread?.includes(p) ?? false,
       });
@@ -229,6 +230,14 @@ describe("gift card provider offers", () => {
         expect(at(2500, { shown: "ctx", noPrice: { ctx: noPrice } })).toEqual({ provider: "ctx", noPrice });
         expect(at(2500, { noPrice: { ctx: noPrice } })).toBe("piggy");
       }
+    });
+
+    it("is, where no other sells the amount, the one that said it does and now has no price", () => {
+      for (const noPrice of ["loading", "failed"] as const) {
+        expect(at(700, { others: ["ctx"], noPrice: { ctx: noPrice } })).toEqual({ provider: "ctx", noPrice });
+        expect(at(2500, { others: ["ctx", "piggy"], noPrice: { ctx: noPrice } })).toBe("piggy");
+      }
+      expect(at(100, { others: [], noPrice: { ctx: "failed" } })).toBe(null);
     });
 
     it("is one whose account isn't read only when no other sells the amount", () => {

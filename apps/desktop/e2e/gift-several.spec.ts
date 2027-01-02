@@ -251,10 +251,11 @@ test("PiggyCards failing with three cards chosen changes neither the seller nor 
   await expect(summary).not.toContainText("×");
 });
 
-test("an amount that goes with a failed seller leaves none chosen, not one typed before it", async ({ page }) => {
-  const products = (maxQuantity: number): GiftCardProduct[] => [{ id: 21, name: "Hudson Market", values: [2500, 5000], min: null, max: null, maxQuantity, discountBps: 350, instantDelivery: true }];
+test("an amount stays while its seller fails, and one no longer sold leaves none chosen, not one typed before it", async ({ page }) => {
+  const products = (maxQuantity: number, values = [2500, 5000]): GiftCardProduct[] => [{ id: 21, name: "Hudson Market", values, min: null, max: null, maxQuantity, discountBps: 350, instantDelivery: true }];
   await openCard(page, "light", products(5));
   const typed = page.getByTestId("gift-custom-input");
+  const buy = page.getByTestId("gift-quote-submit");
   const summary = page.getByTestId("gift-summary");
   await page.getByTestId("gift-mode-custom").click();
   await typed.fill("50");
@@ -266,10 +267,22 @@ test("an amount that goes with a failed seller leaves none chosen, not one typed
     window.__dwFixture!.world.giftCardProducts = p;
     window.__dwFixture!.fail("gift_card_products", "none");
   }, products(2));
-  await page.getByTestId("gift-quote-submit").click();
-  await expect(typed).toHaveValue("");
+  await buy.click();
+  await expect(buy).toHaveText("Try again");
+  await expect(page.getByTestId("gift-amount-2500")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("gift-quantity-value")).toHaveText("3");
+
+  await page.evaluate((p) => {
+    window.__dwFixture!.world.giftCardProducts = p;
+    window.__dwFixture!.fail("gift_card_products", null);
+  }, products(5, [5000]));
+  await buy.click();
+  await expect(page.getByTestId("gift-amount-2500")).toHaveCount(0);
+  await expect(page.getByTestId("gift-amount-5000")).toHaveAttribute("aria-pressed", "false");
   await expect(summary).toContainText("Estimated total—");
-  await expect(page.getByTestId("gift-quote-submit")).not.toHaveText("Buy");
+  await expect(buy).toBeDisabled();
+  await page.getByTestId("gift-mode-custom").click();
+  await expect(typed).toHaveValue("");
 });
 
 for (const theme of THEMES) {
