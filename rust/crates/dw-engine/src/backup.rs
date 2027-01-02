@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::compat::{
-    TEMP_MARK, is_staging_name, move_new, publish_new_private, publish_written, replace_private,
+    TEMP_MARK, is_staging_name, move_new, publish_portable, publish_written, replace_private,
     stage_private,
 };
 use crate::events::unix_now;
@@ -896,7 +896,7 @@ impl NetworkSession {
             let size_bytes = bytes.len() as u64;
             let path = dest.clone();
             tokio::task::spawn_blocking(move || {
-                publish_new_private(&path, &bytes, MANUAL_STAGING_TAG)
+                publish_portable(&path, &bytes, MANUAL_STAGING_TAG)
             })
             .await?
             .map_err(|e| BackupFailure::DestinationUnwritable(e.to_string()))?;
@@ -1548,11 +1548,24 @@ impl NetworkSession {
                 let today = |b: &WalletBackupBundle| opens_today(&vault, b);
                 let unwritable =
                     |e: std::io::Error| BackupFailure::DestinationUnwritable(e.to_string());
+                if bytes.len() as u64 > MAX_FILE_BYTES {
+                    return Err(unwritable(std::io::ErrorKind::FileTooLarge.into()).into());
+                }
                 let names: Vec<_> = automatic_names(&id, now).map(|name| d.join(name)).collect();
                 // From the last one there: a name that the clean-up freed would
                 // sort a newer backup before an older one.
-                let last = (names.iter()).rposition(|path| path.symlink_metadata().is_ok());
-                let names = names.into_iter().skip(last.unwrap_or(0));
+                let mut last = 0;
+                for (at, path) in names.iter().enumerate().rev() {
+                    match path.symlink_metadata() {
+                        Ok(_) => {
+                            last = at;
+                            break;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(unwritable(e).into()),
+                    }
+                }
+                let names = names.into_iter().skip(last);
                 let stands = |(header, bundle): &(BackupHeader, WalletBackupBundle)| {
                     !anew && header.automatic && today(bundle)
                 };

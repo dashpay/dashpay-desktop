@@ -193,6 +193,43 @@ test("Max is refused for the earlier step by name, and the sentence goes once it
   await expect(page.getByTestId("pay-continue")).toBeEnabled();
 });
 
+test("Max of picked coins, refused for the earlier step, asks again for those coins alone", async ({ page }) => {
+  await page.clock.install();
+  await page.goto(fixtureUrl("shielded-empty", "light"));
+  await page.getByTestId("hero-amount").waitFor();
+  await earlierStep(page, "unknown");
+  await page.getByTestId("sidebar-pay").click();
+  await openPaySection(page, "pay-more-options");
+  await page.getByTestId("coin-choice-selected").check();
+  await page.getByTestId("coin-table").locator("tbody tr").filter({ hasText: "2.50" }).locator("input").check();
+  await page.getByTestId("coins-done").click();
+  await expect(page.getByTestId("coins-sheet")).toHaveCount(0);
+  await page.getByTestId("pay-address").fill(SHIELDED_ADDRESS);
+  await expect(page.getByTestId("pay-route-coins")).toBeVisible();
+  const form = page.getByTestId("page-pay");
+  await page.getByTestId("pay-max").and(page.locator(":enabled")).click();
+  await expect(form).toContainText(EARLIER.unknown);
+  const picked = await page.evaluate(() => {
+    const tauri = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: { coins?: unknown }, options?: unknown) => Promise<unknown> } }).__TAURI_INTERNALS__;
+    const invoke = tauri.invoke;
+    const asked: unknown[] = ((window as unknown as { asked: unknown[] }).asked = []);
+    tauri.invoke = (cmd, args, options) => {
+      if (cmd === "shield_payment_quote") asked.push(args?.coins);
+      return invoke(cmd, args, options);
+    };
+    return window.__dwFixture!.world.wallets[0].coins.filter((c) => c.amount === 250_000_000).map((c) => c.outpoint);
+  });
+  await asksAgain(page);
+  await expect(form).toContainText(EARLIER.unknown);
+  const asked = await page.evaluate(() => (window as unknown as { asked: unknown[] }).asked);
+  expect(asked.length).toBeGreaterThan(0);
+  expect(asked).toEqual(asked.map(() => picked));
+  await earlierStep(page, null);
+  await asksAgain(page, () => expect(form).not.toContainText(EARLIER.unknown, LOOK));
+  await page.getByTestId("pay-max").click();
+  await expect(page.getByTestId("pay-continue")).toBeEnabled();
+});
+
 for (const to of RECIPIENTS)
   test(`beside a payment to ${to} without an answer, the earlier step is said first and alone, then Review asks`, async ({ page }) => {
     const errors = trackPageErrors(page);
