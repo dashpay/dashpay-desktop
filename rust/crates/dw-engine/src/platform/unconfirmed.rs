@@ -34,7 +34,7 @@ const UNCONFIRMED_VERSION: u8 = 1;
 
 /// How long another change of the identity waits for a write to arrive before it
 /// takes its nonce.
-const WAIT_SECS: u64 = 10 * 60;
+pub(super) const WAIT_SECS: u64 = 10 * 60;
 
 /// How old an answer of Platform can be at most.
 const PROOF_SECS: u64 = 60 * 60;

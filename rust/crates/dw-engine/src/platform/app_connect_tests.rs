@@ -30,7 +30,7 @@ use super::super::app_connect_plan::{
     GroupInfoFacts, MAX_FUNDING, TokenDisplayFacts, binding_token_cost,
     contract_facts_from_data_contract, extract_document_type_token_costs,
 };
-use super::super::errors::{ConnectError, PlatformError};
+use super::super::errors::{ConnectError, CreditsError, PlatformError};
 use super::super::journal_tests::{engine, id, session};
 use super::super::requests::tests::{identity, keys, vault_keys};
 use super::super::signers::VaultIdentitySigner;
@@ -503,30 +503,7 @@ impl ConnectNet for FakeConnect {
             return Err(UpdateFailed::PossiblySent(e));
         }
         if !self.lose_updates.load(Ordering::SeqCst) {
-            let mut nonces = self.nonces.lock().unwrap();
-            let state = nonces.entry(id).or_insert(0);
-            *state = merge_fake_nonce(*state, nonce);
-            let mut all = self.identities.lock().unwrap();
-            let me = all.get_mut(&id).unwrap();
-            me.set_revision(me.revision() + 1);
-            for k in &add {
-                me.public_keys_mut().insert(k.id(), k.clone());
-                if k.purpose() == Purpose::ENCRYPTION {
-                    let contract = match k.contract_bounds() {
-                        Some(ContractBounds::SingleContract { id }) => *id,
-                        _ => app(),
-                    };
-                    self.current
-                        .lock()
-                        .unwrap()
-                        .insert((id, contract, Purpose::ENCRYPTION), k.id());
-                }
-            }
-            for d in &disable {
-                if let Some(k) = me.public_keys_mut().get_mut(d) {
-                    k.set_disabled_at(NOW);
-                }
-            }
+            self.execute_update(id, nonce, &add, &disable);
         }
         self.updates.lock().unwrap().push((add, disable));
         if let Some(after) = self.after_update.lock().unwrap().take() {
@@ -717,6 +694,39 @@ impl FakeConnect {
         let mut all = self.identities.lock().unwrap();
         let me = all.get_mut(&owner).unwrap();
         me.set_balance(me.balance().saturating_sub(spent + 10_000_000));
+    }
+}
+
+impl FakeConnect {
+    fn execute_update(
+        &self,
+        id: Identifier,
+        nonce: u64,
+        add: &[IdentityPublicKey],
+        disable: &[KeyID],
+    ) {
+        let mut nonces = self.nonces.lock().unwrap();
+        let state = nonces.entry(id).or_insert(0);
+        *state = merge_fake_nonce(*state, nonce);
+        let mut all = self.identities.lock().unwrap();
+        let me = all.get_mut(&id).unwrap();
+        me.set_revision(me.revision() + 1);
+        for k in add {
+            me.public_keys_mut().insert(k.id(), k.clone());
+            if k.purpose() == Purpose::ENCRYPTION {
+                let contract = match k.contract_bounds() {
+                    Some(ContractBounds::SingleContract { id }) => *id,
+                    _ => app(),
+                };
+                let mut current = self.current.lock().unwrap();
+                current.insert((id, contract, Purpose::ENCRYPTION), k.id());
+            }
+        }
+        for d in disable {
+            if let Some(k) = me.public_keys_mut().get_mut(d) {
+                k.set_disabled_at(NOW);
+            }
+        }
     }
 }
 
@@ -10067,13 +10077,8 @@ fn a_transfer_waits_for_an_approval_that_may_still_arrive() {
             let quote = f.transfer_quote(&me, amount).unwrap();
             let grant = f.withdraw_grant(amount + quote.fee_credits);
             let transfer = || f.transfer_to_platform(&me, &quote.to, amount, &grant);
-            f.s.withdrawal_nonces.age_key_changes(10 * 60 - 30);
-            let waits = transfer();
-            assert!(
-                matches!(waits, Err(CreditsError::MovePending { .. })),
-                "{name}"
-            );
-            assert!(f.transfer_nonces().is_empty());
+            let waits = || matches!(transfer(), Err(CreditsError::MovePending { .. }));
+            assert!(waits() && f.transfer_nonces().is_empty(), "{name}");
             if shows {
                 *f.net.stale_nonce.lock().unwrap() = None;
                 f.net.nonces.lock().unwrap().insert(id(ME), 1);
@@ -10081,6 +10086,8 @@ fn a_transfer_waits_for_an_approval_that_may_still_arrive() {
                 assert_eq!(f.transfer_nonces(), [2], "{name}");
                 continue;
             }
+            f.s.withdrawal_nonces.age_key_changes(10 * 60 - 30);
+            assert!(waits() && f.transfer_nonces().is_empty(), "{name}");
             f.s.withdrawal_nonces.age_key_changes(30);
             if approval == Approval::Unknown {
                 transfer().unwrap();
@@ -10090,6 +10097,172 @@ fn a_transfer_waits_for_an_approval_that_may_still_arrive() {
                 assert!(f.transfer_nonces().is_empty(), "{name}");
             }
         }
+    }
+}
+
+/// An approval that was refused or never sent can't arrive, so a transfer after it waits for
+/// nothing. Mutant: wait whatever became of it.
+#[test]
+fn a_transfer_waits_for_no_approval_that_was_refused() {
+    for refused in [
+        PlatformError::SignerUnavailable,
+        PlatformError::InvalidArgument {
+            detail: "update".into(),
+        },
+    ] {
+        let f = Fixture::new();
+        let me = b58(&id(ME));
+        let (l, c) = (devnet(request()), Fixture::choice());
+        let g = f.quoted_grant(&l, &c);
+        *f.net.refuse_update.lock().unwrap() = Some(refused.clone());
+        assert_eq!(f.approve(&l, &c, &g), Err(ConnectError::Platform(refused)));
+        let amount = 100_000_000;
+        let quote = f.transfer_quote(&me, amount).unwrap();
+        let grant = f.withdraw_grant(amount + quote.fee_credits);
+        f.transfer_to_platform(&me, &quote.to, amount, &grant)
+            .unwrap();
+        assert_eq!(f.transfer_nonces(), [1]);
+    }
+}
+
+/// An approval and a transfer, both of unknown outcome, signed at one nonce.
+struct ApprovalAndTransfer {
+    f: Fixture,
+    link: ConnectUri,
+    quote: crate::platform::credits::WithdrawToPlatformQuote,
+}
+
+impl ApprovalAndTransfer {
+    const AMOUNT: u64 = 100_000_000;
+
+    /// The approval alone, signed ten minutes ago.
+    fn new() -> Self {
+        let f = Fixture::new();
+        let link = devnet(request());
+        let quote = f.transfer_quote(&b58(&id(ME)), Self::AMOUNT).unwrap();
+        let both = Self { f, link, quote };
+        both.f.net.lose_updates.store(true, Ordering::SeqCst);
+        let failure = ConnectFailure::NotConfirmed;
+        assert_eq!(both.approve(), Err(ConnectError::Failed { failure }));
+        both.f.net.lose_updates.store(false, Ordering::SeqCst);
+        both.f.s.withdrawal_nonces.age_key_changes(10 * 60);
+        both
+    }
+
+    fn approve(&self) -> Result<(), ConnectError> {
+        let choice = Fixture::choice();
+        let grant = self.f.quoted_grant(&self.link, &choice);
+        let done = self.f.approve(&self.link, &choice, &grant);
+        if done.is_err() {
+            self.f.s.vault.revoke_grant(&grant);
+        }
+        done.map(drop)
+    }
+
+    fn transfer(&self) -> Result<(), CreditsError> {
+        let grant = self.f.withdraw_grant(Self::AMOUNT + self.quote.fee_credits);
+        let (me, to) = (b58(&id(ME)), &self.quote.to);
+        (self.f.transfer_to_platform(&me, to, Self::AMOUNT, &grant)).map(drop)
+    }
+
+    fn lost_transfer(&self) {
+        self.f.net.transfer_timeout.store(true, Ordering::SeqCst);
+        let unknown = self.transfer().unwrap_err();
+        assert_eq!(unknown.code(), "platform.broadcast_unknown");
+        self.f.net.transfer_timeout.store(false, Ordering::SeqCst);
+    }
+
+    /// The approval's keys arrive now.
+    fn approval_arrives(&self) {
+        let (add, disable) = self.f.net.updates.lock().unwrap()[0].clone();
+        self.f.net.execute_update(id(ME), 1, &add, &disable);
+    }
+
+    fn update_nonces(&self) -> Vec<u64> {
+        self.f.net.update_nonces.lock().unwrap().clone()
+    }
+
+    fn connected(&self) -> bool {
+        !self.f.list_apps(&b58(&id(ME))).unwrap().apps.is_empty()
+    }
+}
+
+/// An approval and a transfer, both of unknown outcome and both signed just now: each waits
+/// for the other, and each of the two waits ends by itself after ten minutes, whichever is
+/// asked first then. Mutant: no end to either.
+#[test]
+fn an_approval_and_a_transfer_of_unknown_outcome_wait_ten_minutes_for_each_other() {
+    use crate::platform::withdrawal::tests::age;
+    for transfer_first in [false, true] {
+        let both = ApprovalAndTransfer::new();
+        both.lost_transfer();
+        let f = &both.f;
+        let nonces = &f.s.withdrawal_nonces;
+        nonces.key_change_signed(id(ME), 1);
+        let transfer_waits = || matches!(both.transfer(), Err(CreditsError::MovePending { .. }));
+        let pending = Err(ConnectError::Failed {
+            failure: ConnectFailure::PendingWrite,
+        });
+        for aged in [0, 10 * 60 - 30] {
+            nonces.age_key_changes(aged);
+            age(&f.s, f.wallet, aged.try_into().unwrap());
+            assert!(transfer_waits());
+            assert_eq!(both.approve(), pending);
+        }
+        nonces.age_key_changes(30);
+        assert!(transfer_waits(), "for the transfer before it alone");
+        age(&f.s, f.wallet, 30);
+        if transfer_first {
+            both.transfer().unwrap();
+            both.approve().unwrap();
+        } else {
+            both.approve().unwrap();
+            both.transfer().unwrap();
+        }
+        let (moved, approved) = if transfer_first { (1, 2) } else { (2, 1) };
+        assert_eq!(f.transfer_nonces(), [1, moved]);
+        assert_eq!(both.update_nonces(), [1, approved]);
+        assert!(both.connected());
+    }
+}
+
+/// After the ten minutes a transfer shares the approval's nonce. Whichever arrives first
+/// runs alone, and the other is told as it is: a transfer that ran leaves the app
+/// unconnected until it is approved again at the next nonce, and where the keys came first
+/// the transfer didn't run, the next one goes, and approving again only reads the keys.
+/// Mutants: say that the transfer went through; sign the approval again.
+#[test]
+fn of_an_approval_and_a_transfer_at_one_nonce_one_runs_and_the_other_is_told() {
+    // The transfer runs.
+    let both = ApprovalAndTransfer::new();
+    both.transfer().unwrap();
+    assert_eq!(both.f.transfer_nonces(), [1]);
+    assert!(!both.f.taken_by_platform(1) && !both.connected());
+    both.approve().unwrap();
+    assert_eq!(both.update_nonces(), [1, 2]);
+    assert!(both.connected());
+
+    // The keys run, once while the transfer is on its way, and once before it is signed on
+    // an answer from before them.
+    for late_read in [false, true] {
+        let both = ApprovalAndTransfer::new();
+        let (f, balance) = (&both.f, both.f.net.me().balance());
+        if late_read {
+            both.approval_arrives();
+            *f.net.stale_nonce.lock().unwrap() = Some(0);
+            both.transfer().unwrap_err();
+            *f.net.stale_nonce.lock().unwrap() = None;
+        } else {
+            both.lost_transfer();
+            both.approval_arrives();
+        }
+        assert_eq!(f.transfer_nonces(), [1]);
+        assert_eq!(f.net.me().balance(), balance);
+        assert!(both.connected());
+        both.transfer().unwrap();
+        assert_eq!(f.transfer_nonces(), [1, 2], "{late_read}");
+        both.approve().unwrap();
+        assert_eq!(both.update_nonces(), [1], "{late_read}");
     }
 }
 
@@ -10112,6 +10285,28 @@ fn an_approval_made_from_an_identity_that_changed_since_signs_nothing() {
     assert!(f.net.update_nonces.lock().unwrap().is_empty());
     assert!(f.unused(&g));
     f.approve(&l, &c, &g).unwrap();
+}
+
+/// Answers older than the identity an approval was prepared from are no change of it: it is
+/// read a few times, then the call says that Platform didn't answer, its approval unused,
+/// and the sheet isn't read anew. Mutant: take any other revision for a change.
+#[test]
+fn an_approval_on_answers_older_than_its_identity_says_try_again() {
+    let f = Fixture::new();
+    let (l, c) = (devnet(request()), Fixture::choice());
+    let g = f.quoted_grant(&l, &c);
+    let mut newer = f.net.me();
+    newer.set_revision(newer.revision() + 1);
+    *f.net.stale_identity_once.lock().unwrap() = Some(newer.clone());
+    assert_eq!(
+        f.approve(&l, &c, &g),
+        Err(ConnectError::Platform(PlatformError::Unavailable))
+    );
+    assert!(f.net.update_nonces.lock().unwrap().is_empty());
+    assert!(f.unused(&g));
+    f.net.identities.lock().unwrap().insert(id(ME), newer);
+    f.approve(&l, &c, &g).unwrap();
+    assert_eq!(*f.net.update_nonces.lock().unwrap(), [1]);
 }
 
 /// A connection signs on an identity no older than its nonce: while every read

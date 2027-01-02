@@ -313,9 +313,25 @@ pub(crate) struct WithdrawalNonces {
     /// Those of them that went through with their answer still on its way: their rows
     /// stay.
     undelivered: Mutex<HashSet<(WalletId, Identifier, u64)>>,
-    /// The nonce the last key change of an identity was signed at and when, in unix
-    /// seconds, unless nothing of it was sent.
-    key_changes: Mutex<HashMap<Identifier, (u64, u64)>>,
+    /// The last key change of an identity, unless nothing of it was sent.
+    key_changes: Mutex<HashMap<Identifier, KeyChange>>,
+}
+
+/// A change of an identity's keys: the nonce it was signed at, and when.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct KeyChange {
+    nonce: u64,
+    /// In unix seconds.
+    at: u64,
+    awake: std::time::Instant,
+}
+
+impl KeyChange {
+    /// Whether it may still arrive, `awake` after it was signed: for ten minutes at most,
+    /// with the computer's sleep counted, and however far the clock is set back.
+    fn waits(&self, awake: std::time::Duration) -> bool {
+        unconfirmed::waits_since(self.at) && awake.as_secs() < unconfirmed::WAIT_SECS
+    }
 }
 
 /// A write signed at an identity nonce: a withdrawal, by its document and
@@ -592,14 +608,15 @@ impl WithdrawalNonces {
 
     /// A key change of `id` is signed at `nonce`: it may execute from now on.
     /// The nonce of the one before it, if any.
-    pub(super) fn key_change_signed(&self, id: Identifier, nonce: u64) -> Option<(u64, u64)> {
+    pub(super) fn key_change_signed(&self, id: Identifier, nonce: u64) -> Option<KeyChange> {
         let mut all = (self.key_changes.lock()).unwrap_or_else(PoisonError::into_inner);
-        all.insert(id, (nonce, unix_now()))
+        let (at, awake) = (unix_now(), std::time::Instant::now());
+        all.insert(id, KeyChange { nonce, at, awake })
     }
 
     /// Nothing of `id`'s last key change was sent: the `earlier` one is its last
     /// again.
-    pub(super) fn key_change_unsent(&self, id: Identifier, earlier: Option<(u64, u64)>) {
+    pub(super) fn key_change_unsent(&self, id: Identifier, earlier: Option<KeyChange>) {
         let mut all = (self.key_changes.lock()).unwrap_or_else(PoisonError::into_inner);
         match earlier {
             Some(signed) => all.insert(id, signed),
@@ -610,23 +627,25 @@ impl WithdrawalNonces {
     /// The nonce of `id`'s last key change that is not known to have executed.
     pub(super) fn key_change(&self, id: Identifier) -> Option<u64> {
         let all = (self.key_changes.lock()).unwrap_or_else(PoisonError::into_inner);
-        all.get(&id).map(|(nonce, _)| *nonce)
+        all.get(&id).map(|change| change.nonce)
     }
 
     /// Whether that one was signed so lately that it may still arrive at a nonce that
     /// `state` shows open, and that this session did not see used.
     fn key_change_waits(&self, id: Identifier, state: u64) -> bool {
         let all = (self.key_changes.lock()).unwrap_or_else(PoisonError::into_inner);
-        (all.get(&id)).is_some_and(|(nonce, at)| {
-            takes(state, *nonce, id) && !self.is_used(id, *nonce) && unconfirmed::waits_since(*at)
+        (all.get(&id)).is_some_and(|change| {
+            takes(state, change.nonce, id)
+                && !self.is_used(id, change.nonce)
+                && change.waits(change.awake.elapsed())
         })
     }
 
     /// The last key change was signed `secs` seconds earlier.
     #[cfg(test)]
     pub(super) fn age_key_changes(&self, secs: u64) {
-        for (_, at) in self.key_changes.lock().unwrap().values_mut() {
-            *at -= secs;
+        for change in self.key_changes.lock().unwrap().values_mut() {
+            change.at -= secs;
         }
     }
 

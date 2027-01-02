@@ -2183,11 +2183,12 @@ pub(crate) async fn approve(
     if (disconnects.iter()).any(|(k, ..)| *k <= tip && !takes(nonce_state, *k, id)) {
         clear_spent_conflict_nonces(session, wallet_id, id, nonce_state).await;
     }
-    let current = read_since(net, wallet, id, nonce_height).await?;
+    let prepared = p.identity.revision();
+    let current = read_since(net, wallet, id, (prepared, nonce_height)).await?;
     let revision = current.revision();
-    // What is signed was made from the identity read before: another device may have
-    // changed its keys since.
-    if p.identity.revision() != revision {
+    // What is signed was made from the identity read before: another device has changed
+    // its keys since.
+    if prepared != revision {
         return Err(ConnectError::PlanChanged);
     }
     let held = (disconnects, None);
@@ -2870,18 +2871,20 @@ async fn select_disconnect_batch(
 }
 
 /// The wallet's own copy of the identity, refreshed, once a read of Platform
-/// no older than `height` is at its revision: an update signs at the next one,
-/// with a nonce read at `height`. `platform.unavailable` when none is.
+/// no older than `height` is at its revision, and that is at least `revision`, which an
+/// earlier read showed: an update signs at the next one, with a nonce read at `height`.
+/// `platform.unavailable` when none is.
 async fn read_since(
     net: &impl ConnectNet,
     wallet: &PlatformWallet,
     id: Identifier,
-    height: u64,
+    (revision, height): (u64, u64),
 ) -> Result<Identity, PlatformError> {
     for _ in 0..=CONSISTENT_READ_RETRIES {
         let current = net.refresh_cache(wallet, id).await?;
         let (read, at) = net.refresh(wallet, id).await?;
-        if at >= height && read.revision() == current.revision() {
+        let newest = current.revision();
+        if at >= height && read.revision() == newest && newest >= revision {
             return Ok(current);
         }
     }
