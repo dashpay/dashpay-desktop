@@ -342,6 +342,8 @@ export const LOCKED_COMMANDS: ReadonlySet<string> = new Set<keyof IpcBackend>([
   "lastLockReport",
   "leases",
   "dispatchStatus",
+  // That a withdrawal's answer arrived, where the wallet locks at that moment: it says and reads nothing of a wallet.
+  "creditsWithdrawalReceived",
   // A restore's answer about its download, given or taken back around a lock: it holds or starts the sync only.
   "syncWait",
   "answerWifi",

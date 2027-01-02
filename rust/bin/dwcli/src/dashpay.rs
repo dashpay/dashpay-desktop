@@ -1841,6 +1841,10 @@ fn session_loop(
         let written = answer(stdout, id.as_ref(), &result);
         told(&result, &written);
         written?;
+        if let Some(why) = crate::teardown::abandoned() {
+            // The answer is out, and nothing more is asked of this engine.
+            return Err(CliError::new("session_poisoned", why, json!({})));
+        }
     }
     Ok(json!({"requests": requests}))
 }
@@ -4057,6 +4061,37 @@ mod tests {
             }
             assert!(!reports_early());
         }
+    }
+
+    /// A session whose engine could not be told of an answer in time ends there: that
+    /// answer stands, and no request after it is read. Mutant: go on.
+    #[test]
+    fn a_session_ends_where_the_engine_was_not_told_in_time() {
+        let _exclusive = crate::teardown::exclusive();
+        let dir = dw_testutil::private_tempdir();
+        let (engine, session) = session(dir.path());
+        let ctx = Ctx {
+            engine: &engine,
+            session: &session,
+            passphrase: None,
+            wallet: Some("11".repeat(32)),
+        };
+        let asked = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let count = Arc::clone(&asked);
+        TEST_WITHDRAW.set(Some(Box::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            let missed: OnceOut = Box::new(|| crate::teardown::abandon("missed"));
+            Ok((withdrawn(), missed))
+        })));
+        let mut out = Vec::new();
+        let requests = WITHDRAW.repeat(3);
+        let end = session_loop(&ctx, &mut requests.as_bytes(), &mut out);
+        TEST_WITHDRAW.set(None);
+        assert_eq!(end.unwrap_err().code, "session_poisoned");
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(out.lines().count(), 1, "{out}");
+        assert!(out.contains(r#""ok":true"#), "{out}");
     }
 
     /// The one withdrawal of a command is told the same way, and only as what it was
